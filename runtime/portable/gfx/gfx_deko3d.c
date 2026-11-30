@@ -246,6 +246,12 @@ static void slots_init(Slots* s, uint32_t n, uint32_t first)
         s->free[s->nfree++] = i;
 }
 
+/* a descriptor written since the GPU's descriptor cache was last forgotten (each list's start): forgotten again
+ * before the next draw (desc_flush). A texture or sampler made in the middle of a frame is drawn in that frame, and
+ * the cache could still hold its slot's old contents (a cache line holds several), from a neighbour's draw earlier:
+ * the new texture read through another's header - its size, tiling and address - for a while after a zone-in */
+static int g_desc_dirty;
+
 static int slot_take(Slots* s)
 {
     if (!s->nfree)
@@ -271,6 +277,7 @@ static void buffer_descriptor(int slot, DkMemBlock mem, uint32_t off, uint32_t s
     DkImageView v;
     dkImageViewDefaults(&v, &img);
     dkImageDescriptorInitialize(&g_img_desc[slot], &v, false, false);
+    g_desc_dirty = 1;
 }
 
 /* --- memory: heaps of blocks, suballocated -------------------------------------------------------------- */
@@ -504,6 +511,16 @@ enum
 static int g_work_kind;
 static int g_bound; /* the targets are bound (bind_targets) */
 
+/* before a draw: the descriptor cache forgotten if a descriptor was written since (g_desc_dirty) */
+static void desc_flush(void)
+{
+    if (!g_desc_dirty)
+        return;
+    g_desc_dirty = 0;
+    dkCmdBufBarrier(g_cb, DkBarrier_None, DkInvalidateFlags_Descriptors);
+    g_prof.barriers++;
+}
+
 static void barrier(void)
 {
     dkCmdBufBarrier(g_cb, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
@@ -535,7 +552,20 @@ static struct
     DkResHandle vtex[4], ftex[8];
     DkGpuAddr ib;
     int ib_fmt;
+    /* what is set only when a draw needs it (blending, stencil, bias, each stream's and stage's texture): known as
+     * set since the list began or something else bound its own (S.valid 0). A draw clears none of it when not using
+     * it but makes S.valid 1 again - so these can't go by S.valid, or a stage bound by the characters' pass (stage 1:
+     * the white dummy) would be taken for the texture before it and left (the cliffs' normal maps drawn white) */
+    uint32_t known;
 } S;
+enum
+{
+    K_BLEND = 1u << 0,
+    K_STENCIL = 1u << 1,
+    K_BIAS = 1u << 2,
+    K_VTEX = 1u << 3,  /* + stream (4) */
+    K_FTEX = 1u << 7,  /* + stage (8) */
+};
 
 /* deko3d's memory on the CPU. A command buffer's control memory is a chain of 1 KB chunks (a frame's ~100 full
  * barriers take four), and dkCmdBufClear keeps only the newest of the chain, its link overwritten: the others leaked,
@@ -614,6 +644,7 @@ static void cmd_begin_memory(void)
      * the caches that may hold the old contents of that memory forgotten */
     dkCmdBufBarrier(g_cb, DkBarrier_None,
                     DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
+    g_desc_dirty = 0;
     dkCmdBufBindImageDescriptorSet(g_cb, g_img_desc_gpu, N_IMG_DESC);
     dkCmdBufBindSamplerDescriptorSet(g_cb, g_samp_desc_gpu, N_SAMP_DESC);
     dkCmdBufBindVtxAttribState(g_cb, NULL, 0);
@@ -698,6 +729,10 @@ struct GfxTex
     int type, use, has_stencil, dropped;
     uint32_t fmt, w, h, levels, layers, block, bpp, id;
     struct AsyncRead* rd; /* gfx_tex_read_async's copies */
+    uint64_t* vhash;      /* FFXI_DK_VERIFY: each level and face's hash as uploaded whole, 0 not known */
+    int vat;              /* its place in g_vtex, -1 none */
+    uint32_t nup, upbytes; /* FFXI_DK_T1LOG: uploads into it, and their bytes */
+    uint8_t first[16];     /* (the first upload's first bytes) */
 };
 
 static uint32_t g_tex_ids;
@@ -774,6 +809,11 @@ static void tex_view(DkImageView* v, GfxTex* t, uint32_t face, uint32_t level)
         v->layerOffset = (uint16_t)face, v->layerCount = 1;
 }
 
+static void verify_add(GfxTex* t);
+static void verify_remove(GfxTex* t);
+static void verify_uploaded(GfxTex* t, uint32_t face, uint32_t level, const uint8_t* src, uint32_t pitch, uint32_t row,
+                            uint32_t rows);
+
 GfxTex* gfx_tex_create(int type, uint32_t d3dfmt, uint32_t w, uint32_t h, uint32_t levels, int use)
 {
     if (!g_up || !w || !h)
@@ -799,7 +839,17 @@ GfxTex* gfx_tex_create(int type, uint32_t d3dfmt, uint32_t w, uint32_t h, uint32
     if (use == GFX_USE_RT)
         m.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
     else if (use == GFX_USE_DEPTH)
-        m.flags = DkImageFlags_UsageRender | DkImageFlags_HwCompression;
+    {
+        /* FFXI_DK_ZCOMP=0 (a test): depth without the GPU's compression (and the tile-level rejection that comes
+         * with it), for whether screen-aligned boxes of the world left undrawn are stale compression state */
+        static int zcomp = -1;
+        if (zcomp < 0)
+        {
+            const char* e = getenv("FFXI_DK_ZCOMP");
+            zcomp = !(e && *e == '0');
+        }
+        m.flags = DkImageFlags_UsageRender | (zcomp ? DkImageFlags_HwCompression : 0);
+    }
     /* the tile height deko3d would pick, already shrunk to what fits the first level: deko3d picks it from 1.5
      * times the height, and the sampler shrinks it to the level's height (as calcLevelOffset does), but the copy
      * engine shrinks it only for the levels after the first. A texture 6-8 rows (of blocks) tall got two-GOB tiles
@@ -811,11 +861,30 @@ GfxTex* gfx_tex_create(int type, uint32_t d3dfmt, uint32_t w, uint32_t h, uint32
         uint32_t shift = gobs >= 16 ? 4 : gobs >= 8 ? 3 : gobs >= 4 ? 2 : gobs >= 2 ? 1 : 0;
         while (shift && (8u << (shift - 1)) >= rows)
             --shift;
+        /* FFXI_DK_GOB1=1 (a test): a compressed texture with mips gets one-GOB tiles, which no level shrinks - whether
+         * the copy engine and the sampler disagree on a later level's tile height (2 for any texture with mips) */
+        static int gob1 = -1;
+        if (gob1 < 0)
+        {
+            const char* e = getenv("FFXI_DK_GOB1");
+            gob1 = e && *e ? atoi(e) : 0;
+        }
+        if (t->levels > 1 && ((gob1 == 1 && t->block) || gob1 == 2))
+            shift = 0;
         m.flags |= DkImageFlags_CustomTileSize;
         m.tileSize = (DkTileSize)shift;
     }
     dkImageLayoutInitialize(&t->layout, &m);
-    if (!heap_alloc(&g_img_heap, (uint32_t)dkImageLayoutGetSize(&t->layout), dkImageLayoutGetAlignment(&t->layout), &t->mem))
+    /* FFXI_DK_IMGPAD=<KB> (a test): room left after each image, for whether an upload writes past its image into
+     * the next one's memory (as the first level's tile height once made the copy engine do) */
+    static int imgpad = -1;
+    if (imgpad < 0)
+    {
+        const char* e = getenv("FFXI_DK_IMGPAD");
+        imgpad = e && *e ? atoi(e) : 0;
+    }
+    if (!heap_alloc(&g_img_heap, (uint32_t)dkImageLayoutGetSize(&t->layout) + ((uint32_t)imgpad << 10),
+                    dkImageLayoutGetAlignment(&t->layout), &t->mem))
     {
         free(t);
         return NULL;
@@ -828,12 +897,169 @@ GfxTex* gfx_tex_create(int type, uint32_t d3dfmt, uint32_t w, uint32_t h, uint32
         for (int c = 0; c < 4; ++c) /* (DkImageSwizzle is an enum: one at a time) */
             v.swizzle[c] = (DkImageSwizzle)t->sw[c];
         dkImageDescriptorInitialize(&g_img_desc[t->desc], &v, false, false);
+        g_desc_dirty = 1;
     }
     ++g_tex_live, ++g_prof.tex_made;
+    verify_add(t);
     return t;
 }
 
 static void async_free(GfxTex* t);
+
+/* --- FFXI_DK_VERIFY=1 (a diagnostic): each sampled texture level's hash kept as uploaded whole, and every 10
+ * seconds every one read back from the GPU's memory and compared - one that changed with no upload was written by
+ * something else (an upload past another image's end, memory given out twice or reused too soon). It says which,
+ * where it is in its memory block, and the image just below it there. A level written any other way (part of it, a
+ * copy, a target) is left out. Slow: a read waits for the GPU. */
+static int g_verify = -1;
+static GfxTex** g_vtex;
+static int g_vn, g_vcap;
+static uint64_t g_vlast;
+static uint32_t g_vbad, g_vchecked;
+static uint64_t hash64(const void* p, size_t n, uint64_t h);
+static uint32_t rect_rows(const GfxTex* t, uint32_t w, uint32_t h, uint32_t* row);
+
+static void verify_add(GfxTex* t)
+{
+    t->vat = -1, t->vhash = NULL;
+    if (g_verify < 0)
+        g_verify = env_on("FFXI_DK_VERIFY");
+    if (g_verify <= 0 || t->use != GFX_USE_SAMPLE)
+        return;
+    t->vhash = (uint64_t*)calloc((size_t)t->levels * t->layers, sizeof(uint64_t));
+    if (!t->vhash)
+        return;
+    if (g_vn == g_vcap)
+    {
+        int cap = g_vcap ? g_vcap * 2 : 1024;
+        GfxTex** q = (GfxTex**)realloc(g_vtex, (size_t)cap * sizeof *q);
+        if (!q)
+            return;
+        g_vtex = q, g_vcap = cap;
+    }
+    t->vat = g_vn, g_vtex[g_vn++] = t;
+}
+
+static void verify_remove(GfxTex* t)
+{
+    if (t->vat >= 0 && t->vat < g_vn && g_vtex[t->vat] == t)
+    {
+        g_vtex[t->vat] = g_vtex[--g_vn];
+        g_vtex[t->vat]->vat = t->vat;
+    }
+    free(t->vhash), t->vhash = NULL, t->vat = -1;
+}
+
+static void verify_uploaded(GfxTex* t, uint32_t face, uint32_t level, const uint8_t* src, uint32_t pitch, uint32_t row,
+                            uint32_t rows)
+{
+    if (!t->vhash)
+        return;
+    uint64_t h = 0;
+    if (src)
+    {
+        h = 1469598103934665603ull;
+        for (uint32_t y = 0; y < rows; ++y)
+            h = hash64(src + (size_t)y * pitch, row, h);
+        if (!h)
+            h = 1;
+    }
+    t->vhash[level * t->layers + face] = h;
+}
+
+/* a level written on the GPU (a copy into it): no longer known */
+static void verify_forget(GfxTex* t, uint32_t face, uint32_t level)
+{
+    if (t && t->vhash && level < t->levels && face < t->layers)
+        t->vhash[level * t->layers + face] = 0;
+}
+
+void gfx_tex_read(GfxTex* t, uint32_t face, uint32_t level, void* dst, uint32_t pitch);
+
+/* at a present, every 10 seconds: all of them */
+static void verify_run(void)
+{
+    if (g_verify <= 0 || gfx_now_ns() - g_vlast < 10000000000ull)
+        return;
+    g_vlast = gfx_now_ns();
+    uint32_t bad = 0, checked = 0;
+    static uint8_t* buf;
+    static size_t cap;
+    for (int i = 0; i < g_vn; ++i)
+    {
+        GfxTex* t = g_vtex[i];
+        for (uint32_t l = 0; l < t->levels; ++l)
+            for (uint32_t f = 0; f < t->layers; ++f)
+            {
+                uint64_t want = t->vhash[l * t->layers + f];
+                if (!want)
+                    continue;
+                uint32_t lw = level_dim(t->w, l), lh = level_dim(t->h, l), row, rows = rect_rows(t, lw, lh, &row);
+                size_t need = (size_t)row * rows;
+                if (need > cap)
+                {
+                    uint8_t* q = (uint8_t*)realloc(buf, need);
+                    if (!q)
+                        continue;
+                    buf = q, cap = need;
+                }
+                gfx_tex_read(t, f, l, buf, row);
+                uint64_t h = 1469598103934665603ull;
+                for (uint32_t y = 0; y < rows; ++y)
+                    h = hash64(buf + (size_t)y * row, row, h);
+                if (!h)
+                    h = 1;
+                checked++;
+                if (h == want)
+                    continue;
+                bad++;
+                t->vhash[l * t->layers + f] = h; /* (said once) */
+                if (g_vbad + bad > 40)
+                    continue;
+                /* the image just below it in its block */
+                const GfxTex* below = NULL;
+                for (int j = 0; j < g_vn; ++j)
+                {
+                    const GfxTex* o = g_vtex[j];
+                    if (o != t && o->mem.mem == t->mem.mem && o->mem.off < t->mem.off &&
+                        (!below || o->mem.off > below->mem.off))
+                        below = o;
+                }
+                LOG("[dk] verify: texture %u %ux%u fmt %08x levels %u, level %u face %u (%ux%u) changed with no upload; at "
+                    "%u+%u in its block; below it: %s%u %ux%u fmt %08x levels %u at %u+%u (ends %d bytes from it)\n",
+                    t->id, t->w, t->h, t->fmt, t->levels, l, f, lw, lh, t->mem.off, t->mem.size, below ? "texture " : "none ",
+                    below ? below->id : 0, below ? below->w : 0, below ? below->h : 0, below ? below->fmt : 0,
+                    below ? below->levels : 0, below ? below->mem.off : 0, below ? below->mem.size : 0,
+                    below ? (int)(t->mem.off - (below->mem.off + below->mem.size)) : 0);
+            }
+    }
+    /* the drawn ones (some level uploaded) with levels never uploaded: what the sampler finds there is whatever the
+     * memory held before */
+    uint32_t partial = 0, missing = 0;
+    static int said_partial;
+    for (int i = 0; i < g_vn; ++i)
+    {
+        GfxTex* t = g_vtex[i];
+        uint32_t up = 0, n = t->levels * t->layers;
+        for (uint32_t k = 0; k < n; ++k)
+            up += t->vhash[k] != 0;
+        if (!up || up == n)
+            continue;
+        partial++, missing += n - up;
+        if (said_partial < 12)
+        {
+            said_partial++;
+            char lv[80] = { 0 };
+            for (uint32_t l = 0; l < t->levels && l < 16; ++l)
+                lv[l] = t->vhash[l * t->layers] ? 'u' : '-';
+            LOG("[dk] verify: texture %u %ux%u fmt %08x: %u of %u levels uploaded (%s)\n", t->id, t->w, t->h, t->fmt,
+                up, n, lv);
+        }
+    }
+    LOG("[dk] verify: %u drawn textures have levels never uploaded (%u levels)\n", partial, missing);
+    g_vbad += bad, g_vchecked += checked;
+    LOG("[dk] verify: %u levels of %d textures checked, %u changed (%u so far)\n", checked, g_vn, bad, g_vbad);
+}
 
 void gfx_tex_destroy(GfxTex* t)
 {
@@ -843,6 +1069,7 @@ void gfx_tex_destroy(GfxTex* t)
         g_rt = NULL, g_bound = 0;
     if (g_ds == t)
         g_ds = NULL, g_bound = 0;
+    verify_remove(t);
     async_free(t);
     heap_free(&t->mem);
     desc_free(t->desc);
@@ -896,6 +1123,10 @@ void gfx_tex_upload_rect(GfxTex* t, uint32_t face, uint32_t level, uint32_t x, u
         dkCmdBufCopyBufferToImage(g_cb, &cb, &v, &rect, 0);
     }
     ++g_prof.uploads, g_prof.upload_bytes += (uint64_t)row * rows;
+    if (!t->nup++)
+        memcpy(t->first, src, row < 16 ? row : 16);
+    t->upbytes += row * rows;
+    verify_uploaded(t, face, level, x == 0 && y == 0 && w == lw && h == lh ? (const uint8_t*)src : NULL, pitch, row, rows);
 }
 
 void gfx_tex_upload(GfxTex* t, uint32_t face, uint32_t level, const void* src, uint32_t pitch)
@@ -1163,6 +1394,7 @@ void gfx_clear(uint32_t nrects, const int32_t* rects, uint32_t flags, uint32_t c
 void gfx_copy(GfxTex* src, uint32_t sface, uint32_t slevel, uint32_t sx, uint32_t sy, uint32_t w, uint32_t h, GfxTex* dst,
               uint32_t dface, uint32_t dlevel, uint32_t dx, uint32_t dy)
 {
+    verify_forget(dst, dface, dlevel);
     if (!g_up || !src || !dst || src->dkfmt != dst->dkfmt || src->use == GFX_USE_DEPTH || dst->use == GFX_USE_DEPTH ||
         src->dropped || dst->dropped || slevel >= src->levels || dlevel >= dst->levels || sface >= src->layers ||
         dface >= dst->layers || !w || !h)
@@ -1246,10 +1478,25 @@ static uint32_t sampler(const GfxSampler* k)
     }
     if ((k->min == 3 || k->mag == 3) && k->max_aniso > 1 && k->mip >= 2 && lin)
         s.maxAnisotropy = (float)(k->max_aniso < 16 ? k->max_aniso : 16);
+    /* FFXI_DK_NOMIP=1 (a test): every texture sampled at its first level alone, for whether what is drawn wrong is
+     * in the levels after it */
+    static int nomip = -1;
+    if (nomip < 0)
+        nomip = env_on("FFXI_DK_NOMIP");
+    if (nomip > 0)
+        s.mipFilter = DkMipFilter_None, s.lodClampMin = s.lodClampMax = (float)k->max_level;
+    /* FFXI_DK_MINLIN=1 (a test): shrinking filtered as enlarging is, for whether polygons switching between the two
+     * (the game's zone textures: nearest when shrunk, linear when enlarged) are the patches drawn wrong */
+    static int minlin = -1;
+    if (minlin < 0)
+        minlin = env_on("FFXI_DK_MINLIN");
+    if (minlin > 0)
+        s.minFilter = s.magFilter;
     uint32_t c = k->border;
     s.borderColor[0].value_f = ((c >> 16) & 255) / 255.0f, s.borderColor[1].value_f = ((c >> 8) & 255) / 255.0f;
     s.borderColor[2].value_f = (c & 255) / 255.0f, s.borderColor[3].value_f = (c >> 24) / 255.0f;
     dkSamplerDescriptorInitialize(&g_samp_desc[i], &s);
+    g_desc_dirty = 1;
     g_samp_map[i].k = *k, g_samp_map[i].used = 1, g_samp_n++;
     return i;
 }
@@ -1515,6 +1762,24 @@ static Prog* prog_get(const LibKey* k, const GfxDraw* d)
         p->key = *k, p->hash = h;
         p->text = gfx_dk_generate(&k->vs, &k->fs, d->vs_tokens, d->ps_tokens);
         prog_add(p);
+        /* FFXI_DK_DUMPSRC=1 (a diagnostic): each program's text kept on the card beside the cache, src-<hash>.glsl,
+         * with what drew it first (its vertex and pixel program hashes) */
+        static int dumpsrc = -1;
+        if (dumpsrc < 0)
+            dumpsrc = env_on("FFXI_DK_DUMPSRC");
+        if (dumpsrc > 0 && p->text && g_cache_dir[0])
+        {
+            char path[320];
+            snprintf(path, sizeof path, "%s/src-%016llx.glsl", g_cache_dir, (unsigned long long)h);
+            FILE* f = fopen(path, "wb");
+            if (f)
+            {
+                fprintf(f, "// vs prog %08x, fs prog %08x, lights %u, stages %u\n", k->vs.prog, k->fs.prog, (unsigned)k->vs.nlights,
+                    (unsigned)k->fs.nstages);
+                fputs(p->text, f);
+                fclose(f);
+            }
+        }
         if (!p->text)
         {
             p->state = P_FAILED, g_failures++;
@@ -1603,6 +1868,11 @@ static DkStencilOp stencil_op(uint32_t op) { return op >= 1 && op <= 8 ? (DkSten
 
 static int g_cull_flip; /* FFXI_DK_CULL_FLIP: the other faces culled (a check of the winding) */
 
+/* FFXI_DK_ZFIX=1 (a test): set for a draw of geometry already drawn this frame - its depth pulled a hair toward
+ * the camera, for whether a second pass over the same polygons fails the depth test where its position rounds
+ * differently from the first's */
+static int g_force_bias;
+
 static void set_state(const GfxDraw* d, const GfxTex* depth)
 {
     DkCmdBuf cb = g_cb;
@@ -1630,8 +1900,8 @@ static void set_state(const GfxDraw* d, const GfxTex* depth)
     DkColorWriteState cws = { (uint32_t)(p->write_mask & 15) };
     if (!S.valid || memcmp(&S.cs, &cs, sizeof cs))
         dkCmdBufBindColorState(cb, &cs), S.cs = cs;
-    if (p->blend && (!S.valid || memcmp(&S.bs, &bs, sizeof bs)))
-        dkCmdBufBindBlendState(cb, 0, &bs), S.bs = bs;
+    if (p->blend && (!(S.known & K_BLEND) || memcmp(&S.bs, &bs, sizeof bs)))
+        dkCmdBufBindBlendState(cb, 0, &bs), S.bs = bs, S.known |= K_BLEND;
     if (!S.valid || S.cws.masks != cws.masks)
         dkCmdBufBindColorWriteState(cb, &cws), S.cws = cws;
     /* depth and stencil */
@@ -1651,8 +1921,9 @@ static void set_state(const GfxDraw* d, const GfxTex* depth)
         ds.stencilFrontPassOp = ds.stencilBackPassOp = stencil_op(k->spass);
         ds.stencilFrontCompareOp = ds.stencilBackCompareOp = compare(k->sfunc);
         uint32_t sv[3] = { k->swrite, d->stencil_ref & 0xFF, k->sread };
-        if (!S.valid || memcmp(S.stencil, sv, sizeof sv))
-            dkCmdBufSetStencil(cb, DkFace_FrontAndBack, (uint8_t)sv[0], (uint8_t)sv[1], (uint8_t)sv[2]), memcpy(S.stencil, sv, sizeof sv);
+        if (!(S.known & K_STENCIL) || memcmp(S.stencil, sv, sizeof sv))
+            dkCmdBufSetStencil(cb, DkFace_FrontAndBack, (uint8_t)sv[0], (uint8_t)sv[1], (uint8_t)sv[2]), memcpy(S.stencil, sv, sizeof sv),
+                S.known |= K_STENCIL;
     }
     if (!S.valid || memcmp(&S.ds, &ds, sizeof ds))
         dkCmdBufBindDepthStencilState(cb, &ds), S.ds = ds;
@@ -1664,7 +1935,7 @@ static void set_state(const GfxDraw* d, const GfxTex* depth)
                 : d->cull == 3 ? (g_cull_flip ? DkFace_Front : DkFace_Back)
                                : DkFace_None;
     rs.polygonModeFront = rs.polygonModeBack = d->fill == 1 ? DkPolygonMode_Point : d->fill == 2 ? DkPolygonMode_Line : DkPolygonMode_Fill;
-    int po = zt && d->zbias && d->prim >= GFX_TRIANGLELIST;
+    int po = zt && (d->zbias || g_force_bias) && d->prim >= GFX_TRIANGLELIST;
     rs.depthBiasEnableMask = po ? (DkPolygonFlag_Point | DkPolygonFlag_Line | DkPolygonFlag_Fill) : 0;
     if (!S.valid || memcmp(&S.rs, &rs, sizeof rs))
         dkCmdBufBindRasterizerState(cb, &rs), S.rs = rs;
@@ -1672,8 +1943,10 @@ static void set_state(const GfxDraw* d, const GfxTex* depth)
     {
         /* gfx_gl.c's glPolygonOffset(factor, units): deko3d doubles the constant for the hardware, as nouveau does GL's */
         float units = (float)-d->zbias, factor = -(float)d->zbias * 0.5f;
-        if (!S.valid || S.bias[0] != units || S.bias[1] != factor)
-            dkCmdBufSetDepthBias(cb, units, 0.0f, factor), S.bias[0] = units, S.bias[1] = factor;
+        if (!d->zbias)
+            units = -2.0f, factor = -1.0f;
+        if (!(S.known & K_BIAS) || S.bias[0] != units || S.bias[1] != factor)
+            dkCmdBufSetDepthBias(cb, units, 0.0f, factor), S.bias[0] = units, S.bias[1] = factor, S.known |= K_BIAS;
     }
     /* the scissor: the draw's, or the target */
     uint32_t w, h;
@@ -1754,6 +2027,160 @@ static uint32_t tex_mask(const GfxFsKey* fk)
     return m;
 }
 
+/* --- FFXI_DK_DRAWID=1 (a diagnostic): every draw in one flat color of its own, worked out from what it draws (its
+ * buffers, offsets and counts, so the same draw has the same color from frame to frame), its color write mask kept;
+ * and every 10 seconds (six times) one frame's draws listed in the log, by color - a screenshot then says which draw
+ * is where. The list goes out a few lines a frame (the log's queue is short). */
+static int g_drawid = -1;
+static char* g_dump;          /* the list being made, then sent */
+static size_t g_dump_n, g_dump_cap, g_dump_sent;
+static int g_dump_state;      /* 0 none, 1 this frame's being made, 2 being sent */
+static uint32_t g_dump_count, g_dump_idx;
+static uint64_t g_dump_last;
+
+static uint32_t drawid_color(const GfxDraw* d)
+{
+    uint64_t h = 1469598103934665603ull;
+    uint64_t v[8] = { (uint64_t)(uintptr_t)d->ibuf, d->ibuf_off, d->count, d->vertex_start, (uint64_t)(uintptr_t)d->buf[0],
+                      (uint64_t)(uintptr_t)d->tex[0], d->prim, (uint64_t)(uintptr_t)d->indices };
+    for (int i = 0; i < 8; ++i)
+        h = (h ^ v[i]) * 1099511628211ull, h ^= h >> 29;
+    /* bright enough to tell apart from black */
+    uint32_t r = 48 + (uint32_t)(h & 0xFF) % 208, g = 48 + (uint32_t)(h >> 8 & 0xFF) % 208, b = 48 + (uint32_t)(h >> 16 & 0xFF) % 208;
+    return r << 16 | g << 8 | b;
+}
+
+static void dump_add(const char* fmt, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    if ((size_t)n >= sizeof line)
+        n = (int)sizeof line - 1;
+    if (g_dump_n + (size_t)n + 1 > g_dump_cap)
+    {
+        size_t cap = g_dump_cap ? g_dump_cap * 2 : 65536;
+        char* q = (char*)realloc(g_dump, cap);
+        if (!q)
+            return;
+        g_dump = q, g_dump_cap = cap;
+    }
+    memcpy(g_dump + g_dump_n, line, (size_t)n + 1);
+    g_dump_n += (size_t)n;
+}
+
+/* at a present: the list made ends; one being sent goes on, 6 lines of the log a frame */
+static void dump_present(void)
+{
+    if (g_drawid <= 0)
+        return;
+    if (g_dump_state == 1)
+        g_dump_state = 2, g_dump_sent = 0;
+    else if (g_dump_state == 0 && g_dump_count < 6 && gfx_now_ns() - g_dump_last > 10000000000ull)
+    {
+        g_dump_state = 1, g_dump_n = 0, g_dump_idx = 0, g_dump_last = gfx_now_ns();
+        dump_add("[dk] drawid: frame %u's draws (#n color prim count indices offset vstart zenable/zwrite/zfunc "
+                 "blend src/dst wmask cull tex0 wxh fmt rt wxh)\n", ++g_dump_count);
+        return;
+    }
+    if (g_dump_state != 2)
+        return;
+    for (int k = 0; k < 6 && g_dump_sent < g_dump_n; ++k)
+    {
+        /* up to ~480 bytes, ending at a line's end */
+        size_t end = g_dump_sent + 480 < g_dump_n ? g_dump_sent + 480 : g_dump_n;
+        while (end < g_dump_n && end > g_dump_sent && g_dump[end - 1] != '\n')
+            --end;
+        if (end == g_dump_sent)
+            end = g_dump_sent + 480 < g_dump_n ? g_dump_sent + 480 : g_dump_n;
+        char c = g_dump[end];
+        g_dump[end] = 0;
+        LOG("%s", g_dump + g_dump_sent);
+        g_dump[end] = c;
+        g_dump_sent = end;
+    }
+    if (g_dump_sent >= g_dump_n)
+        g_dump_state = 0;
+}
+
+/* FFXI_DK_PAIRS=1 (a diagnostic): geometry drawn twice in a frame (the same buffers, offsets and counts) by two
+ * different vertex programs logged, the first 24 kinds; FFXI_DK_ZFIX=1 pulls such a repeat toward the camera */
+static uint32_t g_frame_no = 1; /* (0 is an empty entry's) */
+static struct
+{
+    uint64_t g;
+    uint32_t frame, vsig, fsig;
+    uint8_t zfunc, zwrite, blend, nstages;
+} g_rep[4096];
+
+static uint32_t sig(const void* p, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; ++i)
+        h = (h ^ ((const uint8_t*)p)[i]) * 16777619u;
+    return h;
+}
+
+static int repeat_check(const GfxDraw* d)
+{
+    static int pairs = -1, zfix = -1;
+    if (pairs < 0)
+    {
+        pairs = env_on("FFXI_DK_PAIRS");
+        const char* e = getenv("FFXI_DK_ZFIX");
+        zfix = e && *e ? atoi(e) : 0;
+    }
+    if (pairs <= 0 && zfix <= 0)
+        return 0;
+    if (!d->depth.zenable || d->prim < GFX_TRIANGLELIST)
+        return 0;
+    /* FFXI_DK_ZFIX=2: every pixel shader's draw (the bump-mapped pass) pulled toward the camera, whatever drew there first */
+    if (zfix == 2)
+        return d->fs.prog != 0;
+    uint64_t v[8] = { (uint64_t)(uintptr_t)d->ibuf, d->ibuf_off, d->count, d->vertex_start, (uint64_t)(uintptr_t)d->buf[0],
+                      d->buf_off[0], d->prim, (uint64_t)(uintptr_t)(d->buf[0] ? NULL : d->data[0]) };
+    uint64_t g = 1469598103934665603ull;
+    for (int i = 0; i < 8; ++i)
+        g = (g ^ v[i]) * 1099511628211ull, g ^= g >> 29;
+    uint32_t vsig = sig(&d->vs, sizeof d->vs), fsig = sig(&d->fs, sizeof d->fs);
+    uint32_t i = (uint32_t)g & 4095;
+    for (uint32_t n = 0; n < 16; ++n, i = (i + 1) & 4095)
+    {
+        if (g_rep[i].frame != g_frame_no)
+        {
+            g_rep[i].g = g, g_rep[i].frame = g_frame_no, g_rep[i].vsig = vsig, g_rep[i].fsig = fsig;
+            g_rep[i].zfunc = d->depth.zfunc, g_rep[i].zwrite = d->depth.zwrite, g_rep[i].blend = d->pipe.blend;
+            g_rep[i].nstages = d->fs.nstages;
+            return 0;
+        }
+        if (g_rep[i].g != g)
+            continue;
+        if (pairs > 0 && g_rep[i].vsig != vsig)
+        {
+            static uint32_t seen[24], nseen;
+            uint32_t key = g_rep[i].vsig * 31u ^ vsig;
+            uint32_t k = 0;
+            while (k < nseen && seen[k] != key)
+                ++k;
+            if (k == nseen && nseen < 24)
+            {
+                seen[nseen++] = key;
+                LOG("[dk] pairs: geometry drawn again by another vertex program: first vs %08x fs %08x z%u/%u b%u st%u, "
+                    "then vs %08x (prog %08x, fixed %u lights %u fog %u) fs %08x (prog %08x) z%u/%u b%u st%u, %u prims\n",
+                    g_rep[i].vsig, g_rep[i].fsig, g_rep[i].zfunc, g_rep[i].zwrite, g_rep[i].blend, g_rep[i].nstages, vsig,
+                    d->vs.prog, d->vs.prog ? 0u : 1u, (unsigned)d->vs.nlights, 0u, fsig, d->fs.prog, d->depth.zfunc,
+                    d->depth.zwrite, d->pipe.blend, d->fs.nstages, d->count);
+            }
+        }
+        return zfix > 0;
+    }
+    return 0;
+}
+
 void gfx_draw(const GfxDraw* d)
 {
     ++g_prof.draws;
@@ -1761,6 +2188,21 @@ void gfx_draw(const GfxDraw* d)
         return;
     uint32_t n = vertex_count(d->prim, d->count);
     if (!n)
+        return;
+    if (!S.valid) /* (something else bound its own since: what only some draws set is not known either) */
+        S.known = 0;
+    /* FFXI_DK_SKIPBLEND=1 (a test): the world's blended draws (blending on, the depth tested - not the interface's)
+     * left out, for whether something drawn wrong is one of them or part of an opaque draw */
+    static int skipblend = -1;
+    if (skipblend < 0)
+        skipblend = env_on("FFXI_DK_SKIPBLEND");
+    if (skipblend > 0 && d->pipe.blend && d->depth.zenable)
+        return;
+    /* FFXI_DK_SKIPATEST=1 (a test): the alpha-tested draws (cut-outs) left out, the interface's kept (no z-write) */
+    static int skipatest = -1;
+    if (skipatest < 0)
+        skipatest = env_on("FFXI_DK_SKIPATEST");
+    if (skipatest > 0 && d->fs.alpha_func && d->fs.alpha_func != 8 && d->depth.zenable && d->depth.zwrite)
         return;
     uint64_t t0 = gfx_now_ns();
     if (!bind_targets())
@@ -1814,8 +2256,8 @@ void gfx_draw(const GfxDraw* d)
         if (desc < 0)
             desc = g_ring_desc;
         DkResHandle hnd = dkMakeTextureHandle((uint32_t)desc, 0);
-        if (!S.valid || S.vtex[s] != hnd)
-            dkCmdBufBindTexture(cb, DkStage_Vertex, 1 + (uint32_t)s, hnd), S.vtex[s] = hnd;
+        if (!(S.known & (K_VTEX << s)) || S.vtex[s] != hnd)
+            dkCmdBufBindTexture(cb, DkStage_Vertex, 1 + (uint32_t)s, hnd), S.vtex[s] = hnd, S.known |= K_VTEX << s;
         if (at)
             for (int r = 0; r < GFX_NREGS; ++r)
                 if (d->vs.el[r].used && d->vs.el[r].stream == s)
@@ -1828,17 +2270,77 @@ void gfx_draw(const GfxDraw* d)
     dkCmdBufBindUniformBuffer(cb, DkStage_Fragment, 0, ubo, U_SIZE);
     /* the stages' textures: none, the wrong kind, depth, or the target being drawn are the white dummy */
     uint32_t mask = tex_mask(&d->fs);
+    /* FFXI_DK_WHITE1=1 (a test): the stages after the first sampled as white, for whether a dark patch is a second
+     * stage's texture; each kind of texture there (size, format, levels) logged once */
+    static int white1 = -1;
+    if (white1 < 0)
+        white1 = env_on("FFXI_DK_WHITE1");
     for (int i = 0; i < 8; ++i)
     {
         uint32_t want = (mask >> (2 * i)) & 3;
         if (!want)
             continue;
         GfxTex* t = d->tex[i];
+        if (white1 > 0 && i > 0 && t && d->depth.zenable)
+        {
+            static uint32_t seen[64], nseen;
+            uint32_t key = (uint32_t)i << 28 ^ t->w << 16 ^ t->h << 4 ^ t->levels ^ t->fmt * 2654435761u;
+            uint32_t k = 0;
+            while (k < nseen && seen[k] != key)
+                ++k;
+            if (k == nseen && nseen < 64)
+            {
+                seen[nseen++] = key;
+                LOG("[dk] white1: stage %d texture %ux%u fmt %u (%c%c%c%c) %u levels, cop %u args %u/%u\n", i, t->w,
+                    t->h, t->fmt, (char)t->fmt, (char)(t->fmt >> 8), (char)(t->fmt >> 16), (char)(t->fmt >> 24), t->levels,
+                    d->fs.st[i].cop, d->fs.st[i].ca1, d->fs.st[i].ca2);
+            }
+            t = g_dummy2d;
+        }
+        GfxTex* asked = t;
         if (!t || t->desc < 0 || (want == 2) != (t->type == GFX_TEX_CUBE) || t == g_rt)
             t = want == 2 ? g_dummycube : g_dummy2d;
         DkResHandle hnd = dkMakeTextureHandle((uint32_t)t->desc, sampler(&d->samp[i]));
-        if (!S.valid || S.ftex[i] != hnd)
-            dkCmdBufBindTexture(cb, DkStage_Fragment, UNIT0 + (uint32_t)i, hnd), S.ftex[i] = hnd;
+        /* FFXI_DK_T1LOG=1 (a diagnostic): a pixel shader's second stage, once per texture - what was asked, what is
+         * bound (the white dummy instead?), its descriptor, sampler and the handle, for a normal map drawn white */
+        {
+            static int t1log = -1;
+            if (t1log < 0)
+                t1log = env_on("FFXI_DK_T1LOG");
+            if (t1log > 0 && i == 1 && d->fs.prog && d->depth.zenable)
+            {
+                static uint32_t seen[512], nseen;
+                uint32_t id = asked ? asked->id : 0, k = 0;
+                while (k < nseen && seen[k] != id)
+                    ++k;
+                if (k == nseen && nseen < 512)
+                {
+                    const GfxSampler* s = &d->samp[i];
+                    seen[nseen++] = id;
+                    LOG("[dk] t1: ps %08x asked id %u %p %ux%u fmt %u lv %u use %d type %d desc %d dropped %d sw %u%u%u%u -> "
+                        "bound id %u desc %d%s; samp addr %u/%u/%u mag %u min %u mip %u maxl %u cap %u border %08x -> %u; "
+                        "stage 0 id %u desc %d; handle %08x vhash %016llx\n",
+                        d->fs.prog, id, (void*)asked, asked ? asked->w : 0, asked ? asked->h : 0, asked ? asked->fmt : 0,
+                        asked ? asked->levels : 0, asked ? asked->use : -1, asked ? asked->type : -1,
+                        asked ? asked->desc : -9, asked ? asked->dropped : -1, asked ? asked->sw[0] : 9,
+                        asked ? asked->sw[1] : 9, asked ? asked->sw[2] : 9, asked ? asked->sw[3] : 9, t->id, t->desc,
+                        t == g_dummy2d ? " (white dummy)" : "", s->addr_u, s->addr_v, s->addr_w, s->mag, s->min, s->mip,
+                        s->max_level, s->lod_cap, s->border, sampler(s), d->tex[0] ? d->tex[0]->id : 0,
+                        d->tex[0] ? d->tex[0]->desc : -9, (unsigned)hnd,
+                        (unsigned long long)(asked && asked->vhash ? asked->vhash[0] : 0));
+                    if (asked)
+                    {
+                        const uint8_t* f = asked->first;
+                        LOG("[dk] t1:   id %u uploads %u (%u bytes) first %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x "
+                            "%02x%02x%02x%02x\n",
+                            asked->id, asked->nup, asked->upbytes, f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9],
+                            f[10], f[11], f[12], f[13], f[14], f[15]);
+                    }
+                }
+            }
+        }
+        if (!(S.known & (K_FTEX << i)) || S.ftex[i] != hnd)
+            dkCmdBufBindTexture(cb, DkStage_Fragment, UNIT0 + (uint32_t)i, hnd), S.ftex[i] = hnd, S.known |= K_FTEX << i;
     }
     if (!S.valid || S.prog != p)
     {
@@ -1847,8 +2349,69 @@ void gfx_draw(const GfxDraw* d)
         S.prog = p;
         g_prof.shader_binds++;
     }
+    /* FFXI_DK_TEXLESS=1 (a test): a pixel shader's draw with neither of its first two textures (the game sets none)
+     * left out - black on GL too, where a later pass covers it */
+    {
+        static int texless = -1;
+        if (texless < 0)
+            texless = env_on("FFXI_DK_TEXLESS");
+        if (texless > 0 && d->fs.prog && !d->fs.st[0].tex && !d->fs.st[1].tex)
+            return;
+    }
+    /* FFXI_TEXMISS=1 (a diagnostic): a pixel shader's draw without its textures, its state - 3 each 5 seconds */
+    {
+        static int tm = -1, shown;
+        static uint64_t last;
+        if (tm < 0)
+            tm = env_on("FFXI_TEXMISS");
+        if (tm > 0 && d->fs.prog && !d->fs.st[0].tex && !d->fs.st[1].tex)
+        {
+            uint64_t now = gfx_now_ns();
+            if (now - last > 5000000000ull)
+                last = now, shown = 0;
+            if (shown < 3)
+            {
+                shown++;
+                LOG("[dk] texmiss draw: wmask %x blend %u %u/%u op %u z%u/%u/%u atest %u/%.0f stencil %u cull %u prim %u count %u "
+                    "fog %u rt %ux%u fmt %u\n",
+                    d->pipe.write_mask, d->pipe.blend, d->pipe.src, d->pipe.dst, d->pipe.op, d->depth.zenable, d->depth.zwrite,
+                    d->depth.zfunc, d->fs.alpha_func, d->u.params[1], d->depth.stencil, d->cull, d->prim, d->count, d->fs.fog,
+                    g_rt ? g_rt->w : 0, g_rt ? g_rt->h : 0, g_rt ? g_rt->fmt : 0);
+            }
+        }
+    }
+    g_force_bias = repeat_check(d);
     set_state(d, depth);
     S.valid = 1;
+    if (g_drawid < 0)
+        g_drawid = env_on("FFXI_DK_DRAWID");
+    uint32_t idcol = 0;
+    if (g_drawid > 0)
+    {
+        idcol = drawid_color(d);
+        DkColorState ics;
+        dkColorStateDefaults(&ics);
+        ics.blendEnableMask = 1;
+        DkBlendState ibs;
+        dkBlendStateDefaults(&ibs);
+        ibs.srcColorBlendFactor = ibs.srcAlphaBlendFactor = DkBlendFactor_ConstColor;
+        ibs.dstColorBlendFactor = ibs.dstAlphaBlendFactor = DkBlendFactor_Zero;
+        ibs.colorBlendOp = ibs.alphaBlendOp = DkBlendOp_Add;
+        dkCmdBufBindColorState(cb, &ics);
+        dkCmdBufBindBlendState(cb, 0, &ibs);
+        dkCmdBufSetBlendConst(cb, (idcol >> 16 & 255) / 255.0f, (idcol >> 8 & 255) / 255.0f, (idcol & 255) / 255.0f, 1.0f);
+        if (g_dump_state == 1)
+        {
+            const GfxTex* t0 = d->tex[0];
+            dump_add("#%u %06x p%d n%u %s off%u vs%u z%u/%u/%u b%u %u/%u m%x c%d t%ux%u/%u rt%ux%u\n", g_dump_idx, idcol,
+                     d->prim, d->count, d->ibuf ? "ib" : d->indices ? "im" : "--", d->ibuf_off, d->vertex_start,
+                     d->depth.zenable, d->depth.zwrite, d->depth.zfunc, d->pipe.blend, d->pipe.src, d->pipe.dst,
+                     d->pipe.write_mask, d->cull, t0 ? t0->w : 0, t0 ? t0->h : 0, t0 ? t0->fmt : 0, g_rt ? g_rt->w : 0,
+                     g_rt ? g_rt->h : 0);
+        }
+        g_dump_idx++;
+    }
+    desc_flush();
     DkPrimitive mode = dk_prim(d->prim);
     DkIdxFormat ifmt = d->index_size == 2 ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32;
     if (d->ibuf || d->indices)
@@ -1861,6 +2424,8 @@ void gfx_draw(const GfxDraw* d)
     }
     else
         dkCmdBufDraw(cb, mode, n, 1, d->vertex_start, 0);
+    if (g_drawid > 0)
+        S.valid = 0; /* (the next draw sets its own blending again) */
     g_prof.drawn++;
     g_prof.draw_ns += gfx_now_ns() - t0;
 }
@@ -2039,6 +2604,7 @@ int gfx_chars_draw(const GfxCharFrame* f)
                 used += inst, count += nx->count;
             }
         uint32_t n = vertex_count(it->prim, count);
+        desc_flush();
         dkCmdBufDrawIndexed(cb, it->prim == GFX_TRIANGLESTRIP ? DkPrimitive_TriangleStrip : DkPrimitive_Triangles, n, inst,
                             it->first, 0, 0);
         ++drew;
@@ -2325,6 +2891,7 @@ static void crt_present(GfxTex* b, DkGpuAddr ubo, int x, int y, int w, int h)
     memset(&k, 0, sizeof k);
     k.addr_u = k.addr_v = k.addr_w = 3, k.mag = k.min = 2;
     dkCmdBufBindTexture(cb, DkStage_Fragment, 0, dkMakeTextureHandle((uint32_t)b->desc, sampler(&k)));
+    desc_flush();
     dkCmdBufDraw(cb, DkPrimitive_Triangles, 3, 1, 0, 0);
     S.valid = 0;
 }
@@ -2388,6 +2955,9 @@ void gfx_present(GfxTex* backbuffer)
 {
     if (!g_up)
         return;
+    dump_present();
+    ++g_frame_no;
+    verify_run();
     if (g_slot % 30 == 0)
         fx_reload();
     int dw, dh;

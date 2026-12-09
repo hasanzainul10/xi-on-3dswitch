@@ -99,6 +99,12 @@ EYE_SHADOW = (150, 144, 150)
 EYE_SHAPE = ((0, 0, EYE), (0, 1, EYE), (-1, 0, EYE_SHADOW),
              (-1, 1, EYE_WHITE))
 EYE_COLOURS = 3
+# the face's hair classes: eyes show through a fringe, as drawn sprites
+# keep them
+HAIR = (1, 2)
+# the fewest pixels between two eyes' dark lines, so the whites between
+# them do not meet
+EYE_GAP = 3
 EYE_DEPTH = 0.08
 
 
@@ -528,8 +534,8 @@ def render_full(ch, args, frames):
 
 def eye_spots(ch, args, frames, full):
     """For each view of render_full, the eyes the face in front does
-    not hide: each one's sprite pixel (x, y) and the side (1 or -1)
-    away from the middle of the head.
+    not hide (its hair does not count): each one's sprite pixel (x, y)
+    and the side (1 or -1) away from the middle of the head.
     """
     if ch.eyes is None:
         return [[] for _ in full]
@@ -542,7 +548,7 @@ def eye_spots(ch, args, frames, full):
     out = []
     for facing in DRAWN:
         for f in frames:
-            zbuf = next(views)[1]
+            _, zbuf, ids = next(views)
             yaw = facing_yaw(facing, basis)
             eyes = ch.eye_points(f, yaw)
             eyes = eyes + (eyes @ right)[:, None] * right * (ch.width - 1.0)
@@ -557,12 +563,28 @@ def eye_spots(ch, args, frames, full):
                 # some hair textures have holes that the depth shows
                 # through, so the eye must also be on the head's near side
                 depth = eye @ forward
-                if (depth < head @ forward and
-                        depth <= zbuf[y, x] + EYE_DEPTH):
+                t = ids[y, x]
+                fringe = t >= 0 and ch.slot[t] == 0 and ch.cls[t] in HAIR
+                if depth < head @ forward and (
+                        fringe or depth <= zbuf[y, x] + EYE_DEPTH):
                     side = 1 if eye @ right >= middle else -1
-                    spots.append((x // k, y // k, side))
-            out.append(spots)
+                    spots.append((x / k, y / k, side))
+            out.append(eye_pair(spots))
     return out
+
+
+def eye_pair(spots):
+    """Eye places (x, y, side) in fractions of a sprite pixel, made
+    whole. Two eyes share a row and sit EYE_GAP or more pixels apart,
+    even about their middle, so a face looks the same on both sides.
+    """
+    if len(spots) != 2:
+        return [(int(x), int(y), side) for x, y, side in spots]
+    (x0, y0, s0), (x1, y1, s1) = sorted(spots)
+    gap = max(EYE_GAP, round(x1 - x0))
+    left = math.floor((x0 + x1 - gap) / 2 + 0.5)
+    y = int((y0 + y1) / 2)
+    return [(left, y, s0), (left + gap, y, s1)]
 
 
 def paint_eyes(images, spots):

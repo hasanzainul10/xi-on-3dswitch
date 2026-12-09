@@ -7,6 +7,9 @@
  * OBJ palettes and its own tiles, so at most 16 show at once: the
  * nearest ones. A slot is drawn again only when what it shows changes.
  *
+ * A character with its gear's layers there (gear.c) is put together in
+ * 256 colours instead, with its own extended palette.
+ *
  * Offline, the zone's NPCs come from the pack's list. Online, the
  * client adds every character the server tells of, each frame.
  */
@@ -16,6 +19,7 @@
 
 #include <nds.h>
 
+#include "gear.h"
 #include "lz11.h"
 #include "map.h"
 #include "npc.h"
@@ -29,7 +33,9 @@
 #define PICTURE (FRAME / 2)
 /* where a sprite file's motions, then its pictures' places, start */
 #define MOTIONS_AT 40
-#define SHOWN 16
+/* slots of 4 KB, enough for 64 x 64 in 256 colours; the last is free */
+#define SHOWN 15
+#define SLOT_GFX(k) (SPRITE_GFX + (k) * (FRAME / 2))
 #define CACHED 24
 /* the most characters added in a frame */
 #define ADDED 128
@@ -54,6 +60,8 @@ struct npc {
 	int32_t pos[3];
 	uint8_t facing, motion;
 	uint16_t sprite, phase;
+	bool dressed;
+	struct gear_look look;
 	char name[24];
 	int x, y, depth;
 };
@@ -63,6 +71,8 @@ struct slot {
 	uint32_t id;
 	bool used;
 	int x, y, sprite, facing, motion, frame;
+	bool dressed;
+	struct gear_look look;
 };
 
 /* a sprite's file, as it is: its pictures are unpacked when drawn */
@@ -88,6 +98,9 @@ static char folder[64];
 static struct cached cache[CACHED];
 static unsigned int ticks;
 static struct slot slots[SHOWN];
+/* the slots' extended palettes, copied to VRAM F when they change */
+static uint16_t ext_pal[SHOWN][256];
+static bool ext_dirty;
 
 static int u16_at(const uint8_t *p)
 {
@@ -104,7 +117,7 @@ int npc_open(const char *dir)
 	snprintf(folder, sizeof(folder), "%s", dir);
 	for (i = 0; i < CACHED; i++)
 		cache[i].sprite = -1;
-	oamInit(&oamMain, SpriteMapping_1D_128, false);
+	oamInit(&oamMain, SpriteMapping_1D_128, true);
 	snprintf(path, sizeof(path), "%s/npcs.bin", dir);
 	f = fopen(path, "rb");
 	if (!f)
@@ -246,6 +259,14 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
 	       !lz11_decode(d + at, end - at, out);
 }
 
+/* Whether the map at a pixel is in front of a sprite's pixel at depth d. */
+static bool covered(int32_t d, int x, int y)
+{
+	int32_t m = map_depth(x, y);
+
+	return m != MAP_FAR && d > m + SLACK;
+}
+
 /*
  * Puts the pixels of a picture that the map does not cover into 64 x 64
  * 4-bit tiles: 8 x 8 tiles, two pixels a byte, the left one low.
@@ -266,13 +287,54 @@ static void mask(uint16_t *tiles, const struct npc *n, const uint8_t *pix,
 			int at;
 
 			c = (c >> ((x & 1) * 4)) & 15;
-			if (!c || d > map_depth(mx, my) + SLACK)
+			if (!c || covered(d, mx, my))
 				continue;
 			at = ((y >> 3) * 8 + (x >> 3)) * 32 + (y & 7) * 4 +
 			     ((x & 7) >> 1);
 			tiles[at >> 1] |= c << ((at & 1) * 8 + (x & 1) * 4);
 		}
 	}
+}
+
+/* mask() for 64 x 64 8-bit pixels, into 8-bit tiles. */
+static void mask8(uint8_t *tiles, const struct npc *n, const uint8_t *pix,
+		  bool flip)
+{
+	int left = n->x - FEET_X, x, y;
+
+	for (y = 0; y < SIZE; y++) {
+		int nearer = y < FEET_Y ? ROW_NEARER : -FLOOR_NEARER;
+		int32_t d = n->depth - (FEET_Y - y) * nearer / 256;
+		int my = n->y - FEET_Y + y;
+
+		for (x = 0; x < SIZE; x++) {
+			int c = pix[y * SIZE + x];
+			int mx = left + (flip ? SIZE - 1 - x : x);
+
+			if (!c || covered(d, mx, my))
+				continue;
+			tiles[((y >> 3) * 8 + (x >> 3)) * 64 + (y & 7) * 8 +
+			      (x & 7)] = c;
+		}
+	}
+}
+
+/* Puts a dressed character into a slot in 256 colours. */
+static bool draw_dressed(int slot, const struct npc *n, int frame, int facing)
+{
+	static uint8_t pix[FRAME];
+	static uint16_t tiles[FRAME / 2];
+	uint16_t *vram = SLOT_GFX(slot);
+	int i;
+
+	if (!gear_draw(&n->look, n->motion, frame, facing, pix, ext_pal[slot]))
+		return false;
+	ext_dirty = true;
+	memset(tiles, 0, sizeof(tiles));
+	mask8((uint8_t *)tiles, n, pix, n->facing >= DRAWN);
+	for (i = 0; i < FRAME / 2; i++)
+		vram[i] = tiles[i];
+	return true;
 }
 
 /* Draws a character into a sprite slot's tiles and palette. */
@@ -282,11 +344,15 @@ static void draw_slot(int slot, const struct npc *n, int frame)
 	static const uint8_t drawn[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
 	static uint8_t pix[PICTURE];
 	uint16_t tiles[FRAME / 4];
-	uint16_t *vram = SPRITE_GFX + slot * (FRAME / 4);
+	uint16_t *vram = SLOT_GFX(slot);
 	uint16_t *pal = SPRITE_PALETTE + slot * 16;
-	const struct cached *c = sprite_file(n->sprite);
+	const struct cached *c;
 	int i;
 
+	if (n->dressed && frame >= 0 &&
+	    draw_dressed(slot, n, frame, drawn[n->facing & 7]))
+		return;
+	c = sprite_file(n->sprite);
 	memset(tiles, 0, sizeof(tiles));
 	if (c && frame >= 0 &&
 	    picture(c, n->motion, frame, drawn[n->facing & 7], pix)) {
@@ -307,7 +373,8 @@ static bool in_view(const struct npc *n, int x, int y)
 }
 
 void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
-	     int motion, uint16_t phase, const char *name)
+	     const struct gear_look *look, int motion, uint16_t phase,
+	     const char *name)
 {
 	struct npc *n;
 
@@ -324,6 +391,9 @@ void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
 	n->sprite = sprite;
 	n->motion = motion;
 	n->phase = phase;
+	n->dressed = look && gear_ready(look);
+	if (n->dressed)
+		n->look = *look;
 	snprintf(n->name, sizeof(n->name), "%s", name ? name : "");
 	map_project(n->pos, &n->x, &n->y, &n->depth);
 }
@@ -339,9 +409,16 @@ static struct npc *nth(int i)
 /* The motion a character is drawn in and its frame: -1 for none. */
 static int frame_of(struct npc *n)
 {
-	const struct cached *c = sprite_file(n->sprite);
+	const struct cached *c;
 	int frames;
 
+	if (n->dressed) {
+		if (!gear_frames(&n->look, n->motion))
+			n->motion = NPC_IDLE;
+		frames = gear_frames(&n->look, n->motion);
+		return frames ? n->phase * frames >> 16 : -1;
+	}
+	c = sprite_file(n->sprite);
 	if (!c)
 		return -1;
 	if (!frames_of(c, n->motion))
@@ -401,7 +478,10 @@ void npc_draw(int x, int y, bool remask)
 		s = &slots[k];
 		if (remask || s->x != n->x || s->y != n->y ||
 		    s->sprite != n->sprite || s->facing != n->facing ||
-		    s->motion != n->motion || s->frame != frame) {
+		    s->motion != n->motion || s->frame != frame ||
+		    s->dressed != n->dressed ||
+		    (n->dressed &&
+		     memcmp(&s->look, &n->look, sizeof(n->look)))) {
 			draw_slot(k, n, frame);
 			s->x = n->x;
 			s->y = n->y;
@@ -409,15 +489,34 @@ void npc_draw(int x, int y, bool remask)
 			s->facing = n->facing;
 			s->motion = n->motion;
 			s->frame = frame;
+			s->dressed = n->dressed;
+			s->look = n->look;
 		}
 		oamSet(&oamMain, j, n->x - FEET_X - x, n->y - FEET_Y - y, 0, k,
-		       SpriteSize_64x64, SpriteColorFormat_16Color,
-		       SPRITE_GFX + k * (FRAME / 4), -1, false, false,
-		       n->facing >= DRAWN, false, false);
+		       SpriteSize_64x64,
+		       n->dressed ? SpriteColorFormat_256Color :
+				    SpriteColorFormat_16Color,
+		       SLOT_GFX(k), -1, false, false, n->facing >= DRAWN, false,
+		       false);
 	}
 	for (j = nseen; j < SPRITE_COUNT - 1; j++)
 		oamSetHidden(&oamMain, j, true);
 	fresh = true;
+}
+
+void npc_vblank(void)
+{
+	const uint16_t *from = &ext_pal[0][0];
+	int i;
+
+	if (!ext_dirty)
+		return;
+	/* VRAM takes no single bytes, so not memcpy() */
+	vramSetBankF(VRAM_F_LCD);
+	for (i = 0; i < SHOWN * 256; i++)
+		VRAM_F[i] = from[i];
+	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
+	ext_dirty = false;
 }
 
 int npc_cycle_ms(int sprite, int motion)

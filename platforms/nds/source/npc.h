@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "gear.h"
+
 /* The motions of a sprite, as tools/npcpack_nds.py's MOTIONS. */
 enum { NPC_IDLE, NPC_WALK, NPC_RUN, NPC_MOTIONS };
 
@@ -24,11 +26,13 @@ int npc_sprite(int race, const uint16_t look[9]);
 /*
  * Shows a character this frame: id names it from frame to frame, pos is
  * its place (1/256 yalm), yaw its facing (radians, the game's: 0 east).
- * It is drawn as sprite, in a motion at phase (0 to 65535 through its
- * cycle). Call it before npc_draw, each frame.
+ * It is put together from look's layers when they are all there, else
+ * drawn as sprite, in a motion at phase (0 to 65535 through its cycle).
+ * Call it before npc_draw, each frame.
  */
 void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
-	     int motion, uint16_t phase, const char *name);
+	     const struct gear_look *look, int motion, uint16_t phase,
+	     const char *name);
 
 /*
  * Puts the characters in view of a screen whose top left is map pixel
@@ -36,6 +40,12 @@ void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
  * after chunks load or a roof changes.
  */
 void npc_draw(int x, int y, bool remask);
+
+/*
+ * Copies the sprites' changed palettes to VRAM. Call it in the vertical
+ * blank: the palettes are unseen while they are written.
+ */
+void npc_vblank(void);
 
 /*
  * How long one cycle of a sprite's motion takes at its own speed, in ms:

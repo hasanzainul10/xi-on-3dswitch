@@ -14,6 +14,7 @@
 #include <nds.h>
 
 #include "../../3ds/walk.h"
+#include "gear.h"
 #include "map.h"
 #include "move.h"
 #include "net.h"
@@ -33,6 +34,7 @@ static void setup_video(void)
 			    VRAM_C_MAIN_BG_0x06040000,
 			    VRAM_D_MAIN_BG_0x06060000);
 	vramSetBankE(VRAM_E_MAIN_SPRITE);
+	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
 	videoSetModeSub(MODE_0_2D);
 	vramSetBankH(VRAM_H_SUB_BG);
 	consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 15, 0, false,
@@ -48,12 +50,12 @@ static void stop(const char *why)
 
 static void draw_cross(void)
 {
-	/* the cross is an 8 x 8 sprite in the last OAM entry */
+	/* the cross is an 8 x 8 sprite in the last OAM entry and slot */
 	static const uint32_t cross[8] = {
 		0x00010000, 0x00010000, 0x00010000, 0x11101110,
 		0x00010000, 0x00010000, 0x00010000, 0x00000000,
 	};
-	uint16_t *gfx = SPRITE_GFX + 16 * 1024;
+	uint16_t *gfx = SPRITE_GFX + 15 * 2048;
 	int i;
 
 	for (i = 0; i < 8; i++) {
@@ -143,6 +145,24 @@ static void to_fixed(const float pos[3], int32_t out[3])
 }
 
 /*
+ * A player's race, face and armour, or NULL. NPCs have whole sprites of
+ * their own, drawn for their Look.
+ */
+static const struct gear_look *look_of(const struct xi_entity *e,
+				       struct gear_look *look)
+{
+	int i;
+
+	if (!e->seen || e->kind != XI_PLAYER)
+		return NULL;
+	look->race = e->race;
+	look->face = e->look[0];
+	for (i = 0; i < 5; i++)
+		look->armour[i] = e->look[i + 1];
+	return look;
+}
+
+/*
  * Puts us and the characters the server tells of among the sprites: its
  * players, and NPCs dressed as players. pace is how fast we went this
  * frame, in yalms a second. The others are drawn between the places the
@@ -151,14 +171,18 @@ static void to_fixed(const float pos[3], int32_t out[3])
 static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float phases[XI_ENTITIES], our_phase;
+	struct gear_look look;
 	int32_t at[3];
 	int i, motion, sprite;
 
 	to_fixed(z->pos, at);
 	sprite = npc_sprite(net_race(), NULL);
 	motion = gait(pace, z->speed_base, sprite, dt, &our_phase);
-	npc_add(z->login->character, at, z->yaw, sprite, motion,
-		(uint16_t)(our_phase * 65535), NULL);
+	npc_add(z->login->character, at, z->yaw, sprite,
+		z->self_index < XI_ENTITIES ?
+			look_of(&z->entity[z->self_index], &look) :
+			NULL,
+		motion, (uint16_t)(our_phase * 65535), NULL);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
 		float place[3], their_pace;
@@ -166,7 +190,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED) ||
 		    !e->seen || e->hidden || e->id == z->login->character)
 			continue;
-		/* players are drawn in plain clothes until gear is put on */
+		/* the sprite, for when the Look's layers are not all there */
 		sprite = npc_sprite(e->race,
 				    e->kind == XI_DRESSED ? e->look : NULL);
 		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
@@ -175,7 +199,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		to_fixed(place, at);
 		motion =
 			gait(their_pace, e->speed_base, sprite, dt, &phases[i]);
-		npc_add(e->id, at, e->yaw, sprite, motion,
+		npc_add(e->id, at, e->yaw, sprite, look_of(e, &look), motion,
 			(uint16_t)(phases[i] * 65535), e->name);
 	}
 }
@@ -193,6 +217,7 @@ int main(void)
 		stop("NitroFS did not start");
 	if (map_open(ZONE))
 		stop("no map in " ZONE);
+	gear_open("nitro:");
 	if (npc_open(ZONE))
 		printf("no NPCs in " ZONE "\n");
 	if (!move_open(ZONE_ID))
@@ -281,6 +306,7 @@ int main(void)
 			}
 		}
 		swiWaitForVBlank();
+		npc_vblank();
 		bgUpdate();
 		oamUpdate(&oamMain);
 	}

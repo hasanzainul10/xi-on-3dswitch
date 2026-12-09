@@ -1,0 +1,34 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef XINDS_GEAR_H
+#define XINDS_GEAR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* A character put together from layers: its race, face and armour. */
+struct gear_look {
+	uint8_t race, face;
+	uint16_t armour[5]; /* head, body, hands, legs, feet models */
+};
+
+/* Where tools/gearpack_nds.py's g/ folder is. */
+void gear_open(const char *dir);
+
+/* Whether every layer of a look is there. */
+bool gear_ready(const struct gear_look *look);
+
+/*
+ * Puts a look together in a motion's frame and a drawn facing (0 s to 4
+ * n) as 64 x 64 8-bit colour indexes, row by row, and its 256 colours
+ * (BGR555, 0 unused). Each slot has 15 colours of its own; a pixel just
+ * outside the character is its neighbour's colour plus GEAR_SHADE, a
+ * darker one. False when a layer is missing.
+ */
+#define GEAR_SHADE 128
+bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
+	       uint8_t *pix, uint16_t *pal);
+
+/* A motion's frames for a race's layers, 0 when there are none. */
+int gear_frames(const struct gear_look *look, int motion);
+
+#endif

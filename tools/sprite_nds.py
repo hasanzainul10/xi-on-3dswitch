@@ -25,7 +25,8 @@ The look follows small hand-drawn tactics sprites:
     tools/nds_proportions.json. "head" scales the bone most of the face's
     vertices hang on, and everything under it. "legs" scales each leg
     from the hip. The feet are then put back on the ground. "width"
-    widens the character across the screen.
+    widens the character across the screen. "eyes" paints a dark pixel
+    for each eye the camera sees (tools/eyes_nds.py finds where).
   - Light: from the camera's upper left, cut into three steps, using the
     meshes' own normals. As in the game, light goes up to twice a
     texture's own brightness.
@@ -84,6 +85,11 @@ PROPORTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # the light's steps, times the texture (2 is the game's brightest)
 STEPS = ((0.45, 2.0), (0.0, 1.6), (-2.0, 1.2))
 OUTLINE_SHADE = 0.45
+INNER_SHADE = 0.75
+# the added eyes' colour, and how far behind the face in front of them
+# (yalms) an eye still shows
+EYE = (24, 18, 30)
+EYE_DEPTH = 0.08
 
 
 def texture_rgba(entry):
@@ -166,14 +172,20 @@ def ancestors(skel, bone):
     return out
 
 
+def head_bone(slots):
+    """The bone most of the face's vertices hang on; None without one."""
+    face = [v[k][0] for m in dict(slots).get('face', ()) for v in m['verts']
+            for k in (4, 5)]
+    return max(set(face), key=face.count) if face else None
+
+
 def proportion_bones(skel, slots, profile):
     """Bone scales from a profile: the head bone and each hip."""
     by_slot = dict(slots)
     scales = {}
-    face = [v[k][0] for m in by_slot.get('face', ()) for v in m['verts']
-            for k in (4, 5)]
-    if face and profile.get('head', 1.0) != 1.0:
-        scales[max(set(face), key=face.count)] = profile['head']
+    head = head_bone(slots)
+    if head is not None and profile.get('head', 1.0) != 1.0:
+        scales[head] = profile['head']
     # a mirrored mesh keeps one leg; the other is on the mirror bones
     feet = {v[k][j] for m in by_slot.get('feet', ()) for v in m['verts']
             for k in (4, 5) for j in ((0, 1) if m['mirror'] else (0,))}
@@ -263,6 +275,7 @@ class Character:
                 f'{motion}2', base))
         self.motion = char3ds.merged_motion(layers, weapon_bones)
         self.scales = proportion_bones(self.skel, slots, profile or {})
+        self.head = head_bone(slots)
         self.width = (profile or {}).get('width', 1.0)
 
         names, tris = slot_tris(slots)
@@ -280,6 +293,10 @@ class Character:
             np.array([c[i] for c in corners], np.float64) for i in range(5))
         self.ba = np.array([c[5] for c in corners], np.int32)
         self.bb = np.array([c[6] for c in corners], np.int32)
+        eyes = (profile or {}).get('eyes')
+        self.eyes = None
+        if eyes and self.head is not None:
+            self.eyes = np.array(eyes['at'], np.float64)
         rest = xidat.pose(self.skel, [self.motion], 0, char3ds.IDENT,
                           'motion*rest')
         self.unrest = xidat.mat_inverse_rigid(rest[0])
@@ -294,15 +311,31 @@ class Character:
     def frames(self):
         return self.motion['frames']
 
+    def eye_points(self, frame, yaw):
+        """The eyes' places in the game's space (n, 3), posed like
+        corners.
+        """
+        mats = self.bones(frame, yaw)
+        at = np.c_[self.eyes, np.ones(len(self.eyes))]
+        p = (at @ mats[self.head])[:, :3]
+        if self.scales:
+            p[:, 1] += self.lift
+        return p
+
+    def bones(self, frame, yaw, scales=None):
+        """Every bone's world matrix (n, 4, 4), D3D row-major."""
+        root = xidat.mat_mul(self.unrest,
+                             char3ds.standing((0, 0, 0), yaw, 1.0))
+        scales = self.scales if scales is None else scales
+        return np.array(pose(self.skel, self.motion, frame, root, scales),
+                        np.float64).reshape((-1, 4, 4))
+
     def corners(self, frame, yaw, scales=None):
         """Every triangle corner's place in the game's space and its
         normal, each (n, 3, 3), bone 0 at the origin turned to yaw.
         """
-        root = xidat.mat_mul(self.unrest,
-                             char3ds.standing((0, 0, 0), yaw, 1.0))
         scales = self.scales if scales is None else scales
-        mats = np.array(pose(self.skel, self.motion, frame, root, scales),
-                        np.float64).reshape((-1, 4, 4))
+        mats = self.bones(frame, yaw, scales)
         nb = len(mats)
         ba, bb = np.minimum(self.ba, nb - 1), np.minimum(self.bb, nb - 1)
         p = (np.einsum('ni,nij->nj', self.a, mats[ba]) +
@@ -483,7 +516,54 @@ def render_full(ch, args, frames):
     return out
 
 
-def inner_lines(ch, full, k, shade=0.55, jump=0.25):
+def eye_spots(ch, args, frames, full):
+    """For each view of render_full, the sprite pixels (x, y) of the
+    eyes the face in front does not hide.
+    """
+    if ch.eyes is None:
+        return [[] for _ in full]
+    k = args.supersample
+    w, h = args.size
+    origin = (w * k / 2, (h - args.feet) * k)
+    basis = camera_basis(args.pitch, args.turn)
+    right, up, forward = basis
+    views = iter(full)
+    out = []
+    for facing in DRAWN:
+        for f in frames:
+            zbuf = next(views)[1]
+            yaw = facing_yaw(facing, basis)
+            eyes = ch.eye_points(f, yaw)
+            eyes = eyes + (eyes @ right)[:, None] * right * (ch.width - 1.0)
+            head = ch.bones(f, yaw)[ch.head][3, :3] @ forward
+            spots = []
+            for eye in eyes:
+                x = int(origin[0] + eye @ right * args.scale * k)
+                y = int(origin[1] - eye @ up * args.scale * k)
+                if not (0 <= x < w * k and 0 <= y < h * k):
+                    continue
+                # some hair textures have holes that the depth shows
+                # through, so the eye must also be on the head's near side
+                depth = eye @ forward
+                if depth < head and depth <= zbuf[y, x] + EYE_DEPTH:
+                    spots.append((x // k, y // k))
+            out.append(spots)
+    return out
+
+
+def paint_eyes(images, spots):
+    """EYE on each spot of each image that the sprite covers. The game
+    paints its eyes on the face texture, too small to last in a small
+    sprite.
+    """
+    for img, points in zip(images, spots):
+        for x, y in points:
+            if img[y, x, 3] == 255:
+                img[y, x, :3] = EYE
+    return images
+
+
+def inner_lines(ch, full, k, shade=INNER_SHADE, jump=0.25):
     """A shrunk sprite with dark lines inside it, as hand-drawn sprites
     have: on a pixel next to one that is nearer, where the two show a
     different slot or texture, or the depth jumps by more than jump
@@ -513,9 +593,8 @@ def inner_lines(ch, full, k, shade=0.55, jump=0.25):
     return out
 
 
-def render(ch, args, frames):
-    """Each drawn facing's frames, shrunk, in DRAWN order."""
-    full = render_full(ch, args, frames)
+def render(ch, args, full):
+    """render_full's views, shrunk."""
     if args.no_inner_lines:
         return [shrink(img, args.supersample) for img, _, _ in full]
     return [inner_lines(ch, f, args.supersample) for f in full]
@@ -544,11 +623,14 @@ def compare(sheet, ref_path, out_path, zoom=3):
 
 
 def profile_of(path, race):
+    """A race's proportions: the default entry, with the race's own
+    entry over it.
+    """
     if not path:
         return {}
     with open(path, encoding='utf-8') as f:
         table = json.load(f)
-    return table.get(str(race), table.get('default', {}))
+    return {**table.get('default', {}), **table.get(str(race), {})}
 
 
 def parse_args(argv=None):
@@ -576,7 +658,7 @@ def parse_args(argv=None):
     ap.add_argument('--proportions', default=PROPORTIONS,
                     help='bone scales by race; "" for the game\'s own')
     ap.add_argument('--saturation', type=float, default=1.3)
-    ap.add_argument('--light', type=float, default=1.0,
+    ap.add_argument('--light', type=float, default=1.3,
                     help='times the light steps')
     ap.add_argument('--no-outline', action='store_true')
     ap.add_argument('--no-inner-lines', action='store_true')
@@ -597,14 +679,16 @@ def saturate(img, amount):
     return out
 
 
-def finish(sprites, args):
-    """Saturation, outline and colours, as every sprite of a set gets
-    them.
+def finish(sprites, args, spots=None):
+    """Saturation, outline, colours and eyes, as every sprite of a set
+    gets them. The eyes keep a colour of their own.
     """
     sprites = [saturate(s, args.saturation) for s in sprites]
     if not args.no_outline:
         sprites = [outline(s) for s in sprites]
-    return quantize(sprites, args.colors)
+    if not spots or not any(spots):
+        return quantize(sprites, args.colors)
+    return paint_eyes(quantize(sprites, args.colors - 1), spots)
 
 
 def main():
@@ -613,8 +697,10 @@ def main():
                    profile_of(args.proportions, args.race))
     count = max(1, min(args.frames, ch.frames))
     frames = [round(i * ch.frames / count) for i in range(count)]
-    drawn = render(ch, args, frames)
-    sprites = all_facings(finish(drawn, args), count)
+    full = render_full(ch, args, frames)
+    drawn = render(ch, args, full)
+    sprites = all_facings(finish(drawn, args, eye_spots(ch, args, frames,
+                                                         full)), count)
 
     os.makedirs(args.out, exist_ok=True)
     w, h = args.size

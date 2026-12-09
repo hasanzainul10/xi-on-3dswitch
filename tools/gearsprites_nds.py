@@ -64,6 +64,7 @@ import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 
 ARMOUR = range(1, 6)
+FACE = xifiles.SLOTS.index('face')
 # colours this far apart (summed over r, g, b) count as different
 COLOUR_LIMIT = 60
 
@@ -271,9 +272,12 @@ def run(args):
     frames = [round(i * total / count) for i in range(count)]
 
     layers, hides = {}, {}
+    eyes = []
     for slot, name in enumerate(xifiles.SLOTS):
         views = Views(args, with_slot(ref, slot, look[slot]), frames, slot)
         layers[slot] = slot_layers(views, slot)
+        if slot == FACE:
+            eyes = sprite_nds.eye_spots(views.ch, args, frames, views.full)
         hides[name] = views.ch.hides.get(name, [])
     # the Look drawn for itself, split by the same rule as the layers
     whole = Views(args, look, frames)
@@ -297,11 +301,16 @@ def run(args):
         flat = [img for images, _ in by_class.values() for img in images]
         if not flat:
             continue
+        # the face layer keeps a colour for the eyes
+        painted = slot == FACE and any(eyes)
         cut = iter(sprite_nds.quantize(
             [sprite_nds.saturate(i, args.saturation) for i in flat],
-            args.colors))
+            args.colors - painted))
         for c, (images, depths) in by_class.items():
-            by_class[c] = ([next(cut) for _ in images], depths)
+            images = [next(cut) for _ in images]
+            if painted:
+                sprite_nds.paint_eyes(images, eyes)
+            by_class[c] = (images, depths)
     for v, row in enumerate(rows):
         made = put_together(layers, hidden, v)
         plain = sprite_nds.quantize(

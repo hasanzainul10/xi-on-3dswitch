@@ -25,8 +25,8 @@ The look follows small hand-drawn tactics sprites:
     tools/nds_proportions.json. "head" scales the bone most of the face's
     vertices hang on, and everything under it. "legs" scales each leg
     from the hip. The feet are then put back on the ground. "width"
-    widens the character across the screen. "eyes" paints a dark pixel
-    for each eye the camera sees (tools/eyes_nds.py finds where).
+    widens the character across the screen. "eyes" paints a short dark
+    line for each eye the camera sees (tools/eyes_nds.py finds where).
   - Light: from the camera's upper left, cut into three steps, using the
     meshes' own normals. As in the game, light goes up to twice a
     texture's own brightness.
@@ -89,6 +89,9 @@ INNER_SHADE = 0.75
 # the added eyes' colour, and how far behind the face in front of them
 # (yalms) an eye still shows
 EYE = (24, 18, 30)
+# the pixels of one eye, from the eye's own pixel down: a short upright
+# line, as hand-drawn tactics sprites have
+EYE_SHAPE = ((0, 0), (0, 1))
 EYE_DEPTH = 0.08
 
 
@@ -552,14 +555,17 @@ def eye_spots(ch, args, frames, full):
 
 
 def paint_eyes(images, spots):
-    """EYE on each spot of each image that the sprite covers. The game
-    paints its eyes on the face texture, too small to last in a small
-    sprite.
+    """An EYE_SHAPE of EYE on each spot of each image, where the sprite
+    covers it. The game paints its eyes on the face texture, too small
+    to last in a small sprite.
     """
     for img, points in zip(images, spots):
+        h, w = img.shape[:2]
         for x, y in points:
-            if img[y, x, 3] == 255:
-                img[y, x, :3] = EYE
+            for dx, dy in EYE_SHAPE:
+                px, py = x + dx, y + dy
+                if 0 <= px < w and 0 <= py < h and img[py, px, 3] == 255:
+                    img[py, px, :3] = EYE
     return images
 
 

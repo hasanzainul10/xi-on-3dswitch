@@ -16,8 +16,8 @@ right: an iris has the white of the eye beside it, while a brow or hair
 is dark all along. They are looked for in a band across the face, a
 third to three fifths down from its top, near the face's front and away
 from its edges. Each eye's place on the face is turned into the head
-bone's own space and written to the race's "eyes" in
-tools/nds_proportions.json.
+bone's own space, the two are made a mirrored pair, and they are written
+to the race's "eyes" in tools/nds_proportions.json.
 
 --sheet saves each race's face with the eyes found, marked in red, to
 check them. Where the search misses, --at gives a race's eyes as pixels
@@ -118,9 +118,15 @@ def find(game, image, race, given=None):
         z = float(np.median(around[np.isfinite(around)]))
         place = (centre + right * (x - SIZE / 2) / PX +
                  up * (SIZE / 2 - y) / PX + forward * z)
-        local = np.array([*place, 1.0]) @ head
-        found.append([round(float(v), 4) for v in local[:3]])
+        found.append((np.array([*place, 1.0]) @ head)[:3])
         marks.append((x, y))
+    # the face's middle is the head bone's z = 0: the eyes are made a
+    # mirrored pair about it
+    x, y = (found[0][:2] + found[1][:2]) / 2
+    z = (abs(found[0][2]) + abs(found[1][2])) / 2
+    found = [[round(float(v), 4) for v in (x, y, side * z)]
+             for side in (np.sign(found[0][2]) or 1,
+                          np.sign(found[1][2]) or -1)]
     shot = Image.fromarray(img, 'RGBA')
     draw = ImageDraw.Draw(shot)
     for x, y in marks:

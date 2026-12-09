@@ -91,12 +91,14 @@ INNER_SHADE = 0.75
 # (yalms) an eye still shows
 EYE = (24, 18, 30)
 EYE_WHITE = (236, 232, 224)
+EYE_SHADOW = (150, 144, 150)
 # one eye's pixels (x, y, colour) from the eye's own pixel, x away from
-# the middle of the head: an upright dark line with the white beside
-# it, as hand-drawn tactics sprites have
-EYE_SHAPE = ((0, 0, EYE), (0, 1, EYE), (1, 0, EYE_WHITE),
-             (1, 1, EYE_WHITE))
-EYE_COLOURS = 2
+# the middle of the head: an upright dark line with the white on its
+# inner side, its top in the lid's shadow, as hand-drawn tactics sprites
+# have
+EYE_SHAPE = ((0, 0, EYE), (0, 1, EYE), (-1, 0, EYE_SHADOW),
+             (-1, 1, EYE_WHITE))
+EYE_COLOURS = 3
 EYE_DEPTH = 0.08
 
 

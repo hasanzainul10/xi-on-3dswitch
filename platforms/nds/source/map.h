@@ -38,7 +38,10 @@ int32_t map_depth(int x, int y);
 /* The map's roof number at a pixel, or 0. */
 int map_roof_at(int x, int y);
 
-/* Hides one roof (0 for none) and shows the rest. True if it changed. */
+/*
+ * Makes one roof (0 for none) see-through and the rest solid. Sprites
+ * are drawn over it. True if it changed.
+ */
 bool map_hide_roof(int roof);
 
 #endif

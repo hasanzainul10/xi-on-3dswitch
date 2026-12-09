@@ -364,12 +364,35 @@ static void draw_slot(int slot, const struct npc *n, int frame)
 		vram[i] = tiles[i];
 }
 
-static bool in_view(const struct npc *n, int x, int y)
+/* Whether any of a sprite shows on a screen of w x h map pixels at x, y. */
+static bool in_view(const struct npc *n, int x, int y, int w, int h)
 {
 	int left = n->x - FEET_X - x, top = n->y - FEET_Y - y;
 
-	return left > -SIZE && left < SCREEN_WIDTH && top > -SIZE &&
-	       top < SCREEN_HEIGHT;
+	return left > -SIZE && left < w && top > -SIZE && top < h;
+}
+
+/*
+ * Puts a sprite in OAM entry j from slot k. Zoomed, it is scaled by the
+ * affine matrices npc_draw sets (0 as it is, 1 mirrored) in a box twice
+ * its size, about its middle.
+ */
+static void place(int j, int k, const struct npc *n, int x, int y, int zoom)
+{
+	SpriteColorFormat format = n->dressed ? SpriteColorFormat_256Color :
+						SpriteColorFormat_16Color;
+	bool flip = n->facing >= DRAWN;
+	int mx = n->x - FEET_X + SIZE / 2, my = n->y - FEET_Y + SIZE / 2;
+
+	if (zoom == 256) {
+		oamSet(&oamMain, j, mx - SIZE / 2 - x, my - SIZE / 2 - y, 0, k,
+		       SpriteSize_64x64, format, SLOT_GFX(k), -1, false, false,
+		       flip, false, false);
+		return;
+	}
+	oamSet(&oamMain, j, ((mx - x) * zoom >> 8) - SIZE,
+	       ((my - y) * zoom >> 8) - SIZE, 0, k, SpriteSize_64x64, format,
+	       SLOT_GFX(k), flip, true, false, false, false, false);
 }
 
 void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
@@ -427,16 +450,17 @@ static int frame_of(struct npc *n)
 	return frames ? n->phase * frames >> 16 : -1;
 }
 
-void npc_draw(int x, int y, bool remask)
+void npc_draw(int x, int y, int zoom, bool remask)
 {
 	int seen[SHOWN], nseen = 0, total, i, j;
+	int w = (SCREEN_WIDTH << 8) / zoom, h = (SCREEN_HEIGHT << 8) / zoom;
 
 	if (fresh)
 		nadded = 0;
 	total = (show_listed ? nlisted : 0) + nadded;
 	/* the nearest SHOWN in view, nearest first */
 	for (i = 0; i < total; i++) {
-		if (!in_view(nth(i), x, y))
+		if (!in_view(nth(i), x, y, w, h))
 			continue;
 		for (j = nseen; j > 0; j--) {
 			if (nth(seen[j - 1])->depth <= nth(i)->depth)
@@ -492,15 +516,12 @@ void npc_draw(int x, int y, bool remask)
 			s->dressed = n->dressed;
 			s->look = n->look;
 		}
-		oamSet(&oamMain, j, n->x - FEET_X - x, n->y - FEET_Y - y, 0, k,
-		       SpriteSize_64x64,
-		       n->dressed ? SpriteColorFormat_256Color :
-				    SpriteColorFormat_16Color,
-		       SLOT_GFX(k), -1, false, false, n->facing >= DRAWN, false,
-		       false);
+		place(j, k, n, x, y, zoom);
 	}
+	oamRotateScale(&oamMain, 0, 0, (1 << 16) / zoom, (1 << 16) / zoom);
+	oamRotateScale(&oamMain, 1, 0, -(1 << 16) / zoom, (1 << 16) / zoom);
 	for (j = nseen; j < SPRITE_COUNT - 1; j++)
-		oamSetHidden(&oamMain, j, true);
+		oamClearSprite(&oamMain, j);
 	fresh = true;
 }
 

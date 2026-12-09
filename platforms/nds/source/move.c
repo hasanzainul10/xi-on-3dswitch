@@ -21,6 +21,12 @@
 /* Stairs rise no more than STAIR_SLOPE, looked at this far ahead. */
 #define STAIR_AHEAD 0.5f
 #define STAIR_SLOPE 1.2f
+/*
+ * Indoors is where walls stand within WALLS_REACH yalms in WALLS_AROUND
+ * of the eight ways round: a room's doorways leave a way or two open.
+ */
+#define WALLS_REACH 12.0f
+#define WALLS_AROUND 6
 
 bool move_open(int zone)
 {
@@ -85,4 +91,26 @@ bool move_step(float pos[3], float dx, float dz)
 {
 	return try_step(pos, dx, dz) || try_step(pos, dx, 0) ||
 	       try_step(pos, 0, dz);
+}
+
+bool move_enclosed(const float pos[3])
+{
+	const float half = 0.70710678f;
+	static const float dirs[8][2] = {
+		{ 1, 0 }, { 0, 1 },  { -1, 0 },	 { 0, -1 },
+		{ 1, 1 }, { -1, 1 }, { -1, -1 }, { 1, -1 },
+	};
+	float a[3] = { pos[0], pos[1] + CHEST * UP, pos[2] };
+	int hits = 0, i;
+
+	if (!col_ready())
+		return false;
+	for (i = 0; i < 8; i++) {
+		float k = i < 4 ? 1.0f : half;
+		float b[3] = { a[0] + dirs[i][0] * k * WALLS_REACH, a[1],
+			       a[2] + dirs[i][1] * k * WALLS_REACH };
+
+		hits += col_ray(a, b, 0) < 1.0f;
+	}
+	return hits >= WALLS_AROUND;
 }

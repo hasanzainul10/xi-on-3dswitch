@@ -36,10 +36,11 @@ void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
 
 /*
  * Puts the characters in view of a screen whose top left is map pixel
- * (x, y) into OAM. remask draws every sprite against the map again,
- * after chunks load or a roof changes.
+ * (x, y), zoom (256 for 1) screen pixels to a map pixel, into OAM.
+ * remask draws every sprite against the map again, after chunks load or
+ * a roof changes.
  */
-void npc_draw(int x, int y, bool remask);
+void npc_draw(int x, int y, int zoom, bool remask);
 
 /*
  * Copies the sprites' changed palettes to VRAM. Call it in the vertical

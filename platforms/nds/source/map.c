@@ -48,7 +48,14 @@ static int16_t c0, r0, cols, rows;
 static uint8_t *present;
 static int hidden;
 static int bg_map, bg_roof;
-static int view_x, view_y;
+static int view_x, view_y, view_zoom = 256;
+/* what map_vblank() writes: window 0, the blending, the backgrounds' scale */
+static struct {
+	int left, top, right, bottom;
+	uint16_t blend;
+	int16_t step;
+	int32_t x, y;
+} next;
 
 /* The hidden roof's bounding box in map pixels, found when it changes. */
 static int box[4];
@@ -123,6 +130,7 @@ int map_open(const char *dir)
 	bg_roof = bgInit(3, BgType_Bmp8, BgSize_B8_512x512, 16, 0);
 	bgWrapOn(bg_map);
 	bgWrapOn(bg_roof);
+	next.step = 256;
 	bgSetPriority(bg_map, 3);
 	bgSetPriority(bg_roof, 2);
 	REG_BLDALPHA = ROOF_ALPHA | (16 - ROOF_ALPHA) << 8;
@@ -203,6 +211,12 @@ static void find_box(void)
 	}
 }
 
+/* A map pixel's place on screen, along one axis, at the view's zoom. */
+static int on_screen(int at, int view)
+{
+	return (at - view) * view_zoom >> 8;
+}
+
 /* Sets window 0 to the hidden roof's box on screen. */
 static void update_window(void)
 {
@@ -210,16 +224,42 @@ static void update_window(void)
 
 	if (box_stale)
 		find_box();
-	x0 = MAX(box[0] - view_x, 0);
-	y0 = MAX(box[1] - view_y, 0);
-	x1 = MIN(box[2] - view_x, SCREEN_WIDTH - 1);
-	y1 = MIN(box[3] - view_y, SCREEN_HEIGHT);
+	x0 = MAX(on_screen(box[0], view_x), 0);
+	y0 = MAX(on_screen(box[1], view_y), 0);
+	x1 = MIN(on_screen(box[2], view_x), SCREEN_WIDTH - 1);
+	y1 = MIN(on_screen(box[3], view_y), SCREEN_HEIGHT);
 	if (box[0] > box[2] || x0 >= x1 || y0 >= y1) {
-		REG_BLDCNT = 0;
+		next.blend = 0;
 		return;
 	}
-	windowSetBounds(WINDOW_0, x0, y0, x1, y1);
-	REG_BLDCNT = ROOF_BLEND;
+	next.left = x0;
+	next.top = y0;
+	next.right = x1;
+	next.bottom = y1;
+	next.blend = ROOF_BLEND;
+}
+
+bool map_roof_size(int *w, int *h)
+{
+	if (box_stale)
+		find_box();
+	if (!hidden || box[0] > box[2])
+		return false;
+	*w = box[2] - box[0];
+	*h = box[3] - box[1];
+	return true;
+}
+
+void map_vblank(void)
+{
+	windowSetBounds(WINDOW_0, next.left, next.top, next.right, next.bottom);
+	REG_BLDCNT = next.blend;
+	REG_BG2PA = REG_BG3PA = next.step;
+	REG_BG2PB = REG_BG3PB = 0;
+	REG_BG2PC = REG_BG3PC = 0;
+	REG_BG2PD = REG_BG3PD = next.step;
+	REG_BG2X = REG_BG3X = next.x;
+	REG_BG2Y = REG_BG3Y = next.y;
 }
 
 static void load(int col, int row)
@@ -272,13 +312,14 @@ static void load(int col, int row)
 	free(data);
 }
 
-bool map_view(int x, int y)
+bool map_view(int x, int y, int zoom)
 {
 	bool changed = false;
-	int col, row;
+	int col, row, w = (SCREEN_WIDTH << 8) / zoom;
+	int h = (SCREEN_HEIGHT << 8) / zoom;
 
-	for (row = y >> 8; row <= (y + SCREEN_HEIGHT - 1) >> 8; row++) {
-		for (col = x >> 8; col <= (x + SCREEN_WIDTH - 1) >> 8; col++) {
+	for (row = y >> 8; row <= (y + h - 1) >> 8; row++) {
+		for (col = x >> 8; col <= (x + w - 1) >> 8; col++) {
 			struct slot *s = &slots[(row & 1) * 2 + (col & 1)];
 
 			if (s->col != col || s->row != row) {
@@ -287,10 +328,13 @@ bool map_view(int x, int y)
 			}
 		}
 	}
-	bgSetScroll(bg_map, x & 511, y & 511);
-	bgSetScroll(bg_roof, x & 511, y & 511);
+	/* the map pixels a screen pixel steps, and the first, 8 bits a pixel */
+	next.step = (1 << 16) / zoom;
+	next.x = (x & 511) << 8;
+	next.y = (y & 511) << 8;
 	view_x = x;
 	view_y = y;
+	view_zoom = zoom;
 	update_window();
 	return changed;
 }

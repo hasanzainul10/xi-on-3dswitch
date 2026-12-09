@@ -19,4 +19,10 @@ bool move_open(int zone);
  */
 bool move_step(float pos[3], float dx, float dz);
 
+/*
+ * Whether walls stand round a place (the game's coordinates) nearly every
+ * way, as in a room. False without a collision mesh.
+ */
+bool move_enclosed(const float pos[3]);
+
 #endif

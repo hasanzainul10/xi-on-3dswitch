@@ -15,10 +15,20 @@
 int map_open(const char *dir);
 
 /*
- * Shows the map with its pixel (x, y) at the screen's top left, loading
- * the chunks that come into view. True if any chunk was loaded.
+ * Shows the map with its pixel (x, y) at the screen's top left, zoom
+ * (256 for 1) screen pixels to a map pixel, loading the chunks that
+ * come into view. True if any chunk was loaded.
  */
-bool map_view(int x, int y);
+bool map_view(int x, int y, int zoom);
+
+/*
+ * Writes what map_view() and map_hide_roof() set to the display. Call it
+ * in the vertical blank, so a frame is not drawn half one way.
+ */
+void map_vblank(void);
+
+/* The size of the see-through roof's box, in map pixels. False if none. */
+bool map_roof_size(int *w, int *h);
 
 /*
  * The facing, as tools/sprite_nds.py's DIRECTIONS (0 s, 1 se ... 7 sw),

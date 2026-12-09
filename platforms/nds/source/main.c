@@ -204,10 +204,38 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	}
 }
 
+/*
+ * The zoom (256 for 1) for where we are: twice as close indoors, so the
+ * room fills the screen. Indoors is under a roof with walls round us:
+ * trees and ledges are roofs too. The walls are looked for a few times
+ * a second, and only online, where our place in the world is known.
+ */
+static int zoom_for(const struct xi_zone *z, int frames)
+{
+	static bool indoors;
+	int w, h;
+
+	if (!z || !map_roof_size(&w, &h))
+		indoors = false;
+	else if (!(frames & 7))
+		indoors = move_enclosed(z->pos);
+	return indoors ? 512 : 256;
+}
+
+/* A step of the zoom toward its mark, a sixth of the way each frame. */
+static int zoom_toward(int zoom, int mark)
+{
+	int step = (mark - zoom) / 6;
+
+	if (!step)
+		return mark;
+	return zoom + step;
+}
+
 int main(void)
 {
 	struct xi_zone *z = NULL;
-	int x, y, depth, frames = 0, fps = 0, shown = 0;
+	int x, y, cx, cy, depth, frames = 0, fps = 0, shown = 0, zoom = 256;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
 
@@ -228,12 +256,9 @@ int main(void)
 			stop("Could not play online");
 		npc_show_listed(false);
 	}
-	map_project(start, &x, &y, &depth);
-	x -= SCREEN_WIDTH / 2;
-	y -= SCREEN_HEIGHT / 2;
+	map_project(start, &cx, &cy, &depth);
 
 	for (;;) {
-		int cx, cy;
 		uint32_t held;
 		bool changed;
 		const char *near;
@@ -268,18 +293,17 @@ int main(void)
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
-			x = cx - SCREEN_WIDTH / 2;
-			y = cy - SCREEN_HEIGHT / 2;
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
 		} else {
-			scroll(held, &x, &y);
-			cx = x + SCREEN_WIDTH / 2;
-			cy = y + SCREEN_HEIGHT / 2;
+			scroll(held, &cx, &cy);
 		}
 
-		changed = map_view(x, y);
-		changed |= map_hide_roof(map_roof_at(cx, cy));
-		npc_draw(x, y, changed);
+		changed = map_hide_roof(map_roof_at(cx, cy));
+		zoom = zoom_toward(zoom, zoom_for(z, frames));
+		x = cx - (SCREEN_WIDTH << 7) / zoom;
+		y = cy - (SCREEN_HEIGHT << 7) / zoom;
+		changed |= map_view(x, y, zoom);
+		npc_draw(x, y, zoom, changed);
 		if (!z)
 			draw_cross();
 
@@ -307,7 +331,7 @@ int main(void)
 		}
 		swiWaitForVBlank();
 		npc_vblank();
-		bgUpdate();
+		map_vblank();
 		oamUpdate(&oamMain);
 	}
 }

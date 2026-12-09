@@ -57,21 +57,10 @@ uint64_t xi_ms(void)
 #elif defined(__3DS__)
 	return osGetTime();
 #elif defined(__NDS__)
-	/* timers 2 and 3 cascaded, counting at 32.7 kHz from the first call */
-	static int on;
-	uint16_t lo, hi;
-
-	if (!on) {
-		timerStart(3, 0, 0, NULL);
-		TIMER_CR(3) = TIMER_ENABLE | TIMER_CASCADE;
-		timerStart(2, ClockDivider_1024, 0, NULL);
-		on = 1;
-	}
-	do {
-		hi = TIMER_DATA(3);
-		lo = TIMER_DATA(2);
-	} while (hi != TIMER_DATA(3));
-	return ((uint64_t)hi << 16 | lo) * 1000 / (BUS_CLOCK >> 10);
+	/* libnds's tick counter. Timers 2 and 3 are not free for our own. */
+	if (!(TIMER_CR(LIBNDS_TIMER_SYSTEM_COUNTER) & TIMER_ENABLE))
+		systemCounterSetup();
+	return systemCounterGetTicks() * 1000 / (BUS_CLOCK / 64);
 #else
 	struct timespec t;
 

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 /*
  * NPCs as 64 x 64 16-colour sprites. Each sprite is drawn once from
- * tools/npcpack_nds.py's pixels when it comes into view, with the pixels
- * that the map or a roof covers left out. That mask is what puts an NPC
- * behind a counter or under an arch, since the map is one flat picture.
+ * tools/npcpack_nds.py's pictures when it comes into view, and players
+ * every frame, with the pixels that the map or a roof covers left out.
+ * That mask is what puts an NPC behind a counter or under an arch, since
+ * the map is one flat picture.
  * Each sprite on screen takes one of 16 OBJ palettes, so at most 16 NPCs
  * show at once: the nearest ones.
  */
@@ -22,7 +23,10 @@
 #define FEET_Y 56
 #define DRAWN 5
 #define FRAME (SIZE * SIZE)
-#define SPRITE_BYTES (32 + DRAWN * FRAME)
+/* a picture's bytes: 4 bits a pixel */
+#define PICTURE (FRAME / 2)
+/* where a sprite file's motions, then its pictures' places, start */
+#define MOTIONS_AT 40
 #define SHOWN 16
 #define CACHED 24
 #define PLAYERS 16
@@ -39,17 +43,19 @@
 
 struct npc {
 	int32_t pos[3];
-	uint8_t facing;
-	uint16_t sprite;
+	uint8_t facing, motion;
+	uint16_t sprite, phase;
 	char name[24];
 	int x, y, depth;
 	int slot;
 };
 
+/* a sprite's file, as it is: its pictures are unpacked when drawn */
 struct cached {
 	int sprite;
 	unsigned int used;
-	uint8_t data[SPRITE_BYTES];
+	uint8_t *data;
+	long len;
 };
 
 /* the zone's NPCs, then this frame's players */
@@ -103,47 +109,94 @@ int npc_open(const char *dir)
 	return 0;
 }
 
-/* A sprite's palette and frames, loaded if they are not cached. */
-static const uint8_t *sprite_data(int sprite)
+static uint32_t u32_at(const uint8_t *p)
+{
+	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* Whether a sprite file's head and its pictures' places fit in it. */
+static bool sane(const uint8_t *d, long len)
+{
+	int motions, pictures = 0, i;
+
+	if (len < MOTIONS_AT || memcmp(d, "XNS2", 4))
+		return false;
+	motions = d[4];
+	if (len < MOTIONS_AT + 4 * motions)
+		return false;
+	for (i = 0; i < motions; i++)
+		pictures += d[MOTIONS_AT + 4 * i] * DRAWN;
+	if (len < MOTIONS_AT + 4 * motions + 4 * (pictures + 1))
+		return false;
+	return u32_at(d + MOTIONS_AT + 4 * motions + 4 * pictures) <=
+	       (uint32_t)len;
+}
+
+/* A sprite's file, loaded if it is not cached. */
+static const struct cached *sprite_file(int sprite)
 {
 	struct cached *c = &cache[0];
 	char path[96];
-	uint8_t *src = NULL;
-	long len;
 	FILE *f;
 	int i;
 
 	for (i = 0; i < CACHED; i++) {
 		if (cache[i].sprite == sprite) {
 			cache[i].used = ++ticks;
-			return cache[i].data;
+			return &cache[i];
 		}
 		if (cache[i].used < c->used)
 			c = &cache[i];
 	}
+	free(c->data);
+	c->data = NULL;
+	c->sprite = -1;
 	snprintf(path, sizeof(path), "%s/s%d.bin", folder, sprite);
 	f = fopen(path, "rb");
 	if (!f)
 		return NULL;
 	fseek(f, 0, SEEK_END);
-	len = ftell(f);
+	c->len = ftell(f);
 	fseek(f, 0, SEEK_SET);
-	src = malloc(len);
-	if (src && fread(src, 1, len, f) == (size_t)len &&
-	    lz11_size(src, len) == SPRITE_BYTES &&
-	    !lz11_decode(src, len, c->data)) {
+	c->data = malloc(c->len);
+	if (c->data && fread(c->data, 1, c->len, f) == (size_t)c->len &&
+	    sane(c->data, c->len)) {
 		c->sprite = sprite;
 		c->used = ++ticks;
 	} else {
-		c->sprite = -1;
+		free(c->data);
+		c->data = NULL;
 	}
-	free(src);
 	fclose(f);
-	return c->sprite == sprite ? c->data : NULL;
+	return c->sprite == sprite ? c : NULL;
+}
+
+/* A motion's frames in a sprite file, 0 when it has none. */
+static int frames_of(const struct cached *c, int motion)
+{
+	return motion < c->data[4] ? c->data[MOTIONS_AT + 4 * motion] : 0;
+}
+
+/* Unpacks one picture of a sprite file into out. False when it fails. */
+static bool picture(const struct cached *c, int motion, int frame, int facing,
+		    uint8_t *out)
+{
+	const uint8_t *d = c->data, *places = d + MOTIONS_AT + 4 * d[4];
+	uint32_t at, end;
+	int k = 0, i;
+
+	for (i = 0; i < motion; i++)
+		k += frames_of(c, i) * DRAWN;
+	k += frame * DRAWN + facing;
+	at = u32_at(places + 4 * k);
+	end = u32_at(places + 4 * k + 4);
+	return at < end && end <= (uint32_t)c->len &&
+	       lz11_size(d + at, end - at) == PICTURE &&
+	       !lz11_decode(d + at, end - at, out);
 }
 
 /*
- * Puts the pixels of a frame that the map does not cover into 64 x 64
+ * Puts the pixels of a picture that the map does not cover into 64 x 64
  * 4-bit tiles: 8 x 8 tiles, two pixels a byte, the left one low.
  */
 static void mask(uint16_t *tiles, const struct npc *n, const uint8_t *pix,
@@ -157,10 +210,11 @@ static void mask(uint16_t *tiles, const struct npc *n, const uint8_t *pix,
 		int my = n->y - FEET_Y + y;
 
 		for (x = 0; x < SIZE; x++) {
-			int c = pix[y * SIZE + x];
+			int c = pix[(y * SIZE + x) / 2];
 			int mx = left + (flip ? SIZE - 1 - x : x);
 			int at;
 
+			c = (c >> ((x & 1) * 4)) & 15;
 			if (!c || d > map_depth(mx, my) + SLACK)
 				continue;
 			at = ((y >> 3) * 8 + (x >> 3)) * 32 + (y & 7) * 4 +
@@ -175,18 +229,22 @@ static void draw_slot(int slot, const struct npc *n)
 {
 	/* nw, w and sw are ne, e and se mirrored */
 	static const uint8_t drawn[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
+	static uint8_t pix[PICTURE];
 	uint16_t tiles[FRAME / 4];
 	uint16_t *vram = SPRITE_GFX + slot * (FRAME / 4);
 	uint16_t *pal = SPRITE_PALETTE + slot * 16;
-	const uint8_t *data = sprite_data(n->sprite);
-	int i;
+	const struct cached *c = sprite_file(n->sprite);
+	int motion = n->motion, frames, i;
 
 	memset(tiles, 0, sizeof(tiles));
-	if (data) {
+	if (c && !frames_of(c, motion))
+		motion = NPC_IDLE;
+	frames = c ? frames_of(c, motion) : 0;
+	if (frames && picture(c, motion, n->phase * frames >> 16,
+			      drawn[n->facing & 7], pix)) {
 		for (i = 0; i < 16; i++)
-			pal[i] = data[2 * i] | data[2 * i + 1] << 8;
-		mask(tiles, n, data + 32 + drawn[n->facing & 7] * FRAME,
-		     n->facing >= DRAWN);
+			pal[i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
+		mask(tiles, n, pix, n->facing >= DRAWN);
 	}
 	for (i = 0; i < FRAME / 4; i++)
 		vram[i] = tiles[i];
@@ -200,7 +258,8 @@ static bool in_view(const struct npc *n, int x, int y)
 	       top < SCREEN_HEIGHT;
 }
 
-void npc_add_player(const int32_t pos[3], float yaw, int race)
+void npc_add_player(const int32_t pos[3], float yaw, int race, int motion,
+		    uint16_t phase)
 {
 	struct npc *n;
 
@@ -210,6 +269,8 @@ void npc_add_player(const int32_t pos[3], float yaw, int race)
 	memcpy(n->pos, pos, sizeof(n->pos));
 	n->facing = map_facing(yaw);
 	n->sprite = sprites + race - 1;
+	n->motion = motion;
+	n->phase = phase;
 	n->name[0] = 0;
 	map_project(n->pos, &n->x, &n->y, &n->depth);
 }
@@ -265,6 +326,19 @@ void npc_draw(int x, int y, bool remask)
 	for (j = nseen; j < SPRITE_COUNT - 1; j++)
 		oamSetHidden(&oamMain, j, true);
 	players = 0;
+}
+
+int npc_cycle_ms(int race, int motion)
+{
+	const struct cached *c;
+
+	if (race < 1 || race > 8)
+		return 0;
+	c = sprite_file(sprites + race - 1);
+	if (!c || !frames_of(c, motion))
+		return 0;
+	return c->data[MOTIONS_AT + 4 * motion + 2] |
+	       c->data[MOTIONS_AT + 4 * motion + 3] << 8;
 }
 
 const char *npc_near(int x, int y, int reach)

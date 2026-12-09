@@ -13,6 +13,7 @@
 #include <filesystem.h>
 #include <nds.h>
 
+#include "../../3ds/walk.h"
 #include "map.h"
 #include "move.h"
 #include "net.h"
@@ -83,13 +84,15 @@ static void scroll(uint32_t held, int *x, int *y)
 
 /*
  * Walks our character by the D-pad, along the screen: right is the
- * map's right, and up is away from the camera along the ground.
+ * map's right, and up is away from the camera along the ground. How
+ * far it went, in yalms.
  */
-static void walk(struct xi_zone *z, uint32_t held, float dt)
+static float walk(struct xi_zone *z, uint32_t held, float dt)
 {
-	/* a run's 5 yalms a second */
-	const float step = 5.0f * dt, half = 0.70710678f;
-	float sx = 0, sy = 0, mx, mz;
+	/* the server's speed is in tenths of a yalm a second */
+	const float step = (z->speed ? z->speed : 40) * 0.1f * dt;
+	const float half = 0.70710678f;
+	float sx = 0, sy = 0, mx, mz, x = z->pos[0], w = z->pos[2];
 
 	if (held & KEY_LEFT)
 		sx -= 1;
@@ -100,7 +103,7 @@ static void walk(struct xi_zone *z, uint32_t held, float dt)
 	if (held & KEY_DOWN)
 		sy -= 1;
 	if (!sx && !sy)
-		return;
+		return 0;
 	if (sx && sy) {
 		sx *= half;
 		sy *= half;
@@ -110,6 +113,27 @@ static void walk(struct xi_zone *z, uint32_t held, float dt)
 	mz = (sy - sx) * half * step;
 	move_step(z->pos, mx, mz);
 	z->yaw = atan2f(-mz, mx);
+	return hypotf(z->pos[0] - x, z->pos[2] - w);
+}
+
+/*
+ * A character's motion for going pace yalms a second, and its phase
+ * (0 to 1) moved on by dt seconds. base is its motion speed base.
+ */
+static int gait(float pace, int base, int race, float dt, float *phase)
+{
+	float rate;
+	int motion, ms;
+
+	if (pace < 0.05f) {
+		*phase = 0;
+		return NPC_IDLE;
+	}
+	motion = walk_walks(pace, base, &rate) ? NPC_WALK : NPC_RUN;
+	ms = npc_cycle_ms(race, motion);
+	if (ms)
+		*phase = fmodf(*phase + dt * 1000 * rate / ms, 1.0f);
+	return motion;
 }
 
 static void to_fixed(const float pos[3], int32_t out[3])
@@ -118,22 +142,36 @@ static void to_fixed(const float pos[3], int32_t out[3])
 		out[i] = (int32_t)(pos[i] * 256);
 }
 
-/* Puts the players the server tells of, and us, among the sprites. */
-static void add_players(const struct xi_zone *z)
+/*
+ * Puts the players the server tells of, and us, among the sprites. pace
+ * is how fast we went this frame, in yalms a second. The others are
+ * drawn between the places the server gives (walk.c).
+ */
+static void add_players(const struct xi_zone *z, float pace, float dt)
 {
+	static float phases[XI_ENTITIES], our_phase;
 	int32_t at[3];
-	int i;
+	int i, motion;
 
 	to_fixed(z->pos, at);
-	npc_add_player(at, z->yaw, net_race());
+	motion = gait(pace, z->speed_base, net_race(), dt, &our_phase);
+	npc_add_player(at, z->yaw, net_race(), motion,
+		       (uint16_t)(our_phase * 65535));
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
+		float place[3], their_pace;
 
 		if (e->kind != XI_PLAYER || !e->seen || e->hidden ||
 		    e->id == z->login->character)
 			continue;
-		to_fixed(e->pos, at);
-		npc_add_player(at, e->yaw, e->race);
+		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
+		place[2] = place[1];
+		place[1] = e->pos[1];
+		to_fixed(place, at);
+		motion = gait(their_pace, e->speed_base, e->race, dt,
+			      &phases[i]);
+		npc_add_player(at, e->yaw, e->race, motion,
+			       (uint16_t)(phases[i] * 65535));
 	}
 }
 
@@ -142,6 +180,7 @@ int main(void)
 	struct xi_zone *z = NULL;
 	int x, y, depth, frames = 0, fps = 0, shown = 0;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
+	float dt, went = 0;
 
 	setup_video();
 	printf("XI DS\n");
@@ -179,6 +218,8 @@ int main(void)
 			second = now;
 		}
 		shown++;
+		dt = (float)(now - before) / 1000;
+		went = 0;
 		scanKeys();
 		held = keysHeld();
 		if (z) {
@@ -191,14 +232,14 @@ int main(void)
 			if (z->logged_in) {
 				uint64_t t = xi_ms();
 
-				walk(z, held, (float)(now - before) / 1000);
+				went = walk(z, held, dt);
 				walk_ms = xi_ms() - t;
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
 			x = cx - SCREEN_WIDTH / 2;
 			y = cy - SCREEN_HEIGHT / 2;
-			add_players(z);
+			add_players(z, dt > 0 ? went / dt : 0, dt);
 		} else {
 			scroll(held, &x, &y);
 			cx = x + SCREEN_WIDTH / 2;

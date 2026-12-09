@@ -24,5 +24,6 @@ LIBS		:= -ldswifi9 -lnds9 -lmbedtls -lmbedx509 -lmbedcrypto -lm
 LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/libnds \
 		   $(BLOCKSDSEXT)/mbedtls
 DEFINES		:= -std=gnu11
+INCLUDEDIRS	:= shim
 
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile

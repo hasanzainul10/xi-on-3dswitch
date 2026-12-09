@@ -5,11 +5,11 @@
 
 Takes each NPC of LandSandBoat's npc_list.sql in the zone whose Look is
 a character's (it starts 01 00: face, race, then eight 16-bit slots) and
-draws it with tools/sprite_nds.py, idle, first frame. NPCs with the same
-race and Look share a sprite. Other NPCs (monsters, objects) are left
-out for now. After the NPCs' sprites come eight more, one for each race
-in plain clothes (PLAYER_LOOK), which the client draws players with
-until it can put their gear together.
+draws it with tools/sprite_nds.py, standing. NPCs with the same race and
+Look share a sprite. Other NPCs (monsters, objects) are left out for
+now. After the NPCs' sprites come eight more, one for each race in plain
+clothes (PLAYER_LOOK), which the client draws players with until it can
+put their gear together. Those also walk and run.
 
 <out>/npcs.bin, little-endian:
   "XNN1", how many NPCs and NPC sprites (u16 each), then each NPC: its place
@@ -17,10 +17,15 @@ until it can put their gear together.
   sprite_nds.DIRECTIONS, from its rotation and the map's camera), a pad
   byte, its sprite (u16), its name (24 bytes, NUL padded)
 
-<out>/s<n>.bin, LZ11: a sprite: 16 colours (BGR555; 0 is see-through),
-  then the five drawn facings (sprite_nds.DRAWN) as 64 x 64 bytes of
-  colour indexes each. The other three are the drawn ones mirrored. The
-  feet are at (32, 56).
+<out>/s<n>.bin, a sprite: "XNS2", how many motions (u8, 3 pad bytes),
+  16 colours (BGR555; 0 is see-through), then for each of MOTIONS: its
+  frames (u8, 0 when the sprite lacks it, a pad byte) and how long one
+  cycle takes at its own speed (u16, ms). Then where each picture
+  starts (u32 from the file's start), motion by motion, frame by frame,
+  facing by facing (the five of sprite_nds.DRAWN), and where the last
+  ends. Each picture is LZ11: 64 x 64 4-bit colour indexes, row by row,
+  the left pixel of each byte low. The other three facings are the
+  drawn ones mirrored. The feet are at (32, 56).
 """
 import argparse
 import json
@@ -45,6 +50,13 @@ SIZE = 64
 # face 1, no head gear, the starting body, hands, legs and feet, unarmed
 PLAYER_LOOK = (1, 0x1000, 0x2008, 0x3008, 0x4008, 0x5008, 0x6000, 0x7000, 0)
 FEET = (32, 56)
+# the motions a sprite may have, in the client's order, and how many
+# frames each is cut into
+MOTIONS = (('idl', 1), ('wlk', 8), ('run', 8))
+STANDING = ('idl',)
+MOVING = ('idl', 'wlk', 'run')
+# motion frames a second at speed 1, as the game plays them
+TICKS = 30
 
 
 def npcs_of(sql, zone):
@@ -89,33 +101,65 @@ def facing_of(rotation, info):
     return sprite_nds.DIRECTIONS.index(max(sprite_nds.DIRECTIONS, key=score))
 
 
+def motion_views(ch, args, count):
+    """A motion's pictures, frame by frame and facing by facing, their
+    eye spots, and how many frames.
+    """
+    count = max(1, min(count, ch.frames))
+    frames = [round(i * ch.frames / count) for i in range(count)]
+    full = sprite_nds.render_full(ch, args, frames)
+    drawn = sprite_nds.render(ch, args, full)
+    spots = sprite_nds.eye_spots(ch, args, frames, full)
+    # render_full goes facing by facing
+    order = [d * count + f for f in range(count)
+             for d in range(len(sprite_nds.DRAWN))]
+    return [drawn[i] for i in order], [spots[i] for i in order], count
+
+
 def draw(job):
-    """A sprite's file bytes for a race and Look."""
-    game, image, race, look = job
+    """A sprite's file bytes for a race, Look and motions."""
+    game, image, race, look, motions = job
     args = sprite_nds.parse_args([game, '--race', str(race), '--look',
                                   ','.join(map(str, look)), '--image', image])
-    ch = sprite_nds.Character(game, image, race, list(look), 'idl',
-                              sprite_nds.profile_of(args.proportions, race))
-    full = sprite_nds.render_full(ch, args, [0])
-    drawn = sprite_nds.finish(sprite_nds.render(ch, args, full), args,
-                              sprite_nds.eye_spots(ch, args, [0], full))
+    profile = sprite_nds.profile_of(args.proportions, race)
+    drawn, spots, heads = [], [], []
+    for name, count in MOTIONS:
+        if name not in motions:
+            heads.append((0, 0))
+            continue
+        ch = sprite_nds.Character(game, image, race, list(look), name,
+                                  profile)
+        views, eyes, count = motion_views(ch, args, count)
+        drawn += views
+        spots += eyes
+        cycle = ch.frames / (ch.motion['speed'] * TICKS)
+        heads.append((count, round(cycle * 1000)))
+    drawn = sprite_nds.finish(drawn, args, spots)
     colours = {}
-    frames = []
+    pictures = []
     w, h = args.size
+    x0, y0 = FEET[0] - w // 2, FEET[1] - (h - args.feet)
     for img in drawn:
         idx = np.zeros((SIZE, SIZE), np.uint8)
-        x0, y0 = FEET[0] - w // 2, FEET[1] - (h - args.feet)
         for y, x in zip(*np.nonzero(img[..., 3] == 255)):
             key = tuple(int(c) >> 3 for c in img[y, x, :3])
             if key not in colours:
                 colours[key] = min(len(colours) + 1, 15)
             idx[y0 + y, x0 + x] = colours[key]
-        frames.append(idx)
+        pictures.append(lz11.compress(
+            (idx[:, 0::2] | idx[:, 1::2] << 4).tobytes()))
     pal = [0] * 16
     for (r, g, b), i in colours.items():
         pal[i] = r | g << 5 | b << 10
-    return lz11.compress(struct.pack('<16H', *pal) +
-                         b''.join(f.tobytes() for f in frames))
+    out = b'XNS2' + struct.pack('<B3x16H', len(MOTIONS), *pal)
+    for count, ms in heads:
+        out += struct.pack('<BxH', count, ms)
+    at = len(out) + 4 * (len(pictures) + 1)
+    for p in pictures:
+        out += struct.pack('<I', at)
+        at += len(p)
+    out += struct.pack('<I', at)
+    return out + b''.join(pictures)
 
 
 def main():
@@ -135,8 +179,10 @@ def main():
     kinds = sorted({(race, look) for _, _, _, race, look in npcs})
     os.makedirs(args.out, exist_ok=True)
     players = [(race, PLAYER_LOOK) for race in range(1, xifiles.RACES + 1)]
-    jobs = [(args.game, args.image, race, look)
-            for race, look in kinds + players]
+    jobs = [(args.game, args.image, race, look, STANDING)
+            for race, look in kinds]
+    jobs += [(args.game, args.image, race, look, MOVING)
+             for race, look in players]
     with multiprocessing.Pool(args.jobs) as pool:
         for i, data in enumerate(pool.imap(draw, jobs)):
             with open(os.path.join(args.out, f's{i}.bin'), 'wb') as f:

@@ -158,6 +158,56 @@ static void corners(const struct cell *c, int k, unsigned int i, float p[3][3],
 	*flags = (unsigned short)t[9];
 }
 
+/*
+ * A box in cell k's own units (1/32 from its corner and height). It lets
+ * most triangles be passed over with whole numbers, before corners()
+ * and its floats: the DS has no FPU.
+ */
+struct box {
+	int lo[3], hi[3];
+};
+
+/* The box around a and b in cell c's units. With height 0, any height. */
+static void box_of(const struct cell *c, int k, const float a[3],
+		   const float b[3], int height, struct box *out)
+{
+	float o[3] = { g_x0 + (k % g_across) * g_cell, c->base,
+		       g_z0 + (k / g_across) * g_cell };
+
+	for (int j = 0; j < 3; ++j) {
+		float u = (a[j] - o[j]) / UNIT, v = (b[j] - o[j]) / UNIT;
+
+		out->lo[j] = (int)floorf(fminf(u, v)) - 1;
+		out->hi[j] = (int)ceilf(fmaxf(u, v)) + 1;
+	}
+	if (!height) {
+		out->lo[1] = -0x10000;
+		out->hi[1] = 0x10000;
+	}
+}
+
+/* Whether triangle i of cell c may meet box b. When not, it does not. */
+static int may_meet(const struct cell *c, unsigned int i, const struct box *b)
+{
+	const short *t = c->tris + i * (RECORD / 2);
+
+	for (int j = 0; j < 3; ++j) {
+		int lo = t[j], hi = t[j];
+
+		if (t[3 + j] < lo)
+			lo = t[3 + j];
+		if (t[3 + j] > hi)
+			hi = t[3 + j];
+		if (t[6 + j] < lo)
+			lo = t[6 + j];
+		if (t[6 + j] > hi)
+			hi = t[6 + j];
+		if (hi < b->lo[j] || lo > b->hi[j])
+			return 0;
+	}
+	return 1;
+}
+
 static int cell_of(float x, float z)
 {
 	int cx = (int)floorf((x - g_x0) / g_cell);
@@ -209,13 +259,18 @@ int col_floor(float x, float y, float z, float step, int steep, float *h)
 {
 	int k = col_ready() ? cell_of(x, z) : -1;
 	struct cell *c = k >= 0 ? cell(k) : NULL;
-	float best = 0.0f;
+	float best = 0.0f, pt[3] = { x, 0.0f, z };
+	struct box bx;
 	int found = 0;
 
+	if (c)
+		box_of(c, k, pt, pt, 0, &bx);
 	for (unsigned int i = 0; c && i < c->count; ++i) {
 		float p[3][3], at, rise;
 		unsigned int flags;
 
+		if (!may_meet(c, i, &bx))
+			continue;
 		corners(c, k, i, p, &flags);
 		if (!over(p, x, z, &at) || (!steep && flatness(p) < WALKABLE))
 			continue;
@@ -233,15 +288,20 @@ int col_surface(float x, float y, float z)
 {
 	int k = col_ready() ? cell_of(x, z) : -1;
 	struct cell *c = k >= 0 ? cell(k) : NULL;
-	float best = 0.0f;
+	float best = 0.0f, pt[3] = { x, 0.0f, z };
+	struct box bx;
 	int kind = -1;
 
 	if (g_version < 2)
 		return -2;
+	if (c)
+		box_of(c, k, pt, pt, 0, &bx);
 	for (unsigned int i = 0; c && i < c->count; ++i) {
 		float p[3][3], at, rise;
 		unsigned int flags;
 
+		if (!may_meet(c, i, &bx))
+			continue;
 		corners(c, k, i, p, &flags);
 		if (!over(p, x, z, &at))
 			continue;
@@ -258,13 +318,18 @@ int col_map(float x, float y, float z)
 {
 	int k = col_ready() ? cell_of(x, z) : -1;
 	struct cell *c = k >= 0 ? cell(k) : NULL;
-	float best = 0.0f;
+	float best = 0.0f, pt[3] = { x, 0.0f, z };
+	struct box bx;
 	int map = -1;
 
+	if (c)
+		box_of(c, k, pt, pt, 0, &bx);
 	for (unsigned int i = 0; c && i < c->count; ++i) {
 		float p[3][3], at, rise;
 		unsigned int flags;
 
+		if (!may_meet(c, i, &bx))
+			continue;
 		corners(c, k, i, p, &flags);
 		if (!over(p, x, z, &at))
 			continue;
@@ -324,11 +389,16 @@ float col_ray(const float a[3], const float b[3], int camera)
 		     ++cx) {
 			int k = cz * g_across + cx;
 			struct cell *c = cell(k);
+			struct box bx;
 
+			if (c)
+				box_of(c, k, a, b, 1, &bx);
 			for (unsigned int i = 0; c && i < c->count; ++i) {
 				float p[3][3], at;
 				unsigned int flags;
 
+				if (!may_meet(c, i, &bx))
+					continue;
 				corners(c, k, i, p, &flags);
 				if (camera && flags & SEE_THROUGH)
 					continue;

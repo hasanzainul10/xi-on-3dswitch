@@ -24,12 +24,14 @@ The look follows small hand-drawn tactics sprites:
   - Proportions: bones are scaled by a race's entry in
     tools/nds_proportions.json. "head" scales the bone most of the face's
     vertices hang on, and everything under it. "legs" scales each leg
-    from the hip. The feet are then put back on the ground.
+    from the hip. The feet are then put back on the ground. "width"
+    widens the character across the screen.
   - Light: from the camera's upper left, cut into three steps, using the
     meshes' own normals. As in the game, light goes up to twice a
     texture's own brightness.
   - Outline: one pixel around the sprite, in a dark shade of the colour
-    beside it.
+    beside it. Inside it, a darker pixel where a nearer part meets a
+    farther one: another slot or texture, or a jump in depth.
   - Colours: made more vivid (--saturation), then cut to --colors (15,
     a DS palette with its transparent entry),
     shared by every facing and frame of the sprite.
@@ -261,6 +263,7 @@ class Character:
                 f'{motion}2', base))
         self.motion = char3ds.merged_motion(layers, weapon_bones)
         self.scales = proportion_bones(self.skel, slots, profile or {})
+        self.width = (profile or {}).get('width', 1.0)
 
         names, tris = slot_tris(slots)
         textures = char3ds.find_textures(datas)
@@ -340,7 +343,7 @@ def facing_yaw(facing, basis):
     return math.atan2(-v[2], v[0])
 
 
-def rasterize(ch, posed, size, origin, px, basis):
+def rasterize(ch, posed, size, origin, px, basis, light_gain=1.0):
     """Draw the triangles into an RGBA image of size (w, h), the place
     (0, 0, 0) at pixel origin, px pixels a yalm. Also returns each
     pixel's depth and the triangle drawn there (-1 for none), so a layer
@@ -398,7 +401,7 @@ def rasterize(ch, posed, size, origin, px, basis):
         n = np.where(facing[..., None] > 0, -n, n)
         lit = (n @ light) / np.maximum(np.linalg.norm(n, axis=-1), 1e-9)
         shade = np.select([lit > s[0] for s in STEPS],
-                          [s[1] for s in STEPS], STEPS[-1][1])
+                          [s[1] for s in STEPS], STEPS[-1][1]) * light_gain
         rgb = np.clip(texel[..., :3] * shade[..., None], 0, 255)
         out[inside, :3] = rgb[inside]
         out[inside, 3] = 255
@@ -468,15 +471,54 @@ def render_full(ch, args, frames):
     w, h = args.size
     origin = (w * k / 2, (h - args.feet) * k)
     basis = camera_basis(args.pitch, args.turn)
-    return [rasterize(ch, ch.corners(f, facing_yaw(facing, basis)),
-                      (w * k, h * k), origin, args.scale * k, basis)
-            for facing in DRAWN for f in frames]
+    out = []
+    for facing in DRAWN:
+        for f in frames:
+            tris, normals = ch.corners(f, facing_yaw(facing, basis))
+            # widened across the screen, about the feet
+            across = (tris @ basis[0])[..., None] * basis[0]
+            tris = tris + across * (ch.width - 1.0)
+            out.append(rasterize(ch, (tris, normals), (w * k, h * k),
+                                 origin, args.scale * k, basis, args.light))
+    return out
+
+
+def inner_lines(ch, full, k, shade=0.55, jump=0.25):
+    """A shrunk sprite with dark lines inside it, as hand-drawn sprites
+    have: on a pixel next to one that is nearer, where the two show a
+    different slot or texture, or the depth jumps by more than jump
+    yalms.
+    """
+    img, zbuf, ids = full
+    small = shrink(img, k)
+    h, w = small.shape[:2]
+    tri = np.where(ids >= 0, ids, 0)
+    key = np.where(ids >= 0, ch.slot[tri] * 4096 + ch.tex[tri], -1)
+    blocks = key[:h * k, :w * k].reshape(h, k, w, k)
+    # each pixel's key: its middle sample's, and its nearest depth
+    mid = blocks[:, k // 2, :, k // 2]
+    depth = zbuf[:h * k, :w * k].reshape(h, k, w, k).min(axis=(1, 3))
+    solid = small[..., 3] == 255
+    line = np.zeros((h, w), bool)
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        other = np.roll(mid, (dy, dx), axis=(0, 1))
+        other_z = np.roll(depth, (dy, dx), axis=(0, 1))
+        other_solid = np.roll(solid, (dy, dx), axis=(0, 1))
+        nearer = other_solid & solid & (other_z < depth)
+        gap = np.where(nearer, depth - np.where(nearer, other_z, 0), 0)
+        line |= nearer & ((other != mid) | (gap > jump))
+    line &= solid
+    out = small.copy()
+    out[line, :3] = (out[line, :3] * shade).astype(np.uint8)
+    return out
 
 
 def render(ch, args, frames):
     """Each drawn facing's frames, shrunk, in DRAWN order."""
-    return [shrink(img, args.supersample)
-            for img, _, _ in render_full(ch, args, frames)]
+    full = render_full(ch, args, frames)
+    if args.no_inner_lines:
+        return [shrink(img, args.supersample) for img, _, _ in full]
+    return [inner_lines(ch, f, args.supersample) for f in full]
 
 
 def all_facings(drawn, count):
@@ -534,7 +576,10 @@ def parse_args(argv=None):
     ap.add_argument('--proportions', default=PROPORTIONS,
                     help='bone scales by race; "" for the game\'s own')
     ap.add_argument('--saturation', type=float, default=1.3)
+    ap.add_argument('--light', type=float, default=1.0,
+                    help='times the light steps')
     ap.add_argument('--no-outline', action='store_true')
+    ap.add_argument('--no-inner-lines', action='store_true')
     ap.add_argument('--compare', help='a reference sheet to put beside')
     ap.add_argument('--image', default=xifiles.IMAGE,
                     help='the unpacked FFXiMain.dll')
@@ -592,7 +637,8 @@ def main():
             'turn': args.turn, 'pixels_a_yalm': args.scale,
             'bone_scales': {str(b): s for b, s in ch.scales.items()},
             'supersample': args.supersample, 'colors': args.colors,
-            'saturation': args.saturation,
+            'saturation': args.saturation, 'light': args.light,
+            'width': ch.width,
             'outline': not args.no_outline}
     with open(os.path.join(args.out, f'{name}.json'), 'w',
               encoding='utf-8') as f:

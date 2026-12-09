@@ -5,7 +5,8 @@
 
 The game paints its eyes on the face texture. In a sprite 26 pixels tall
 they come out under a pixel and are lost, so tools/sprite_nds.py paints a
-short dark line for each eye instead. This finds the eyes on the head.
+short dark line and a white for each eye instead. This finds the eyes on
+the head.
 
 For each race, the face alone (its first face, in the idle's first
 frame, with no proportions) is drawn from straight in front, close up.

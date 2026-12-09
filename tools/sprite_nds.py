@@ -26,7 +26,8 @@ The look follows small hand-drawn tactics sprites:
     vertices hang on, and everything under it. "legs" scales each leg
     from the hip. The feet are then put back on the ground. "width"
     widens the character across the screen. "eyes" paints a short dark
-    line for each eye the camera sees (tools/eyes_nds.py finds where).
+    line and its white for each eye the camera sees (tools/eyes_nds.py
+    finds where).
   - Light: from the camera's upper left, cut into three steps, using the
     meshes' own normals. As in the game, light goes up to twice a
     texture's own brightness.
@@ -89,9 +90,13 @@ INNER_SHADE = 0.75
 # the added eyes' colour, and how far behind the face in front of them
 # (yalms) an eye still shows
 EYE = (24, 18, 30)
-# the pixels of one eye, from the eye's own pixel down: a short upright
-# line, as hand-drawn tactics sprites have
-EYE_SHAPE = ((0, 0), (0, 1))
+EYE_WHITE = (236, 232, 224)
+# one eye's pixels (x, y, colour) from the eye's own pixel, x away from
+# the middle of the head: an upright dark line with the white beside
+# it, as hand-drawn tactics sprites have
+EYE_SHAPE = ((0, 0, EYE), (0, 1, EYE), (1, 0, EYE_WHITE),
+             (1, 1, EYE_WHITE))
+EYE_COLOURS = 2
 EYE_DEPTH = 0.08
 
 
@@ -520,8 +525,9 @@ def render_full(ch, args, frames):
 
 
 def eye_spots(ch, args, frames, full):
-    """For each view of render_full, the sprite pixels (x, y) of the
-    eyes the face in front does not hide.
+    """For each view of render_full, the eyes the face in front does
+    not hide: each one's sprite pixel (x, y) and the side (1 or -1)
+    away from the middle of the head.
     """
     if ch.eyes is None:
         return [[] for _ in full]
@@ -538,7 +544,8 @@ def eye_spots(ch, args, frames, full):
             yaw = facing_yaw(facing, basis)
             eyes = ch.eye_points(f, yaw)
             eyes = eyes + (eyes @ right)[:, None] * right * (ch.width - 1.0)
-            head = ch.bones(f, yaw)[ch.head][3, :3] @ forward
+            head = ch.bones(f, yaw)[ch.head][3, :3]
+            middle = head @ right * ch.width
             spots = []
             for eye in eyes:
                 x = int(origin[0] + eye @ right * args.scale * k)
@@ -548,24 +555,26 @@ def eye_spots(ch, args, frames, full):
                 # some hair textures have holes that the depth shows
                 # through, so the eye must also be on the head's near side
                 depth = eye @ forward
-                if depth < head and depth <= zbuf[y, x] + EYE_DEPTH:
-                    spots.append((x // k, y // k))
+                if (depth < head @ forward and
+                        depth <= zbuf[y, x] + EYE_DEPTH):
+                    side = 1 if eye @ right >= middle else -1
+                    spots.append((x // k, y // k, side))
             out.append(spots)
     return out
 
 
 def paint_eyes(images, spots):
-    """An EYE_SHAPE of EYE on each spot of each image, where the sprite
-    covers it. The game paints its eyes on the face texture, too small
-    to last in a small sprite.
+    """An EYE_SHAPE on each spot of each image, where the sprite covers
+    it. The game paints its eyes on the face texture, too small to last
+    in a small sprite.
     """
     for img, points in zip(images, spots):
         h, w = img.shape[:2]
-        for x, y in points:
-            for dx, dy in EYE_SHAPE:
-                px, py = x + dx, y + dy
+        for x, y, side in points:
+            for dx, dy, colour in EYE_SHAPE:
+                px, py = x + dx * side, y + dy
                 if 0 <= px < w and 0 <= py < h and img[py, px, 3] == 255:
-                    img[py, px, :3] = EYE
+                    img[py, px, :3] = colour
     return images
 
 
@@ -694,7 +703,7 @@ def finish(sprites, args, spots=None):
         sprites = [outline(s) for s in sprites]
     if not spots or not any(spots):
         return quantize(sprites, args.colors)
-    return paint_eyes(quantize(sprites, args.colors - 1), spots)
+    return paint_eyes(quantize(sprites, args.colors - EYE_COLOURS), spots)
 
 
 def main():

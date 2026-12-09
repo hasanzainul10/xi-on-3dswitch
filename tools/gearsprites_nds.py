@@ -301,11 +301,11 @@ def run(args):
         flat = [img for images, _ in by_class.values() for img in images]
         if not flat:
             continue
-        # the face layer keeps a colour for the eyes
+        # the face layer keeps colours for the eyes
         painted = slot == FACE and any(eyes)
         cut = iter(sprite_nds.quantize(
             [sprite_nds.saturate(i, args.saturation) for i in flat],
-            args.colors - painted))
+            args.colors - painted * sprite_nds.EYE_COLOURS))
         for c, (images, depths) in by_class.items():
             images = [next(cut) for _ in images]
             if painted:

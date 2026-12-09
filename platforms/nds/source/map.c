@@ -10,6 +10,7 @@
  * sprites are masked against the depths, and a roof is hidden by writing
  * its pixels out of the roof layer.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -254,6 +255,18 @@ void map_project(const int32_t pos[3], int *x, int *y, int *depth)
 	*x = (int)((along(pos, axes) * scale) >> 28) - origin[0];
 	*y = (int)((-along(pos, axes + 3) * scale) >> 28) - origin[1];
 	*depth = (int)(along(pos, axes + 6) >> 16);
+}
+
+int map_facing(float yaw)
+{
+	float ax = axes[6], az = axes[8], len = sqrtf(ax * ax + az * az);
+	float vx = cosf(yaw), vz = -sinf(yaw);
+	float sx = vx * axes[0] + vz * axes[2];
+	float sy = (vx * ax + vz * az) / len * 4096;
+	int k = (int)lroundf(atan2f(sy, sx) / (float)(M_PI / 4));
+
+	/* k counts eighths of a turn from screen right, anticlockwise */
+	return (k + 10) % 8;
 }
 
 static struct slot *slot_at(int x, int y)

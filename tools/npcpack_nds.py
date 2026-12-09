@@ -7,10 +7,12 @@ Takes each NPC of LandSandBoat's npc_list.sql in the zone whose Look is
 a character's (it starts 01 00: face, race, then eight 16-bit slots) and
 draws it with tools/sprite_nds.py, idle, first frame. NPCs with the same
 race and Look share a sprite. Other NPCs (monsters, objects) are left
-out for now.
+out for now. After the NPCs' sprites come eight more, one for each race
+in plain clothes (PLAYER_LOOK), which the client draws players with
+until it can put their gear together.
 
 <out>/npcs.bin, little-endian:
-  "XNN1", how many NPCs and sprites (u16 each), then each NPC: its place
+  "XNN1", how many NPCs and NPC sprites (u16 each), then each NPC: its place
   (3 x s32, 1/256 yalm), the facing it is drawn with (u8, an index of
   sprite_nds.DIRECTIONS, from its rotation and the map's camera), a pad
   byte, its sprite (u16), its name (24 bytes, NUL padded)
@@ -40,6 +42,8 @@ ROW = re.compile(r"INSERT INTO `npc_list` VALUES \((\d+),'([^']*)','[^']*',"
                  r'(\d+),([-\d.]+),([-\d.]+),([-\d.]+),.*?,'
                  r'0x([0-9A-Fa-f]{40}),')
 SIZE = 64
+# face 1, no head gear, the starting body, hands, legs and feet, unarmed
+PLAYER_LOOK = (1, 0x1000, 0x2008, 0x3008, 0x4008, 0x5008, 0x6000, 0x7000, 0)
 FEET = (32, 56)
 
 
@@ -130,7 +134,9 @@ def main():
     npcs = npcs_of(args.sql, args.zone)
     kinds = sorted({(race, look) for _, _, _, race, look in npcs})
     os.makedirs(args.out, exist_ok=True)
-    jobs = [(args.game, args.image, race, look) for race, look in kinds]
+    players = [(race, PLAYER_LOOK) for race in range(1, xifiles.RACES + 1)]
+    jobs = [(args.game, args.image, race, look)
+            for race, look in kinds + players]
     with multiprocessing.Pool(args.jobs) as pool:
         for i, data in enumerate(pool.imap(draw, jobs)):
             with open(os.path.join(args.out, f's{i}.bin'), 'wb') as f:

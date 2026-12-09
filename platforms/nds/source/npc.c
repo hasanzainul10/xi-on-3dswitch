@@ -25,6 +25,7 @@
 #define SPRITE_BYTES (32 + DRAWN * FRAME)
 #define SHOWN 16
 #define CACHED 24
+#define PLAYERS 16
 /* how far behind the map a pixel may be and still show, in 1/16 yalm */
 #define SLACK 5
 /*
@@ -51,8 +52,9 @@ struct cached {
 	uint8_t data[SPRITE_BYTES];
 };
 
+/* the zone's NPCs, then this frame's players */
 static struct npc *npcs;
-static int count, sprites;
+static int count, sprites, players;
 static char folder[64];
 static struct cached cache[CACHED];
 static unsigned int ticks;
@@ -76,7 +78,7 @@ int npc_open(const char *dir)
 	}
 	count = head[4] | head[5] << 8;
 	sprites = head[6] | head[7] << 8;
-	npcs = calloc(count, sizeof(*npcs));
+	npcs = calloc(count + PLAYERS, sizeof(*npcs));
 	for (i = 0; i < count && fread(rec, 1, sizeof(rec), f) == sizeof(rec);
 	     i++) {
 		struct npc *n = &npcs[i];
@@ -91,6 +93,8 @@ int npc_open(const char *dir)
 	}
 	count = i;
 	fclose(f);
+	for (i = 0; i < PLAYERS; i++)
+		npcs[count + i].slot = -1;
 	for (i = 0; i < CACHED; i++)
 		cache[i].sprite = -1;
 	for (i = 0; i < SHOWN; i++)
@@ -196,12 +200,26 @@ static bool in_view(const struct npc *n, int x, int y)
 	       top < SCREEN_HEIGHT;
 }
 
+void npc_add_player(const int32_t pos[3], float yaw, int race)
+{
+	struct npc *n;
+
+	if (!npcs || players == PLAYERS || race < 1 || race > 8)
+		return;
+	n = &npcs[count + players++];
+	memcpy(n->pos, pos, sizeof(n->pos));
+	n->facing = map_facing(yaw);
+	n->sprite = sprites + race - 1;
+	n->name[0] = 0;
+	map_project(n->pos, &n->x, &n->y, &n->depth);
+}
+
 void npc_draw(int x, int y, bool remask)
 {
 	int seen[SHOWN], nseen = 0, i, j;
 
 	/* the nearest SHOWN in view, nearest first */
-	for (i = 0; i < count; i++) {
+	for (i = 0; i < count + players; i++) {
 		if (!in_view(&npcs[i], x, y))
 			continue;
 		for (j = nseen; j > 0; j--) {
@@ -236,7 +254,7 @@ void npc_draw(int x, int y, bool remask)
 			slot_npc[i] = seen[j];
 			n->slot = i;
 			draw_slot(i, n);
-		} else if (remask) {
+		} else if (remask || seen[j] >= count) {
 			draw_slot(n->slot, n);
 		}
 		oamSet(&oamMain, j, n->x - FEET_X - x, n->y - FEET_Y - y, 0,
@@ -244,8 +262,9 @@ void npc_draw(int x, int y, bool remask)
 		       SPRITE_GFX + n->slot * (FRAME / 4), -1, false, false,
 		       n->facing >= DRAWN, false, false);
 	}
-	for (j = nseen; j < SPRITE_COUNT; j++)
+	for (j = nseen; j < SPRITE_COUNT - 1; j++)
 		oamSetHidden(&oamMain, j, true);
+	players = 0;
 }
 
 const char *npc_near(int x, int y, int reach)

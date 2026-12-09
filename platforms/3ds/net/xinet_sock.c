@@ -1,9 +1,10 @@
 /*
  * xinet's sockets and TLS: Winsock on the PC test build, libctru's BSD
- * sockets on the 3DS. Sockets block, and select() waits for them. TLS is
- * mbedtls, without checking the server's certificate: LandSandBoat servers
- * have their own, as xiloader does not check either. A visit to a friend's
- * world names its server's key, and then only that key is taken.
+ * sockets on the 3DS, DSWiFi's lwIP on the DS. Sockets block, and
+ * select() waits for them. TLS is mbedtls, without checking the server's
+ * certificate: LandSandBoat servers have their own, as xiloader does not
+ * check either. A visit to a friend's world names its server's key, and
+ * then only that key is taken.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -13,6 +14,14 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#define sock_close closesocket
+#elif defined(__NDS__)
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <nds.h>
 #define sock_close closesocket
 #else
 #include <arpa/inet.h>
@@ -26,8 +35,13 @@
 #define sock_close close
 #endif
 
+#include <mbedtls/version.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
+#if MBEDTLS_VERSION_MAJOR < 4
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#endif
 
 #include "xinet.h"
 #include "xinet_sock.h"
@@ -42,6 +56,22 @@ uint64_t xi_ms(void)
 	return GetTickCount64();
 #elif defined(__3DS__)
 	return osGetTime();
+#elif defined(__NDS__)
+	/* timers 2 and 3 cascaded, counting at 32.7 kHz from the first call */
+	static int on;
+	uint16_t lo, hi;
+
+	if (!on) {
+		timerStart(3, 0, 0, NULL);
+		TIMER_CR(3) = TIMER_ENABLE | TIMER_CASCADE;
+		timerStart(2, ClockDivider_1024, 0, NULL);
+		on = 1;
+	}
+	do {
+		hi = TIMER_DATA(3);
+		lo = TIMER_DATA(2);
+	} while (hi != TIMER_DATA(3));
+	return ((uint64_t)hi << 16 | lo) * 1000 / (BUS_CLOCK >> 10);
 #else
 	struct timespec t;
 
@@ -56,6 +86,11 @@ void xi_sleep_ms(int ms)
 	Sleep(ms);
 #elif defined(__3DS__)
 	svcSleepThread((int64_t)ms * 1000000);
+#elif defined(__NDS__)
+	uint64_t end = xi_ms() + (uint64_t)ms;
+
+	while (xi_ms() < end)
+		;
 #else
 	usleep(ms * 1000);
 #endif
@@ -110,12 +145,27 @@ static int readable(intptr_t fd, int wait_ms)
 {
 	fd_set r;
 	struct timeval tv;
+#if defined(__NDS__)
+	/* DSWiFi's select() does not time out, so it is polled */
+	uint64_t end = xi_ms() + (uint64_t)wait_ms;
 
+	for (;;) {
+		FD_ZERO(&r);
+		FD_SET((int)fd, &r);
+		tv.tv_sec = 0;
+		tv.tv_usec = 0;
+		if (select((int)fd + 1, &r, NULL, NULL, &tv) > 0)
+			return 1;
+		if (xi_ms() >= end)
+			return 0;
+	}
+#else
 	FD_ZERO(&r);
 	FD_SET((int)fd, &r);
 	tv.tv_sec = wait_ms / 1000;
 	tv.tv_usec = (wait_ms % 1000) * 1000;
 	return select((int)fd + 1, &r, NULL, NULL, &tv) > 0;
+#endif
 }
 
 static int bio_send(void *ctx, const unsigned char *buf, size_t len)
@@ -178,6 +228,49 @@ static int pin_matches(const mbedtls_ssl_context *ssl)
 	return !strcmp(key, g_pin);
 }
 
+#if MBEDTLS_VERSION_MAJOR < 4
+/*
+ * mbedtls 3 takes its random numbers from a generator the caller gives.
+ * The DS has no random source of its own, so the seed is the jitter of
+ * its timers and scanline counter. That is much weaker than a real
+ * random source.
+ */
+static int jitter(void *data, unsigned char *out, size_t n, size_t *got)
+{
+	(void)data;
+	for (size_t i = 0; i < n; i++) {
+		uint64_t t = xi_ms();
+
+		out[i] = (unsigned char)(t ^ t >> 8 ^ i * 131);
+#if defined(__NDS__)
+		out[i] ^= TIMER_DATA(2) ^ REG_VCOUNT;
+		swiDelay(37 + out[i]);
+#endif
+	}
+	*got = n;
+	return 0;
+}
+
+static mbedtls_ctr_drbg_context *random_source(void)
+{
+	static mbedtls_entropy_context entropy;
+	static mbedtls_ctr_drbg_context drbg;
+	static int state;
+
+	if (!state) {
+		mbedtls_entropy_init(&entropy);
+		mbedtls_ctr_drbg_init(&drbg);
+		state = 1;
+		if (mbedtls_entropy_add_source(&entropy, jitter, NULL, 32,
+					       MBEDTLS_ENTROPY_SOURCE_STRONG) ||
+		    mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy,
+					  NULL, 0))
+			state = -1;
+	}
+	return state == 1 ? &drbg : NULL;
+}
+#endif
+
 int xi_conn_open(struct xi_conn *c, uint32_t ip, uint16_t port, int tls,
 		 char *err, size_t errn)
 {
@@ -212,6 +305,15 @@ int xi_conn_open(struct xi_conn *c, uint32_t ip, uint16_t port, int tls,
 		return 0;
 	}
 	mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_NONE);
+#if MBEDTLS_VERSION_MAJOR < 4
+	if (!random_source()) {
+		snprintf(err, errn, "TLS setup failed");
+		xi_conn_close(c);
+		return 0;
+	}
+	mbedtls_ssl_conf_rng(&c->conf, mbedtls_ctr_drbg_random,
+			     random_source());
+#endif
 	if (mbedtls_ssl_setup(&c->ssl, &c->conf)) {
 		snprintf(err, errn, "TLS setup failed");
 		xi_conn_close(c);
@@ -288,6 +390,10 @@ static void blocking(int fd, int on)
 	u_long nb = !on;
 
 	ioctlsocket(fd, FIONBIO, &nb);
+#elif defined(__NDS__)
+	int nb = !on;
+
+	ioctl(fd, FIONBIO, &nb);
 #else
 	int flags = fcntl(fd, F_GETFL, 0);
 

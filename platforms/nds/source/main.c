@@ -3,13 +3,18 @@
  * A viewer for one zone: the map, its roofs and its NPCs. The D-pad
  * moves the view (B held moves it faster). The cross in the middle of
  * the screen stands in for the player: the roof over it is hidden.
+ *
+ * With a login file (net.h) it plays on the server instead: the view
+ * follows our character, the D-pad walks, and other players show.
  */
+#include <math.h>
 #include <stdio.h>
 
 #include <filesystem.h>
 #include <nds.h>
 
 #include "map.h"
+#include "net.h"
 #include "npc.h"
 
 #define ZONE "nitro:/maps/235"
@@ -59,8 +64,81 @@ static void draw_cross(void)
 	       false);
 }
 
+/* moves the view, by the D-pad, in viewer mode */
+static void scroll(uint32_t held, int *x, int *y)
+{
+	int step = held & KEY_B ? 6 : 2;
+
+	if (held & KEY_LEFT)
+		*x -= step;
+	if (held & KEY_RIGHT)
+		*x += step;
+	if (held & KEY_UP)
+		*y -= step;
+	if (held & KEY_DOWN)
+		*y += step;
+}
+
+/*
+ * Walks our character by the D-pad, along the screen: right is the
+ * map's right, and up is away from the camera along the ground.
+ */
+static void walk(struct xi_zone *z, uint32_t held)
+{
+	/* a run's 5 yalms a second, at 60 frames a second */
+	const float step = 5.0f / 60, half = 0.70710678f;
+	float sx = 0, sy = 0, mx, mz;
+
+	if (held & KEY_LEFT)
+		sx -= 1;
+	if (held & KEY_RIGHT)
+		sx += 1;
+	if (held & KEY_UP)
+		sy += 1;
+	if (held & KEY_DOWN)
+		sy -= 1;
+	if (!sx && !sy)
+		return;
+	if (sx && sy) {
+		sx *= half;
+		sy *= half;
+	}
+	/* the camera turns 45 degrees: right (1, -1), ahead (1, 1), halved */
+	mx = (sx + sy) * half * step;
+	mz = (sy - sx) * half * step;
+	z->pos[0] += mx;
+	z->pos[2] += mz;
+	z->yaw = atan2f(-mz, mx);
+}
+
+static void to_fixed(const float pos[3], int32_t out[3])
+{
+	for (int i = 0; i < 3; i++)
+		out[i] = (int32_t)(pos[i] * 256);
+}
+
+/* Puts the players the server tells of, and us, among the sprites. */
+static void add_players(const struct xi_zone *z)
+{
+	int32_t at[3];
+	int i;
+
+	to_fixed(z->pos, at);
+	npc_add_player(at, z->yaw, net_race());
+	for (i = 0; i < XI_ENTITIES; i++) {
+		const struct xi_entity *e = &z->entity[i];
+
+		if (e->kind != XI_PLAYER || !e->seen || e->hidden ||
+		    e->id == z->login->character)
+			continue;
+		to_fixed(e->pos, at);
+		npc_add_player(at, e->yaw, e->race);
+	}
+}
+
 int main(void)
 {
+	struct xi_zone *z = NULL;
 	int x, y, depth, frames = 0;
 
 	setup_video();
@@ -71,40 +149,68 @@ int main(void)
 		stop("no map in " ZONE);
 	if (npc_open(ZONE))
 		printf("no NPCs in " ZONE "\n");
+	if (net_configured()) {
+		z = net_start();
+		if (!z)
+			stop("Could not play online");
+	}
 	map_project(start, &x, &y, &depth);
 	x -= SCREEN_WIDTH / 2;
 	y -= SCREEN_HEIGHT / 2;
 
 	for (;;) {
-		int cx, cy, step;
+		int cx, cy;
 		uint32_t held;
 		bool changed;
 		const char *near;
 
 		scanKeys();
 		held = keysHeld();
-		step = held & KEY_B ? 6 : 2;
-		if (held & KEY_LEFT)
-			x -= step;
-		if (held & KEY_RIGHT)
-			x += step;
-		if (held & KEY_UP)
-			y -= step;
-		if (held & KEY_DOWN)
-			y += step;
-		cx = x + SCREEN_WIDTH / 2;
-		cy = y + SCREEN_HEIGHT / 2;
+		if (z) {
+			int32_t at[3];
+
+			if (keysDown() & KEY_START)
+				xi_zone_logout(z);
+			if (!net_poll())
+				stop("The zone ended");
+			if (z->logged_in)
+				walk(z, held);
+			to_fixed(z->pos, at);
+			map_project(at, &cx, &cy, &depth);
+			x = cx - SCREEN_WIDTH / 2;
+			y = cy - SCREEN_HEIGHT / 2;
+			add_players(z);
+		} else {
+			scroll(held, &x, &y);
+			cx = x + SCREEN_WIDTH / 2;
+			cy = y + SCREEN_HEIGHT / 2;
+		}
 
 		changed = map_view(x, y);
 		changed |= map_hide_roof(map_roof_at(cx, cy));
 		npc_draw(x, y, changed);
-		draw_cross();
+		if (!z)
+			draw_cross();
 
 		if (!(++frames & 15)) {
 			near = npc_near(cx, cy, 24);
-			printf("\x1b[2;0Hpixel %6d %6d\n", cx, cy);
-			printf("roof %3d\n", map_roof_at(cx, cy));
-			printf("%-31s\n", near ? near : "");
+			printf("\x1b[12;0H\x1b[Jpixel %d %d  roof %d\n", cx, cy,
+			       map_roof_at(cx, cy));
+			printf("%s\n", near ? near : "");
+			if (z) {
+				printf("zone %u at %.1f %.1f %.1f\n", z->zone,
+				       (double)z->pos[0], (double)z->pos[1],
+				       (double)z->pos[2]);
+				printf("packets %lu, %lu unread\n",
+				       (unsigned long)z->received,
+				       (unsigned long)z->unreadable);
+				printf("recv failed %lu (%d)\n",
+				       (unsigned long)z->recv_failed,
+				       z->recv_error);
+				printf("not sent %lu (%d)\n",
+				       (unsigned long)z->not_sent,
+				       z->send_error);
+			}
 		}
 		swiWaitForVBlank();
 		bgUpdate();

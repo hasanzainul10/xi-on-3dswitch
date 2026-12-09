@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: CC0-1.0
 #
-# The NDS client, built with BlocksDS (see README.md). The map and sprite
-# packs are made from your own game files and go into NitroFS:
+# The NDS client, built with BlocksDS and its blocksds-mbedtls package.
+# NitroFS holds the map and sprite packs of tools/mappack_nds.py and
+# tools/npcpack_nds.py, made from your own game files, and compress.dat
+# (a LandSandBoat install's res/compress.dat). A login.txt there, or in
+# sd:/xinds/, plays on a server (see source/net.h).
 #
 #   make NITROFSDIR=/d/work/nds-maps/pack
 
@@ -14,7 +17,11 @@ ifeq ($(strip $(NITROFSDIR)),)
 $(error set NITROFSDIR to the folder tools/mappack_nds.py wrote)
 endif
 
-ARM7ELF		:= $(BLOCKSDS)/sys/arm7/main_core/arm7_minimal.elf
+BLOCKSDSEXT	?= /opt/blocksds/external
+ARM7ELF		:= $(BLOCKSDS)/sys/arm7/main_core/arm7_dswifi.elf
+LIBS		:= -ldswifi9 -lnds9 -lmbedtls -lmbedx509 -lmbedcrypto -lm
+LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/libnds \
+		   $(BLOCKSDSEXT)/mbedtls
 DEFINES		:= -std=gnu11
 
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile

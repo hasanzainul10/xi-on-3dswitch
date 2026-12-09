@@ -20,6 +20,12 @@ int map_open(const char *dir);
  */
 bool map_view(int x, int y);
 
+/*
+ * The facing, as tools/sprite_nds.py's DIRECTIONS (0 s, 1 se ... 7 sw),
+ * nearest a yaw (radians, the game's: 0 east) on this map's screen.
+ */
+int map_facing(float yaw);
+
 /* A place (1/256 yalm) as a map pixel and a depth (1/16 yalm). */
 void map_project(const int32_t pos[3], int *x, int *y, int *depth);
 

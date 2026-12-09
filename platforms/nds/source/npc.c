@@ -1,12 +1,14 @@
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 /*
- * NPCs as 64 x 64 16-colour sprites. Each sprite is drawn once from
- * tools/npcpack_nds.py's pictures when it comes into view, and players
- * every frame, with the pixels that the map or a roof covers left out.
- * That mask is what puts an NPC behind a counter or under an arch, since
- * the map is one flat picture.
- * Each sprite on screen takes one of 16 OBJ palettes, so at most 16 NPCs
- * show at once: the nearest ones.
+ * Characters as 64 x 64 16-colour sprites, from tools/npcpack_nds.py's
+ * pictures, with the pixels that the map or a roof covers left out.
+ * That mask is what puts one behind a counter or under an arch, since
+ * the map is one flat picture. Each sprite on screen takes one of 16
+ * OBJ palettes and its own tiles, so at most 16 show at once: the
+ * nearest ones. A slot is drawn again only when what it shows changes.
+ *
+ * Offline, the zone's NPCs come from the pack's list. Online, the
+ * client adds every character the server tells of, each frame.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +31,13 @@
 #define MOTIONS_AT 40
 #define SHOWN 16
 #define CACHED 24
-#define PLAYERS 16
+/* the most characters added in a frame */
+#define ADDED 128
+/* a sprite's race and Look in npcs.bin */
+#define KIND_BYTES 20
+#define NPC_BYTES 40
+/* the listed NPCs' ids: their number with this set */
+#define LISTED 0x80000000u
 /* how far behind the map a pixel may be and still show, in 1/16 yalm */
 #define SLACK 5
 /*
@@ -42,12 +50,19 @@
 #define FLOOR_NEARER 443
 
 struct npc {
+	uint32_t id;
 	int32_t pos[3];
 	uint8_t facing, motion;
 	uint16_t sprite, phase;
 	char name[24];
 	int x, y, depth;
-	int slot;
+};
+
+/* what a sprite slot shows: drawn again when any of it changes */
+struct slot {
+	uint32_t id;
+	bool used;
+	int x, y, sprite, facing, motion, frame;
 };
 
 /* a sprite's file, as it is: its pictures are unpacked when drawn */
@@ -58,55 +73,91 @@ struct cached {
 	long len;
 };
 
-/* the zone's NPCs, then this frame's players */
-static struct npc *npcs;
-static int count, sprites, players;
+/* each sprite's race and Look: face, then the eight slots */
+struct kind {
+	uint8_t race;
+	uint16_t look[9];
+};
+
+static struct npc *listed;
+static struct npc added[ADDED];
+static struct kind *kinds;
+static int nlisted, nadded, nkinds, npc_kinds;
+static bool show_listed = true, fresh;
 static char folder[64];
 static struct cached cache[CACHED];
 static unsigned int ticks;
-static int slot_npc[SHOWN];
+static struct slot slots[SHOWN];
+
+static int u16_at(const uint8_t *p)
+{
+	return p[0] | p[1] << 8;
+}
 
 int npc_open(const char *dir)
 {
 	char path[96];
-	uint8_t head[8], rec[40];
+	uint8_t head[8], rec[NPC_BYTES];
 	FILE *f;
-	int i;
+	int i, k;
 
 	snprintf(folder, sizeof(folder), "%s", dir);
+	for (i = 0; i < CACHED; i++)
+		cache[i].sprite = -1;
+	oamInit(&oamMain, SpriteMapping_1D_128, false);
 	snprintf(path, sizeof(path), "%s/npcs.bin", dir);
 	f = fopen(path, "rb");
 	if (!f)
 		return -1;
-	if (fread(head, 1, 8, f) != 8 || memcmp(head, "XNN1", 4)) {
+	if (fread(head, 1, 8, f) != 8 || memcmp(head, "XNN2", 4)) {
 		fclose(f);
 		return -1;
 	}
-	count = head[4] | head[5] << 8;
-	sprites = head[6] | head[7] << 8;
-	npcs = calloc(count + PLAYERS, sizeof(*npcs));
-	for (i = 0; i < count && fread(rec, 1, sizeof(rec), f) == sizeof(rec);
+	nlisted = u16_at(head + 4);
+	nkinds = u16_at(head + 6);
+	npc_kinds = nkinds - 8;
+	kinds = calloc(nkinds, sizeof(*kinds));
+	listed = calloc(nlisted, sizeof(*listed));
+	for (i = 0; i < nkinds && fread(rec, 1, KIND_BYTES, f) == KIND_BYTES;
 	     i++) {
-		struct npc *n = &npcs[i];
+		kinds[i].race = rec[0];
+		for (k = 0; k < 9; k++)
+			kinds[i].look[k] = u16_at(rec + 2 + 2 * k);
+	}
+	for (i = 0; i < nlisted && fread(rec, 1, NPC_BYTES, f) == NPC_BYTES;
+	     i++) {
+		struct npc *n = &listed[i];
 
+		n->id = LISTED | i;
 		memcpy(n->pos, rec, 12);
 		n->facing = rec[12];
-		n->sprite = rec[14] | rec[15] << 8;
+		n->sprite = u16_at(rec + 14);
 		memcpy(n->name, rec + 16, 24);
 		n->name[23] = 0;
-		n->slot = -1;
 		map_project(n->pos, &n->x, &n->y, &n->depth);
 	}
-	count = i;
+	nlisted = i;
 	fclose(f);
-	for (i = 0; i < PLAYERS; i++)
-		npcs[count + i].slot = -1;
-	for (i = 0; i < CACHED; i++)
-		cache[i].sprite = -1;
-	for (i = 0; i < SHOWN; i++)
-		slot_npc[i] = -1;
-	oamInit(&oamMain, SpriteMapping_1D_128, false);
 	return 0;
+}
+
+void npc_show_listed(bool show)
+{
+	show_listed = show;
+}
+
+int npc_sprite(int race, const uint16_t look[9])
+{
+	int i;
+
+	if (race < 1 || race > 8 || nkinds < 8)
+		return -1;
+	for (i = 0; look && i < npc_kinds; i++) {
+		if (kinds[i].race == race &&
+		    !memcmp(kinds[i].look, look, sizeof(kinds[i].look)))
+			return i;
+	}
+	return npc_kinds + race - 1;
 }
 
 static uint32_t u32_at(const uint8_t *p)
@@ -224,8 +275,8 @@ static void mask(uint16_t *tiles, const struct npc *n, const uint8_t *pix,
 	}
 }
 
-/* Draws an NPC into a sprite slot's tiles and palette. */
-static void draw_slot(int slot, const struct npc *n)
+/* Draws a character into a sprite slot's tiles and palette. */
+static void draw_slot(int slot, const struct npc *n, int frame)
 {
 	/* nw, w and sw are ne, e and se mirrored */
 	static const uint8_t drawn[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
@@ -234,14 +285,11 @@ static void draw_slot(int slot, const struct npc *n)
 	uint16_t *vram = SPRITE_GFX + slot * (FRAME / 4);
 	uint16_t *pal = SPRITE_PALETTE + slot * 16;
 	const struct cached *c = sprite_file(n->sprite);
-	int motion = n->motion, frames, i;
+	int i;
 
 	memset(tiles, 0, sizeof(tiles));
-	if (c && !frames_of(c, motion))
-		motion = NPC_IDLE;
-	frames = c ? frames_of(c, motion) : 0;
-	if (frames && picture(c, motion, n->phase * frames >> 16,
-			      drawn[n->facing & 7], pix)) {
+	if (c && frame >= 0 &&
+	    picture(c, n->motion, frame, drawn[n->facing & 7], pix)) {
 		for (i = 0; i < 16; i++)
 			pal[i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
 		mask(tiles, n, pix, n->facing >= DRAWN);
@@ -258,33 +306,63 @@ static bool in_view(const struct npc *n, int x, int y)
 	       top < SCREEN_HEIGHT;
 }
 
-void npc_add_player(const int32_t pos[3], float yaw, int race, int motion,
-		    uint16_t phase)
+void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
+	     int motion, uint16_t phase, const char *name)
 {
 	struct npc *n;
 
-	if (!npcs || players == PLAYERS || race < 1 || race > 8)
+	if (fresh) {
+		nadded = 0;
+		fresh = false;
+	}
+	if (nadded == ADDED || sprite < 0)
 		return;
-	n = &npcs[count + players++];
+	n = &added[nadded++];
+	n->id = id;
 	memcpy(n->pos, pos, sizeof(n->pos));
 	n->facing = map_facing(yaw);
-	n->sprite = sprites + race - 1;
+	n->sprite = sprite;
 	n->motion = motion;
 	n->phase = phase;
-	n->name[0] = 0;
+	snprintf(n->name, sizeof(n->name), "%s", name ? name : "");
 	map_project(n->pos, &n->x, &n->y, &n->depth);
+}
+
+/* The i-th of the characters there are to draw. */
+static struct npc *nth(int i)
+{
+	int shown = show_listed ? nlisted : 0;
+
+	return i < shown ? &listed[i] : &added[i - shown];
+}
+
+/* The motion a character is drawn in and its frame: -1 for none. */
+static int frame_of(struct npc *n)
+{
+	const struct cached *c = sprite_file(n->sprite);
+	int frames;
+
+	if (!c)
+		return -1;
+	if (!frames_of(c, n->motion))
+		n->motion = NPC_IDLE;
+	frames = frames_of(c, n->motion);
+	return frames ? n->phase * frames >> 16 : -1;
 }
 
 void npc_draw(int x, int y, bool remask)
 {
-	int seen[SHOWN], nseen = 0, i, j;
+	int seen[SHOWN], nseen = 0, total, i, j;
 
+	if (fresh)
+		nadded = 0;
+	total = (show_listed ? nlisted : 0) + nadded;
 	/* the nearest SHOWN in view, nearest first */
-	for (i = 0; i < count + players; i++) {
-		if (!in_view(&npcs[i], x, y))
+	for (i = 0; i < total; i++) {
+		if (!in_view(nth(i), x, y))
 			continue;
 		for (j = nseen; j > 0; j--) {
-			if (npcs[seen[j - 1]].depth <= npcs[i].depth)
+			if (nth(seen[j - 1])->depth <= nth(i)->depth)
 				break;
 			if (j < SHOWN)
 				seen[j] = seen[j - 1];
@@ -295,63 +373,75 @@ void npc_draw(int x, int y, bool remask)
 				nseen++;
 		}
 	}
-	/* free the slots of NPCs no longer shown */
+	/* free the slots of those no longer shown */
 	for (i = 0; i < SHOWN; i++) {
-		int keep = 0;
+		bool keep = false;
 
 		for (j = 0; j < nseen; j++)
-			keep |= seen[j] == slot_npc[i];
-		if (!keep && slot_npc[i] >= 0) {
-			npcs[slot_npc[i]].slot = -1;
-			slot_npc[i] = -1;
-		}
+			keep |= slots[i].used &&
+				nth(seen[j])->id == slots[i].id;
+		slots[i].used = keep;
 	}
 	for (j = 0; j < nseen; j++) {
-		struct npc *n = &npcs[seen[j]];
+		struct npc *n = nth(seen[j]);
+		int frame = frame_of(n), k;
+		struct slot *s;
 
-		if (n->slot < 0) {
-			for (i = 0; slot_npc[i] >= 0; i++)
-				;
-			slot_npc[i] = seen[j];
-			n->slot = i;
-			draw_slot(i, n);
-		} else if (remask || seen[j] >= count) {
-			draw_slot(n->slot, n);
+		for (k = 0; k < SHOWN; k++) {
+			if (slots[k].used && slots[k].id == n->id)
+				break;
 		}
-		oamSet(&oamMain, j, n->x - FEET_X - x, n->y - FEET_Y - y, 0,
-		       n->slot, SpriteSize_64x64, SpriteColorFormat_16Color,
-		       SPRITE_GFX + n->slot * (FRAME / 4), -1, false, false,
+		if (k == SHOWN) {
+			for (k = 0; slots[k].used; k++)
+				;
+			slots[k].used = true;
+			slots[k].id = n->id;
+			slots[k].sprite = -1;
+		}
+		s = &slots[k];
+		if (remask || s->x != n->x || s->y != n->y ||
+		    s->sprite != n->sprite || s->facing != n->facing ||
+		    s->motion != n->motion || s->frame != frame) {
+			draw_slot(k, n, frame);
+			s->x = n->x;
+			s->y = n->y;
+			s->sprite = n->sprite;
+			s->facing = n->facing;
+			s->motion = n->motion;
+			s->frame = frame;
+		}
+		oamSet(&oamMain, j, n->x - FEET_X - x, n->y - FEET_Y - y, 0, k,
+		       SpriteSize_64x64, SpriteColorFormat_16Color,
+		       SPRITE_GFX + k * (FRAME / 4), -1, false, false,
 		       n->facing >= DRAWN, false, false);
 	}
 	for (j = nseen; j < SPRITE_COUNT - 1; j++)
 		oamSetHidden(&oamMain, j, true);
-	players = 0;
+	fresh = true;
 }
 
-int npc_cycle_ms(int race, int motion)
+int npc_cycle_ms(int sprite, int motion)
 {
-	const struct cached *c;
+	const struct cached *c = sprite >= 0 ? sprite_file(sprite) : NULL;
 
-	if (race < 1 || race > 8)
-		return 0;
-	c = sprite_file(sprites + race - 1);
 	if (!c || !frames_of(c, motion))
 		return 0;
-	return c->data[MOTIONS_AT + 4 * motion + 2] |
-	       c->data[MOTIONS_AT + 4 * motion + 3] << 8;
+	return u16_at(c->data + MOTIONS_AT + 4 * motion + 2);
 }
 
 const char *npc_near(int x, int y, int reach)
 {
 	const char *best = NULL;
 	int i, far = reach * reach + 1;
+	int total = (show_listed ? nlisted : 0) + nadded;
 
-	for (i = 0; i < count; i++) {
-		int dx = npcs[i].x - x, dy = npcs[i].y - y;
+	for (i = 0; i < total; i++) {
+		struct npc *n = nth(i);
+		int dx = n->x - x, dy = n->y - y;
 
-		if (dx * dx + dy * dy < far) {
+		if (n->name[0] && dx * dx + dy * dy < far) {
 			far = dx * dx + dy * dy;
-			best = npcs[i].name;
+			best = n->name;
 		}
 	}
 	return best;

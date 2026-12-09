@@ -120,7 +120,7 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
  * A character's motion for going pace yalms a second, and its phase
  * (0 to 1) moved on by dt seconds. base is its motion speed base.
  */
-static int gait(float pace, int base, int race, float dt, float *phase)
+static int gait(float pace, int base, int sprite, float dt, float *phase)
 {
 	float rate;
 	int motion, ms;
@@ -130,7 +130,7 @@ static int gait(float pace, int base, int race, float dt, float *phase)
 		return NPC_IDLE;
 	}
 	motion = walk_walks(pace, base, &rate) ? NPC_WALK : NPC_RUN;
-	ms = npc_cycle_ms(race, motion);
+	ms = npc_cycle_ms(sprite, motion);
 	if (ms)
 		*phase = fmodf(*phase + dt * 1000 * rate / ms, 1.0f);
 	return motion;
@@ -143,35 +143,40 @@ static void to_fixed(const float pos[3], int32_t out[3])
 }
 
 /*
- * Puts the players the server tells of, and us, among the sprites. pace
- * is how fast we went this frame, in yalms a second. The others are
- * drawn between the places the server gives (walk.c).
+ * Puts us and the characters the server tells of among the sprites: its
+ * players, and NPCs dressed as players. pace is how fast we went this
+ * frame, in yalms a second. The others are drawn between the places the
+ * server gives (walk.c).
  */
-static void add_players(const struct xi_zone *z, float pace, float dt)
+static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float phases[XI_ENTITIES], our_phase;
 	int32_t at[3];
-	int i, motion;
+	int i, motion, sprite;
 
 	to_fixed(z->pos, at);
-	motion = gait(pace, z->speed_base, net_race(), dt, &our_phase);
-	npc_add_player(at, z->yaw, net_race(), motion,
-		       (uint16_t)(our_phase * 65535));
+	sprite = npc_sprite(net_race(), NULL);
+	motion = gait(pace, z->speed_base, sprite, dt, &our_phase);
+	npc_add(z->login->character, at, z->yaw, sprite, motion,
+		(uint16_t)(our_phase * 65535), NULL);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
 		float place[3], their_pace;
 
-		if (e->kind != XI_PLAYER || !e->seen || e->hidden ||
-		    e->id == z->login->character)
+		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED) ||
+		    !e->seen || e->hidden || e->id == z->login->character)
 			continue;
+		/* players are drawn in plain clothes until gear is put on */
+		sprite = npc_sprite(e->race,
+				    e->kind == XI_DRESSED ? e->look : NULL);
 		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
 		place[2] = place[1];
 		place[1] = e->pos[1];
 		to_fixed(place, at);
-		motion = gait(their_pace, e->speed_base, e->race, dt,
-			      &phases[i]);
-		npc_add_player(at, e->yaw, e->race, motion,
-			       (uint16_t)(phases[i] * 65535));
+		motion =
+			gait(their_pace, e->speed_base, sprite, dt, &phases[i]);
+		npc_add(e->id, at, e->yaw, sprite, motion,
+			(uint16_t)(phases[i] * 65535), e->name);
 	}
 }
 
@@ -196,6 +201,7 @@ int main(void)
 		z = net_start();
 		if (!z)
 			stop("Could not play online");
+		npc_show_listed(false);
 	}
 	map_project(start, &x, &y, &depth);
 	x -= SCREEN_WIDTH / 2;
@@ -239,7 +245,7 @@ int main(void)
 			map_project(at, &cx, &cy, &depth);
 			x = cx - SCREEN_WIDTH / 2;
 			y = cy - SCREEN_HEIGHT / 2;
-			add_players(z, dt > 0 ? went / dt : 0, dt);
+			add_characters(z, dt > 0 ? went / dt : 0, dt);
 		} else {
 			scroll(held, &x, &y);
 			cx = x + SCREEN_WIDTH / 2;

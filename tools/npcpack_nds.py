@@ -5,14 +5,17 @@
 
 Takes each NPC of LandSandBoat's npc_list.sql in the zone whose Look is
 a character's (it starts 01 00: face, race, then eight 16-bit slots) and
-draws it with tools/sprite_nds.py, standing. NPCs with the same race and
-Look share a sprite. Other NPCs (monsters, objects) are left out for
-now. After the NPCs' sprites come eight more, one for each race in plain
-clothes (PLAYER_LOOK), which the client draws players with until it can
-put their gear together. Those also walk and run.
+draws it with tools/sprite_nds.py, standing, walking and running. NPCs
+with the same race and Look share a sprite. Other NPCs (monsters,
+objects) are left out for now. After the NPCs' sprites come eight more,
+one for each race in plain clothes (PLAYER_LOOK), which the client draws
+players with until it can put their gear together. Online, the client
+finds the sprite of each NPC the server shows by its race and Look.
 
 <out>/npcs.bin, little-endian:
-  "XNN1", how many NPCs and NPC sprites (u16 each), then each NPC: its place
+  "XNN2", how many NPCs and sprites (u16 each), then each sprite's race
+  (u8, a pad byte) and Look (9 x u16: face, then the eight slots), then
+  each NPC: its place
   (3 x s32, 1/256 yalm), the facing it is drawn with (u8, an index of
   sprite_nds.DIRECTIONS, from its rotation and the map's camera), a pad
   byte, its sprite (u16), its name (24 bytes, NUL padded)
@@ -53,7 +56,6 @@ FEET = (32, 56)
 # the motions a sprite may have, in the client's order, and how many
 # frames each is cut into
 MOTIONS = (('idl', 1), ('wlk', 8), ('run', 8))
-STANDING = ('idl',)
 MOVING = ('idl', 'wlk', 'run')
 # motion frames a second at speed 1, as the game plays them
 TICKS = 30
@@ -179,16 +181,16 @@ def main():
     kinds = sorted({(race, look) for _, _, _, race, look in npcs})
     os.makedirs(args.out, exist_ok=True)
     players = [(race, PLAYER_LOOK) for race in range(1, xifiles.RACES + 1)]
-    jobs = [(args.game, args.image, race, look, STANDING)
-            for race, look in kinds]
-    jobs += [(args.game, args.image, race, look, MOVING)
-             for race, look in players]
+    jobs = [(args.game, args.image, race, look, MOVING)
+            for race, look in kinds + players]
     with multiprocessing.Pool(args.jobs) as pool:
         for i, data in enumerate(pool.imap(draw, jobs)):
             with open(os.path.join(args.out, f's{i}.bin'), 'wb') as f:
                 f.write(data)
             print(f'sprite {i + 1}/{len(jobs)}', flush=True)
-    out = b'XNN1' + struct.pack('<2H', len(npcs), len(kinds))
+    out = b'XNN2' + struct.pack('<2H', len(npcs), len(jobs))
+    for race, look in kinds + players:
+        out += struct.pack('<Bx9H', race, *look)
     for name, rotation, place, race, look in npcs:
         out += struct.pack('<3i', *(round(v * 256) for v in place))
         out += struct.pack('<BBH', facing_of(rotation, info), 0,

@@ -1,32 +1,46 @@
-"""A character's sprites in 8 directions, for the NDS client.
+"""A character's sprites in 8 facings, for the NDS client.
 
   py -3.12 tools/sprite_nds.py <game folder> --race 1 \\
       --look 0x8,0x101d,0x201d,0x301d,0x401d,0x501d,0x6161,0x7021,0 \\
       [--motion idl|wlk|run] [--frames 1] [--out <folder>]
+      [--compare <reference sheet>]
 
 The DS has no stick, so its camera never turns: the map and every sprite
-are drawn from one fixed camera, looking north and down at --pitch
-degrees, with no perspective. Here the character turns in front of that
-camera, to each of the 8 headings the D-pad walks in.
+are drawn from one fixed camera with no perspective. It looks down at
+--pitch degrees (30 makes the 2:1 diamond grid of tactics games), turned
+--turn degrees clockwise from north. The facings are screen directions:
+s faces the camera, e faces screen right. s, se, e, ne and n are drawn,
+and sw, w and nw are those mirrored.
 
 Everything comes from the game's files, as tools/char3ds.py reads them:
 the race's skeleton and motion, each slot's meshes and textures, and the
 hide rules. The size on screen is fixed in pixels a yalm (--scale), not
-fitted to the canvas. A Galka is taller than a Tarutaru, and a piece of
-gear lands on the same pixels whatever it is worn with, so the client
-can layer gear sprites over a body. The feet are at the same pixel in
-every sprite.
+fitted to the canvas, and the feet are at the same pixel in every
+sprite. A piece of gear therefore lands on the same pixels whatever it
+is worn with, so the client can layer gear sprites over a body.
 
-Each sprite is drawn --supersample times larger, shrunk with a box
-filter, then cut to --colors colours shared by all its directions and
-frames (15 by default: a DS sprite palette with its transparent entry).
-The light is fixed to the camera, so all directions are lit alike. As
-in the game, light goes up to twice a texture's own brightness.
+The look follows small hand-drawn tactics sprites:
+  - Proportions: bones are scaled by a race's entry in
+    tools/nds_proportions.json. "head" scales the bone most of the face's
+    vertices hang on, and everything under it. "legs" scales each leg
+    from the hip. The feet are then put back on the ground.
+  - Light: from the camera's upper left, cut into three steps, using the
+    meshes' own normals. As in the game, light goes up to twice a
+    texture's own brightness.
+  - Outline: one pixel around the sprite, in a dark shade of the colour
+    beside it.
+  - Colours: made more vivid (--saturation), then cut to --colors (15,
+    a DS palette with its transparent entry),
+    shared by every facing and frame of the sprite.
+Each sprite is drawn --supersample times larger and shrunk with a box
+filter.
 
 Out, in the --out folder:
-  <name>_<dir>_<frame>.png  each sprite, transparent
-  <name>_sheet.png          the frames across, the directions down
-  <name>.json               what made them: race, Look, camera, sizes
+  <name>_<facing>_<frame>.png  each sprite, transparent
+  <name>_sheet.png             the frames across, the facings down
+  <name>.json                  what made them: race, Look, camera, sizes
+  <name>_compare.png           with --compare: the sheet beside the
+                               reference, both enlarged alike
 
 Sprites are made from your own game files. Keep them on your own device.
 """
@@ -40,17 +54,29 @@ import numpy as np
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import chars3ds  # noqa: E402  pylint: disable=wrong-import-position
 import char3ds  # noqa: E402  pylint: disable=wrong-import-position
 import xidat  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 
-# the D-pad's headings, clockwise from facing the camera
-DIRECTIONS = ('s', 'sw', 'w', 'nw', 'n', 'ne', 'e', 'se')
+# the facings, the drawn ones first
+DIRECTIONS = ('s', 'se', 'e', 'ne', 'n', 'nw', 'w', 'sw')
+DRAWN = DIRECTIONS[:5]
+# a mirrored facing and the drawn one it is the mirror of
+MIRRORS = {'nw': 'ne', 'w': 'e', 'sw': 'se'}
+# each facing's direction on screen: (right, up)
+SCREEN = {'s': (0, -1), 'se': (1, -1), 'e': (1, 0), 'ne': (1, 1),
+          'n': (0, 1)}
 # a motion's layers: (its digit, which race file after the first),
 # armed and unarmed for layer 2 (tools/gear3ds.py LAYERS)
 LAYERS = ((0, 0), (1, 1))
 ARMED, UNARMED = 3, 4
+PROPORTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           'nds_proportions.json')
+# the light's steps, times the texture (2 is the game's brightest)
+STEPS = ((0.45, 2.0), (0.0, 1.6), (-2.0, 1.2))
+OUTLINE_SHADE = 0.45
 
 
 def texture_rgba(entry):
@@ -61,10 +87,107 @@ def texture_rgba(entry):
     return np.array(zone3ds.decode_dxt(fmt, w, h, data), np.uint8)
 
 
+def slot_tris(slots):
+    """Each visible triangle of the slots' meshes: its slot, its
+    texture's index, and three corners (a, b, normal a, normal b, uv,
+    bone a, bone b). The textures' names come with them.
+
+    As tools/char3ds.py's tris_of, but the normals and slots are kept.
+    """
+    hidden = set()
+    for _, meshes in slots:
+        for m in meshes:
+            hidden |= set(char3ds.HIDES.get(m['hide'], ()))
+    names, tris = [], []
+    for slot, meshes in slots:
+        for m in meshes:
+            draws = xidat.os2_draws(m['cmd'], m['nr'] + m['nw'], False,
+                                    classes=True) or []
+            for tex, triangles, cls in draws:
+                if cls in hidden:
+                    continue
+                if tex not in names:
+                    names.append(tex)
+                for mirror in range(1 + m['mirror']):
+                    for t in triangles:
+                        tris.append((slot, names.index(tex), tuple(
+                            corner(m['verts'][k], (u, v), mirror)
+                            for k, u, v in t)))
+    return names, tris
+
+
+def corner(vert, uv, mirror):
+    a, b, na, nb, (ba, ma, xa), (bb, mb, xb) = vert
+    if mirror:
+        a, b = chars3ds.flip(a, xa), chars3ds.flip(b, xb)
+        na, nb = chars3ds.flip(na, xa), chars3ds.flip(nb, xb)
+        ba, bb = ma, mb
+    return (tuple(a), tuple(b), tuple(na), tuple(nb), uv, ba, bb)
+
+
+def pose(bones, motion, frame, root, scales):
+    """xidat.pose for one motion, each bone's scale also times its entry
+    in scales.
+    """
+    out = []
+    for k, (parent, _, rest_q, rest_t) in enumerate(bones):
+        q, t, s = rest_q, rest_t, (1.0, 1.0, 1.0)
+        ch = motion['bones'].get(k)
+        if ch:
+            f = min(frame, motion['frames'] - 1)
+            q = xidat.quat_mul(tuple(c[f] for c in ch[0]), rest_q)
+            t = tuple(rest_t[i] + ch[1][i][f] for i in range(3))
+            s = tuple(c[f] for c in ch[2])
+        k_s = scales.get(k, 1.0)
+        r = xidat.quat_rows(q)
+        local = [r[0] * s[0] * k_s, r[1] * s[0] * k_s, r[2] * s[0] * k_s,
+                 0.0, r[3] * s[1] * k_s, r[4] * s[1] * k_s,
+                 r[5] * s[1] * k_s, 0.0, r[6] * s[2] * k_s,
+                 r[7] * s[2] * k_s, r[8] * s[2] * k_s, 0.0,
+                 t[0], t[1], t[2], 1.0]
+        out.append(xidat.mat_mul(local, out[parent] if k else root))
+    return out
+
+
+def ancestors(skel, bone):
+    out = [bone]
+    while bone:
+        bone = skel[bone][0]
+        out.append(bone)
+    return out
+
+
+def proportion_bones(skel, slots, profile):
+    """Bone scales from a profile: the head bone and each hip."""
+    by_slot = dict(slots)
+    scales = {}
+    face = [v[k][0] for m in by_slot.get('face', ()) for v in m['verts']
+            for k in (4, 5)]
+    if face and profile.get('head', 1.0) != 1.0:
+        scales[max(set(face), key=face.count)] = profile['head']
+    # a mirrored mesh keeps one leg; the other is on the mirror bones
+    feet = {v[k][j] for m in by_slot.get('feet', ()) for v in m['verts']
+            for k in (4, 5) for j in ((0, 1) if m['mirror'] else (0,))}
+    if feet and profile.get('legs', 1.0) != 1.0:
+        # only the lowest bones, so a short chain does not end the search
+        # at the pelvis
+        chains = [ancestors(skel, b)[::-1] for b in feet]
+        chains = [c for c in chains
+                  if not any(len(o) > len(c) and o[:len(c)] == c
+                             for o in chains)]
+        common = 0
+        while all(len(c) > common + 1 and c[common] == chains[0][common]
+                  for c in chains):
+            common += 1
+        for c in chains:
+            scales[c[common]] = profile['legs']
+    return scales
+
+
 class Character:
     """A race and Look, posed by one motion."""
 
-    def __init__(self, game, image, race, look, motion):
+    def __init__(self, game, image, race, look, motion, profile=None):
         files = xifiles.Files(game)
         client = xifiles.Client(image)
         race_files, gear = xifiles.character(client, race, look)
@@ -76,7 +199,7 @@ class Character:
         self.skel = next(xidat.read_sk2(base, at)
                          for at, _, typ, _ in xidat.chunks(base)
                          if typ == 0x29)
-        found, datas, weapon_bones = [], [], set()
+        slots, datas, weapon_bones = [], [], set()
         for slot, number in zip(xifiles.SLOTS, gear):
             if number is None:
                 continue
@@ -87,11 +210,9 @@ class Character:
             if slot in ('main', 'sub', 'ranged'):
                 weapon_bones |= {v[k][0] for m in meshes
                                  for v in m['verts'] for k in (4, 5)}
-            found += meshes
+            slots.append((slot, meshes))
         for b in sorted(weapon_bones, reverse=True):
-            while b:
-                b = self.skel[b][0]
-                weapon_bones.add(b)
+            weapon_bones.update(ancestors(self.skel, b))
         armed = look[xifiles.SLOTS.index('main')] & 0xfff
         layers = [char3ds.motion_named(data_of(race_files[k]),
                                        f'{motion}{digit}', base)
@@ -100,59 +221,90 @@ class Character:
             data_of(race_files[ARMED if armed else UNARMED]),
             f'{motion}2', base))
         self.motion = char3ds.merged_motion(layers, weapon_bones)
+        self.scales = proportion_bones(self.skel, slots, profile or {})
 
-        names, tris = char3ds.tris_of(found)
+        names, tris = slot_tris(slots)
         textures = char3ds.find_textures(datas)
         self.textures = [texture_rgba(textures.get(n, (0, 8, 8, b'')))
                          for n in names]
-        self.tex = np.array([t for t, _ in tris], np.int32)
-        corners = [c for _, tri in tris for c in tri]
-        self.a = np.array([c[0] for c in corners], np.float64)
-        self.b = np.array([c[1] for c in corners], np.float64)
-        self.uv = np.array([c[2] for c in corners], np.float64)
-        self.ba = np.array([c[3] for c in corners], np.int32)
-        self.bb = np.array([c[4] for c in corners], np.int32)
+        self.slot = np.array([xifiles.SLOTS.index(s) for s, _, _ in tris],
+                             np.int32)
+        self.tex = np.array([t for _, t, _ in tris], np.int32)
+        corners = [c for _, _, tri in tris for c in tri]
+        self.a, self.b, self.na, self.nb, self.uv = (
+            np.array([c[i] for c in corners], np.float64) for i in range(5))
+        self.ba = np.array([c[5] for c in corners], np.int32)
+        self.bb = np.array([c[6] for c in corners], np.int32)
         rest = xidat.pose(self.skel, [self.motion], 0, char3ds.IDENT,
                           'motion*rest')
         self.unrest = xidat.mat_inverse_rigid(rest[0])
+        # how far the proportions lift the feet: the lowest point (the
+        # game's y grows downward) at the first frame, with and without
+        self.lift = 0.0
+        if self.scales:
+            plain = self.corners(0, 0.0, {})[0][..., 1].max()
+            self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
 
     @property
     def frames(self):
         return self.motion['frames']
 
-    def corners(self, frame, yaw):
-        """Every triangle corner's place in the game's space, (n, 3, 3),
-        bone 0 at the origin turned to yaw.
+    def corners(self, frame, yaw, scales=None):
+        """Every triangle corner's place in the game's space and its
+        normal, each (n, 3, 3), bone 0 at the origin turned to yaw.
         """
         root = xidat.mat_mul(self.unrest,
                              char3ds.standing((0, 0, 0), yaw, 1.0))
-        mats = np.array(xidat.pose(self.skel, [self.motion], frame, root,
-                                   'motion*rest'), np.float64)
-        mats = mats.reshape((-1, 4, 4))
+        scales = self.scales if scales is None else scales
+        mats = np.array(pose(self.skel, self.motion, frame, root, scales),
+                        np.float64).reshape((-1, 4, 4))
         nb = len(mats)
         ba, bb = np.minimum(self.ba, nb - 1), np.minimum(self.bb, nb - 1)
         p = (np.einsum('ni,nij->nj', self.a, mats[ba]) +
              np.einsum('ni,nij->nj', self.b, mats[bb]))
-        return p[:, :3].reshape(-1, 3, 3)
+        n = (np.einsum('ni,nij->nj', self.na, mats[ba][:, :3, :3]) +
+             np.einsum('ni,nij->nj', self.nb, mats[bb][:, :3, :3]))
+        n /= np.maximum(np.linalg.norm(n, axis=1), 1e-9)[:, None]
+        p = p[:, :3]
+        if scales:
+            p[:, 1] += self.lift
+        return p.reshape(-1, 3, 3), n.reshape(-1, 3, 3)
 
 
-def camera_basis(pitch):
-    """The camera's right, up and forward in the game's space. The game's
-    y grows downward; north is +z.
+def camera_basis(pitch, turn=0.0):
+    """The camera's right, up and forward in the game's space: looking
+    down at pitch, turned clockwise from north by turn (degrees). The
+    game's y grows downward; north is +z and east +x.
     """
-    p = math.radians(pitch)
-    forward = np.array([0.0, math.sin(p), math.cos(p)])
-    right = np.array([1.0, 0.0, 0.0])
+    p, t = math.radians(pitch), math.radians(turn)
+    ahead = np.array([math.sin(t), 0.0, math.cos(t)])
+    forward = ahead * math.cos(p) + np.array([0.0, math.sin(p), 0.0])
+    right = np.array([math.cos(t), 0.0, -math.sin(t)])
     up = np.cross(forward, right)
     if up[1] > 0:
         up = -up
     return right, up, forward
 
 
-def rasterize(ch, tris, size, origin, px, basis):
-    """Draw the triangles into an RGBA image of size (w, h), the place
-    (0, 0, 0) at pixel origin, px pixels a yalm.
+def facing_yaw(facing, basis):
+    """The yaw that faces a screen direction. Yaw 0 faces east (+x) and
+    pi/2 faces south (-z).
     """
+    right, _, forward = basis
+    ahead = np.array([forward[0], 0.0, forward[2]])
+    ahead /= np.linalg.norm(ahead)
+    sx, sy = SCREEN[facing]
+    v = right * sx + ahead * sy
+    return math.atan2(-v[2], v[0])
+
+
+def rasterize(ch, posed, size, origin, px, basis, keep=None):
+    """Draw the triangles into an RGBA image of size (w, h), the place
+    (0, 0, 0) at pixel origin, px pixels a yalm. With keep (a flag per
+    triangle), every triangle still hides what is behind it, but only
+    the kept ones are coloured. Also returns the depth of each pixel.
+    """
+    tris, normals = posed
     w, h = size
     right, up, forward = basis
     sx = origin[0] + tris @ right * px
@@ -160,7 +312,7 @@ def rasterize(ch, tris, size, origin, px, basis):
     depth = tris @ forward
     color = np.zeros((h, w, 4), np.uint8)
     zbuf = np.full((h, w), np.inf)
-    light = -forward * 0.6 + up * 0.7 - right * 0.4
+    light = -forward * 0.5 + up * 0.7 - right * 0.5
     light /= np.linalg.norm(light)
     for t in range(len(tris)):
         x, y, z = sx[t], sy[t], depth[t]
@@ -194,18 +346,22 @@ def rasterize(ch, tris, size, origin, px, basis):
         inside &= texel[..., 3] >= 128
         if not inside.any():
             continue
-        n = np.cross(tris[t, 1] - tris[t, 0], tris[t, 2] - tris[t, 0])
-        norm = np.linalg.norm(n)
-        n = n / norm if norm else forward
-        if n @ forward > 0:
-            n = -n
-        shade = 1.0 + 0.9 * max(0.0, float(n @ light))
-        rgb = np.clip(texel[..., :3] * shade, 0, 255)
         sub[inside] = zz[inside]
         out = color[y0:y1, x0:x1]
+        if keep is not None and not keep[t]:
+            out[inside] = 0
+            continue
+        n = (w0[..., None] * normals[t, 0] + w1[..., None] * normals[t, 1] +
+             w2[..., None] * normals[t, 2])
+        facing = n @ forward
+        n = np.where(facing[..., None] > 0, -n, n)
+        lit = (n @ light) / np.maximum(np.linalg.norm(n, axis=-1), 1e-9)
+        shade = np.select([lit > s[0] for s in STEPS],
+                          [s[1] for s in STEPS], STEPS[-1][1])
+        rgb = np.clip(texel[..., :3] * shade[..., None], 0, 255)
         out[inside, :3] = rgb[inside]
         out[inside, 3] = 255
-    return color
+    return color, zbuf
 
 
 def shrink(img, k):
@@ -245,21 +401,73 @@ def quantize(images, colors):
     return out
 
 
-def outline(img, color):
-    """A one-pixel outline on the transparent pixels next to the sprite."""
+def outline(img, shade=OUTLINE_SHADE):
+    """A one-pixel outline on the transparent pixels next to the sprite,
+    each the mean of the sprite pixels beside it, darkened.
+    """
     solid = img[..., 3] == 255
-    near = np.zeros_like(solid)
-    near[1:] |= solid[:-1]
-    near[:-1] |= solid[1:]
-    near[:, 1:] |= solid[:, :-1]
-    near[:, :-1] |= solid[:, 1:]
-    edge = near & ~solid
+    rgb = img[..., :3].astype(np.float64) * solid[..., None]
+    total = np.zeros_like(rgb)
+    count = np.zeros(solid.shape)
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        total += np.roll(rgb, (dy, dx), axis=(0, 1))
+        count += np.roll(solid, (dy, dx), axis=(0, 1))
+    edge = (count > 0) & ~solid
     out = img.copy()
-    out[edge] = color
+    out[edge, :3] = (total[edge] / count[edge, None] * shade).astype(np.uint8)
+    out[edge, 3] = 255
     return out
 
 
-def main():
+def render(ch, args, frames, keep=None):
+    """Each drawn facing's frames, shrunk, in DRAWN order, and their
+    depths at full size.
+    """
+    k = args.supersample
+    w, h = args.size
+    origin = (w * k / 2, (h - args.feet) * k)
+    basis = camera_basis(args.pitch, args.turn)
+    out = []
+    for facing in DRAWN:
+        yaw = facing_yaw(facing, basis)
+        for f in frames:
+            img, depth = rasterize(ch, ch.corners(f, yaw), (w * k, h * k),
+                                   origin, args.scale * k, basis, keep)
+            out.append((shrink(img, k), depth))
+    return out
+
+
+def all_facings(drawn, count):
+    """The drawn facings' sprites, then the mirrored ones, in DIRECTIONS
+    order, count frames each.
+    """
+    by = {f: drawn[i * count:(i + 1) * count] for i, f in enumerate(DRAWN)}
+    for facing, source in MIRRORS.items():
+        by[facing] = [s[:, ::-1].copy() for s in by[source]]
+    return [s for facing in DIRECTIONS for s in by[facing]]
+
+
+def compare(sheet, ref_path, out_path, zoom=3):
+    """The sheet beside a reference sheet, both enlarged alike."""
+    ref = Image.open(ref_path).convert('RGBA')
+    ours = Image.new('RGBA', sheet.size, (152, 136, 152, 255))
+    ours.alpha_composite(sheet)
+    w, h = ours.width + ref.width + 8, max(ours.height, ref.height)
+    both = Image.new('RGBA', (w, h), (40, 40, 44, 255))
+    both.paste(ours, (0, 0))
+    both.paste(ref, (ours.width + 8, 0))
+    both.resize((w * zoom, h * zoom), Image.NEAREST).save(out_path)
+
+
+def profile_of(path, race):
+    if not path:
+        return {}
+    with open(path, encoding='utf-8') as f:
+        table = json.load(f)
+    return table.get(str(race), table.get('default', {}))
+
+
+def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description=__doc__.split('\n', maxsplit=1)[0])
     ap.add_argument('game')
@@ -269,8 +477,10 @@ def main():
     ap.add_argument('--motion', default='idl')
     ap.add_argument('--frames', type=int, default=1,
                     help='frames taken evenly from the motion')
-    ap.add_argument('--pitch', type=float, default=40.0,
+    ap.add_argument('--pitch', type=float, default=30.0,
                     help='how far the camera looks down, in degrees')
+    ap.add_argument('--turn', type=float, default=45.0,
+                    help='the camera\'s turn clockwise from north')
     ap.add_argument('--scale', type=float, default=16.0,
                     help='pixels a yalm')
     ap.add_argument('--size', type=int, nargs=2, default=(48, 64),
@@ -279,35 +489,48 @@ def main():
                     help='pixels from the bottom to the feet')
     ap.add_argument('--supersample', type=int, default=6)
     ap.add_argument('--colors', type=int, default=15)
+    ap.add_argument('--proportions', default=PROPORTIONS,
+                    help='bone scales by race; "" for the game\'s own')
+    ap.add_argument('--saturation', type=float, default=1.3)
     ap.add_argument('--no-outline', action='store_true')
+    ap.add_argument('--compare', help='a reference sheet to put beside')
     ap.add_argument('--image', default=xifiles.IMAGE,
                     help='the unpacked FFXiMain.dll')
     ap.add_argument('--name')
     ap.add_argument('--out', default='nds_sprites')
-    args = ap.parse_args()
+    return ap.parse_args(argv)
 
-    ch = Character(args.game, args.image, args.race, args.look, args.motion)
-    k = args.supersample
-    w, h = args.size
-    big = (w * k, h * k)
-    origin = (w * k / 2, (h - args.feet) * k)
-    basis = camera_basis(args.pitch)
+
+def saturate(img, amount):
+    """Colours moved away from their grey by amount (1 leaves them)."""
+    rgb = img[..., :3].astype(np.float64)
+    grey = rgb.mean(axis=-1, keepdims=True)
+    out = img.copy()
+    out[..., :3] = np.clip(grey + (rgb - grey) * amount, 0, 255)
+    return out
+
+
+def finish(sprites, args):
+    """Saturation, outline and colours, as every sprite of a set gets
+    them.
+    """
+    sprites = [saturate(s, args.saturation) for s in sprites]
+    if not args.no_outline:
+        sprites = [outline(s) for s in sprites]
+    return quantize(sprites, args.colors)
+
+
+def main():
+    args = parse_args()
+    ch = Character(args.game, args.image, args.race, args.look, args.motion,
+                   profile_of(args.proportions, args.race))
     count = max(1, min(args.frames, ch.frames))
     frames = [round(i * ch.frames / count) for i in range(count)]
-
-    sprites = []
-    for d in range(len(DIRECTIONS)):
-        # yaw 0 faces east (+x) and pi/2 south (-z), toward the camera
-        yaw = math.pi / 2 + d * math.pi / 4
-        for f in frames:
-            img = rasterize(ch, ch.corners(f, yaw), big, origin,
-                            args.scale * k, basis)
-            sprites.append(shrink(img, k))
-    sprites = quantize(sprites, args.colors)
-    if not args.no_outline:
-        sprites = [outline(s, (20, 16, 24, 255)) for s in sprites]
+    drawn = [img for img, _ in render(ch, args, frames)]
+    sprites = all_facings(finish(drawn, args), count)
 
     os.makedirs(args.out, exist_ok=True)
+    w, h = args.size
     name = args.name or f'race{args.race}_{args.motion}'
     sheet = Image.new('RGBA', (w * count, h * len(DIRECTIONS)))
     for i, s in enumerate(sprites):
@@ -316,18 +539,25 @@ def main():
         img.save(os.path.join(args.out, f'{name}_{DIRECTIONS[d]}_{f}.png'))
         sheet.paste(img, (f * w, d * h))
     sheet.save(os.path.join(args.out, f'{name}_sheet.png'))
+    if args.compare:
+        compare(sheet, args.compare,
+                os.path.join(args.out, f'{name}_compare.png'))
     meta = {'race': args.race, 'look': [hex(x) for x in args.look],
             'motion': args.motion, 'motion_frames': ch.frames,
-            'frames': frames, 'directions': list(DIRECTIONS),
-            'size': [w, h], 'feet': [w // 2, h - args.feet],
-            'pitch': args.pitch, 'pixels_a_yalm': args.scale,
-            'supersample': k, 'colors': args.colors,
+            'frames': frames, 'facings': list(DIRECTIONS),
+            'mirrored': MIRRORS, 'size': [w, h],
+            'feet': [w // 2, h - args.feet], 'pitch': args.pitch,
+            'turn': args.turn, 'pixels_a_yalm': args.scale,
+            'bone_scales': {str(b): s for b, s in ch.scales.items()},
+            'supersample': args.supersample, 'colors': args.colors,
+            'saturation': args.saturation,
             'outline': not args.no_outline}
     with open(os.path.join(args.out, f'{name}.json'), 'w',
               encoding='utf-8') as f:
         json.dump(meta, f, indent=1)
     print(f'{args.out}: {len(sprites)} sprites of {w}x{h}, '
-          f'{len(ch.tex)} triangles, {ch.frames} motion frames')
+          f'{len(ch.tex)} triangles, {ch.frames} motion frames, '
+          f'bone scales {ch.scales}')
 
 
 if __name__ == '__main__':

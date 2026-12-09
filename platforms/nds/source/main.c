@@ -14,9 +14,11 @@
 #include <nds.h>
 
 #include "map.h"
+#include "move.h"
 #include "net.h"
 #include "npc.h"
 
+#define ZONE_ID 235
 #define ZONE "nitro:/maps/235"
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
 static const int32_t start[3] = { -305775 * 256 / 1000, -10319 * 256 / 1000,
@@ -83,10 +85,10 @@ static void scroll(uint32_t held, int *x, int *y)
  * Walks our character by the D-pad, along the screen: right is the
  * map's right, and up is away from the camera along the ground.
  */
-static void walk(struct xi_zone *z, uint32_t held)
+static void walk(struct xi_zone *z, uint32_t held, float dt)
 {
-	/* a run's 5 yalms a second, at 60 frames a second */
-	const float step = 5.0f / 60, half = 0.70710678f;
+	/* a run's 5 yalms a second */
+	const float step = 5.0f * dt, half = 0.70710678f;
 	float sx = 0, sy = 0, mx, mz;
 
 	if (held & KEY_LEFT)
@@ -106,8 +108,7 @@ static void walk(struct xi_zone *z, uint32_t held)
 	/* the camera turns 45 degrees: right (1, -1), ahead (1, 1), halved */
 	mx = (sx + sy) * half * step;
 	mz = (sy - sx) * half * step;
-	z->pos[0] += mx;
-	z->pos[2] += mz;
+	move_step(z->pos, mx, mz);
 	z->yaw = atan2f(-mz, mx);
 }
 
@@ -139,7 +140,8 @@ static void add_players(const struct xi_zone *z)
 int main(void)
 {
 	struct xi_zone *z = NULL;
-	int x, y, depth, frames = 0;
+	int x, y, depth, frames = 0, fps = 0, shown = 0;
+	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 
 	setup_video();
 	printf("XI DS\n");
@@ -149,6 +151,8 @@ int main(void)
 		stop("no map in " ZONE);
 	if (npc_open(ZONE))
 		printf("no NPCs in " ZONE "\n");
+	if (!move_open(ZONE_ID))
+		printf("no collision in zones/%d.col\n", ZONE_ID);
 	if (net_configured()) {
 		z = net_start();
 		if (!z)
@@ -164,6 +168,17 @@ int main(void)
 		bool changed;
 		const char *near;
 
+		before = now;
+		now = xi_ms();
+		/* a stall, as a chunk loads, is not a leap */
+		if (now - before > 100)
+			before = now - 100;
+		if (now - second >= 1000) {
+			fps = shown;
+			shown = 0;
+			second = now;
+		}
+		shown++;
 		scanKeys();
 		held = keysHeld();
 		if (z) {
@@ -173,8 +188,12 @@ int main(void)
 				xi_zone_logout(z);
 			if (!net_poll())
 				stop("The zone ended");
-			if (z->logged_in)
-				walk(z, held);
+			if (z->logged_in) {
+				uint64_t t = xi_ms();
+
+				walk(z, held, (float)(now - before) / 1000);
+				walk_ms = xi_ms() - t;
+			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
 			x = cx - SCREEN_WIDTH / 2;
@@ -194,7 +213,9 @@ int main(void)
 
 		if (!(++frames & 15)) {
 			near = npc_near(cx, cy, 24);
-			printf("\x1b[12;0H\x1b[Jpixel %d %d  roof %d\n", cx, cy,
+			printf("\x1b[10;0H\x1b[J%d fps, walk %d ms\n", fps,
+			       (int)walk_ms);
+			printf("pixel %d %d  roof %d\n", cx, cy,
 			       map_roof_at(cx, cy));
 			printf("%s\n", near ? near : "");
 			if (z) {

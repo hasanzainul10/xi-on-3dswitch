@@ -2,8 +2,9 @@
 #
 # The NDS client, built with BlocksDS and its blocksds-mbedtls package.
 # NitroFS holds the map and sprite packs of tools/mappack_nds.py and
-# tools/npcpack_nds.py, made from your own game files, and compress.dat
-# (a LandSandBoat install's res/compress.dat). A login.txt there, or in
+# tools/npcpack_nds.py, made from your own game files, the collision
+# meshes of tools/collision3ds.py in zones/, and compress.dat (a
+# LandSandBoat install's res/compress.dat). A login.txt there, or in
 # sd:/xinds/, plays on a server (see source/net.h).
 #
 #   make NITROFSDIR=/d/work/nds-maps/pack

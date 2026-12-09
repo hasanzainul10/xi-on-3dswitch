@@ -2,7 +2,8 @@
 
   py -3.12 tools/sprite_nds.py <game folder> --race 1 \\
       --look 0x8,0x101d,0x201d,0x301d,0x401d,0x501d,0x6161,0x7021,0 \\
-      [--motion idl|wlk|run] [--frames 1] [--out <folder>]
+      [--motion idl|wlk|run|btl|at0|at1|at2] [--frames 1]
+      [--out <folder>]
       [--compare <reference sheet>]
 
 The DS has no stick, so its camera never turns: the map and every sprite
@@ -56,6 +57,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chars3ds  # noqa: E402  pylint: disable=wrong-import-position
 import char3ds  # noqa: E402  pylint: disable=wrong-import-position
+import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
 import xidat  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
@@ -72,6 +74,9 @@ SCREEN = {'s': (0, -1), 'se': (1, -1), 'e': (1, 0), 'ne': (1, 1),
 # armed and unarmed for layer 2 (tools/gear3ds.py LAYERS)
 LAYERS = ((0, 0), (1, 1))
 ARMED, UNARMED = 3, 4
+# the battle motions, which come from the main hand's battle files
+# (tools/gear3ds.py battle_file)
+BATTLE = ('btl', 'at0', 'at1', 'at2')
 PROPORTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            'nds_proportions.json')
 # the light's steps, times the texture (2 is the game's brightest)
@@ -89,10 +94,12 @@ def texture_rgba(entry):
 
 def slot_tris(slots):
     """Each visible triangle of the slots' meshes: its slot, its
-    texture's index, and three corners (a, b, normal a, normal b, uv,
-    bone a, bone b). The textures' names come with them.
+    texture's index, its material class, and three corners (a, b,
+    normal a, normal b, uv, bone a, bone b). The textures' names come
+    with them.
 
-    As tools/char3ds.py's tris_of, but the normals and slots are kept.
+    As tools/char3ds.py's tris_of, but the normals, slots and classes are
+    kept.
     """
     hidden = set()
     for _, meshes in slots:
@@ -110,7 +117,7 @@ def slot_tris(slots):
                     names.append(tex)
                 for mirror in range(1 + m['mirror']):
                     for t in triangles:
-                        tris.append((slot, names.index(tex), tuple(
+                        tris.append((slot, names.index(tex), cls, tuple(
                             corner(m['verts'][k], (u, v), mirror)
                             for k, u, v in t)))
     return names, tris
@@ -184,6 +191,34 @@ def proportion_bones(skel, slots, profile):
     return scales
 
 
+def motion_in(data, name):
+    for at, n, typ, _ in xidat.chunks(data):
+        if typ == 0x2b and n == name:
+            return xidat.read_mo2(data, at)
+    return None
+
+
+def battle_layers(client, race, data_of, race_files, gear, motion):
+    """A battle motion's three layers: 0 and 1 from the battle file of
+    the main hand's kind, 2 from the one 256 after, each from the race's
+    own files where the battle file lacks it.
+    """
+    hand = gear[xifiles.SLOTS.index('main')]
+    kind = gear3ds.battle_kind(data_of(hand)) if hand else gear3ds.UNARMED
+    ranged = client.gear[race - 1][xifiles.SLOTS.index('ranged')][0]
+    first = ranged[0] + ranged[1]
+    a, b = data_of(first + kind), data_of(first + 256 + kind)
+    own = [data_of(race_files[k]) for k in (0, 1, ARMED)]
+    layers = []
+    for layer, data in enumerate((a, a, b)):
+        found = (motion_in(data, f'{motion}{layer}') or
+                 motion_in(own[layer], f'{motion}{layer}'))
+        if not found:
+            raise SystemExit(f'no motion {motion}{layer} for this weapon')
+        layers.append(found)
+    return layers
+
+
 class Character:
     """A race and Look, posed by one motion."""
 
@@ -214,12 +249,16 @@ class Character:
         for b in sorted(weapon_bones, reverse=True):
             weapon_bones.update(ancestors(self.skel, b))
         armed = look[xifiles.SLOTS.index('main')] & 0xfff
-        layers = [char3ds.motion_named(data_of(race_files[k]),
-                                       f'{motion}{digit}', base)
-                  for digit, k in LAYERS]
-        layers.append(char3ds.motion_named(
-            data_of(race_files[ARMED if armed else UNARMED]),
-            f'{motion}2', base))
+        if motion in BATTLE:
+            layers = battle_layers(client, race, data_of, race_files, gear,
+                                   motion)
+        else:
+            layers = [char3ds.motion_named(data_of(race_files[k]),
+                                           f'{motion}{digit}', base)
+                      for digit, k in LAYERS]
+            layers.append(char3ds.motion_named(
+                data_of(race_files[ARMED if armed else UNARMED]),
+                f'{motion}2', base))
         self.motion = char3ds.merged_motion(layers, weapon_bones)
         self.scales = proportion_bones(self.skel, slots, profile or {})
 
@@ -227,10 +266,13 @@ class Character:
         textures = char3ds.find_textures(datas)
         self.textures = [texture_rgba(textures.get(n, (0, 8, 8, b'')))
                          for n in names]
-        self.slot = np.array([xifiles.SLOTS.index(s) for s, _, _ in tris],
+        self.hides = {slot: [m['hide'] for m in meshes]
+                      for slot, meshes in slots}
+        self.slot = np.array([xifiles.SLOTS.index(t[0]) for t in tris],
                              np.int32)
-        self.tex = np.array([t for _, t, _ in tris], np.int32)
-        corners = [c for _, _, tri in tris for c in tri]
+        self.tex = np.array([t[1] for t in tris], np.int32)
+        self.cls = np.array([t[2] for t in tris], np.int32)
+        corners = [c for t in tris for c in t[3]]
         self.a, self.b, self.na, self.nb, self.uv = (
             np.array([c[i] for c in corners], np.float64) for i in range(5))
         self.ba = np.array([c[5] for c in corners], np.int32)
@@ -298,11 +340,11 @@ def facing_yaw(facing, basis):
     return math.atan2(-v[2], v[0])
 
 
-def rasterize(ch, posed, size, origin, px, basis, keep=None):
+def rasterize(ch, posed, size, origin, px, basis):
     """Draw the triangles into an RGBA image of size (w, h), the place
-    (0, 0, 0) at pixel origin, px pixels a yalm. With keep (a flag per
-    triangle), every triangle still hides what is behind it, but only
-    the kept ones are coloured. Also returns the depth of each pixel.
+    (0, 0, 0) at pixel origin, px pixels a yalm. Also returns each
+    pixel's depth and the triangle drawn there (-1 for none), so a layer
+    of some triangles is the pixels where they are in front.
     """
     tris, normals = posed
     w, h = size
@@ -312,6 +354,7 @@ def rasterize(ch, posed, size, origin, px, basis, keep=None):
     depth = tris @ forward
     color = np.zeros((h, w, 4), np.uint8)
     zbuf = np.full((h, w), np.inf)
+    ids = np.full((h, w), -1, np.int32)
     light = -forward * 0.5 + up * 0.7 - right * 0.5
     light /= np.linalg.norm(light)
     for t in range(len(tris)):
@@ -347,10 +390,8 @@ def rasterize(ch, posed, size, origin, px, basis, keep=None):
         if not inside.any():
             continue
         sub[inside] = zz[inside]
+        ids[y0:y1, x0:x1][inside] = t
         out = color[y0:y1, x0:x1]
-        if keep is not None and not keep[t]:
-            out[inside] = 0
-            continue
         n = (w0[..., None] * normals[t, 0] + w1[..., None] * normals[t, 1] +
              w2[..., None] * normals[t, 2])
         facing = n @ forward
@@ -361,7 +402,7 @@ def rasterize(ch, posed, size, origin, px, basis, keep=None):
         rgb = np.clip(texel[..., :3] * shade[..., None], 0, 255)
         out[inside, :3] = rgb[inside]
         out[inside, 3] = 255
-    return color, zbuf
+    return color, zbuf, ids
 
 
 def shrink(img, k):
@@ -419,22 +460,23 @@ def outline(img, shade=OUTLINE_SHADE):
     return out
 
 
-def render(ch, args, frames, keep=None):
-    """Each drawn facing's frames, shrunk, in DRAWN order, and their
-    depths at full size.
+def render_full(ch, args, frames):
+    """Each drawn facing's frames at full size, in DRAWN order: the
+    image, depths and triangles of rasterize.
     """
     k = args.supersample
     w, h = args.size
     origin = (w * k / 2, (h - args.feet) * k)
     basis = camera_basis(args.pitch, args.turn)
-    out = []
-    for facing in DRAWN:
-        yaw = facing_yaw(facing, basis)
-        for f in frames:
-            img, depth = rasterize(ch, ch.corners(f, yaw), (w * k, h * k),
-                                   origin, args.scale * k, basis, keep)
-            out.append((shrink(img, k), depth))
-    return out
+    return [rasterize(ch, ch.corners(f, facing_yaw(facing, basis)),
+                      (w * k, h * k), origin, args.scale * k, basis)
+            for facing in DRAWN for f in frames]
+
+
+def render(ch, args, frames):
+    """Each drawn facing's frames, shrunk, in DRAWN order."""
+    return [shrink(img, args.supersample)
+            for img, _, _ in render_full(ch, args, frames)]
 
 
 def all_facings(drawn, count):
@@ -526,7 +568,7 @@ def main():
                    profile_of(args.proportions, args.race))
     count = max(1, min(args.frames, ch.frames))
     frames = [round(i * ch.frames / count) for i in range(count)]
-    drawn = [img for img, _ in render(ch, args, frames)]
+    drawn = render(ch, args, frames)
     sprites = all_facings(finish(drawn, args), count)
 
     os.makedirs(args.out, exist_ok=True)

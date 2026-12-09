@@ -10,7 +10,6 @@
  * gives its walker up to a new one.
  */
 #include "walk.h"
-#include "gear.h"
 
 #include <math.h>
 #include <string.h>
@@ -194,12 +193,12 @@ int walk_step(int i, float x, float z, u64 now_ms, float at[2], float *pace)
 	return 0;
 }
 
-int walk_motion(float pace, u8 base, int run, float *rate)
+int walk_walks(float pace, u8 base, float *rate)
 {
 	float full = (base ? base : 40) * 0.1f;
 	int walk = pace < full * WALK_BELOW;
 	float r = pace / (walk ? full * WALK_SHARE : full);
 
 	*rate = fminf(MOST_RATE, fmaxf(LEAST_RATE, r));
-	return walk && run == GEAR_RUN ? GEAR_WALK : run;
+	return walk;
 }

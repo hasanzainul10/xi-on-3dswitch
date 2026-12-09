@@ -15,8 +15,8 @@ void walk_reset(int i, float x, float z);
  */
 int walk_step(int i, float x, float z, u64 now_ms, float at[2], float *pace);
 /*
- * The motion for going pace units a second, GEAR_WALK or run (the run or
- * the battle run), and the rate it plays at so the feet keep up: base is
- * the entity's motion speed base (0x00D's, units a second times 10)
+ * Whether going pace units a second is a walk (1) or a run (0), and the
+ * rate its motion plays at so the feet keep up: base is the entity's
+ * motion speed base (0x00D's, units a second times 10)
  */
-int walk_motion(float pace, u8 base, int run, float *rate);
+int walk_walks(float pace, u8 base, float *rate);

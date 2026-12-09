@@ -12028,9 +12028,13 @@ static void net_frame(float dt)
 				g_still[i] = 0.0f;
 			else
 				g_still[i] += dt;
-			if (g_still[i] < STILL && !dead)
-				motion = walk_motion(g_pace[i], e->speed_base,
-						     run, &rate);
+			if (g_still[i] < STILL && !dead) {
+				int walks = walk_walks(g_pace[i], e->speed_base,
+						       &rate);
+
+				motion = walks && run == GEAR_RUN ? GEAR_WALK :
+								    run;
+			}
 
 			ok = dressed &&
 					     (status == ON_CHOCOBO ||

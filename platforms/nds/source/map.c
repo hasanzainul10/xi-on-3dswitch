@@ -7,9 +7,9 @@
  * hold every chunk in view.
  *
  * The depths, and the roofs' pixels and numbers, stay in main RAM. The
- * sprites are masked against the depths. A hidden roof is blended over
- * the map inside window 0, which is set to the roof's bounding box, so
- * the floors under it show through.
+ * sprites are masked against the depths. The roof over the player is
+ * left out of the roof layer, with the front walls it took
+ * (tools/map_nds.py), so the room under it shows as a dollhouse's.
  */
 #include <math.h>
 #include <sys/param.h>
@@ -47,24 +47,15 @@ static int32_t origin[2];
 static int16_t c0, r0, cols, rows;
 static uint8_t *present;
 static int hidden;
+/* the hidden roof's box in map pixels, found again when stale */
+static int box[4];
+static bool box_found, box_stale;
 static int bg_map, bg_roof;
-static int view_x, view_y, view_zoom = 256;
-/* what map_vblank() writes: window 0, the blending, the backgrounds' scale */
+/* what map_vblank() writes: the backgrounds' scale and first pixel */
 static struct {
-	int left, top, right, bottom;
-	uint16_t blend;
 	int16_t step;
 	int32_t x, y;
 } next;
-
-/* The hidden roof's bounding box in map pixels, found when it changes. */
-static int box[4];
-static bool box_stale;
-
-/* The hidden roof's weight, of 16, against the map's 16 - ROOF_ALPHA. */
-#define ROOF_ALPHA 6
-#define ROOF_BLEND \
-	(BLEND_ALPHA | BLEND_SRC_BG3 | BLEND_DST_BG2 | BLEND_DST_BACKDROP)
 
 static void *read_file(const char *path, size_t *len)
 {
@@ -133,12 +124,6 @@ int map_open(const char *dir)
 	next.step = 256;
 	bgSetPriority(bg_map, 3);
 	bgSetPriority(bg_roof, 2);
-	REG_BLDALPHA = ROOF_ALPHA | (16 - ROOF_ALPHA) << 8;
-	REG_BLDCNT = 0;
-	/* Blending inside window 0 only, everything shown everywhere. */
-	REG_WININ = 0x3F;
-	REG_WINOUT = 0x1F;
-	windowEnable(WINDOW_0);
 	for (i = 0; i < 4; i++)
 		slots[i].col = slots[i].row = INT32_MIN;
 	return 0;
@@ -178,82 +163,30 @@ static void clear_pixels(int bg, int col, int row)
 		memset(dst, 0, CHUNK);
 }
 
-static void find_box(void)
+/* Writes a slot's roofs to the roof layer, leaving out the hidden one. */
+static void put_roofs(struct slot *s)
 {
-	int i, j, x, y;
+	uint16_t *dst = slot_vram(bg_roof, s->col, s->row);
+	uint8_t skip = 0;
+	const uint8_t *pix = s->roof_pix, *num = s->roof_num;
+	int i, x, y;
 
-	box[0] = box[1] = INT32_MAX;
-	box[2] = box[3] = INT32_MIN;
-	box_stale = false;
-	for (i = 0; hidden && i < 4; i++) {
-		struct slot *s = &slots[i];
-		const uint8_t *num = s->roof_num;
-		int k = 0;
+	for (i = 0; i < s->nroofs; i++) {
+		if (s->ids[i] == hidden)
+			skip = i + 1;
+	}
+	for (y = 0; y < CHUNK; y++, dst += 256, pix += CHUNK, num += CHUNK) {
+		for (x = 0; x < CHUNK; x += 2) {
+			int a = skip && num[x] == skip ? 0 : pix[x];
+			int b = skip && num[x + 1] == skip ? 0 : pix[x + 1];
 
-		if (!s->loaded || !s->roofs)
-			continue;
-		for (j = 0; j < s->nroofs; j++) {
-			if (s->ids[j] == hidden)
-				k = j + 1;
-		}
-		if (!k)
-			continue;
-		for (y = 0; y < CHUNK; y++, num += CHUNK) {
-			for (x = 0; x < CHUNK; x++) {
-				if (num[x] != k)
-					continue;
-				box[0] = MIN(box[0], s->col * CHUNK + x);
-				box[1] = MIN(box[1], s->row * CHUNK + y);
-				box[2] = MAX(box[2], s->col * CHUNK + x + 1);
-				box[3] = MAX(box[3], s->row * CHUNK + y + 1);
-			}
+			dst[x / 2] = a | b << 8;
 		}
 	}
-}
-
-/* A map pixel's place on screen, along one axis, at the view's zoom. */
-static int on_screen(int at, int view)
-{
-	return (at - view) * view_zoom >> 8;
-}
-
-/* Sets window 0 to the hidden roof's box on screen. */
-static void update_window(void)
-{
-	int x0, y0, x1, y1;
-
-	if (box_stale)
-		find_box();
-	x0 = MAX(on_screen(box[0], view_x), 0);
-	y0 = MAX(on_screen(box[1], view_y), 0);
-	x1 = MIN(on_screen(box[2], view_x), SCREEN_WIDTH - 1);
-	y1 = MIN(on_screen(box[3], view_y), SCREEN_HEIGHT);
-	if (box[0] > box[2] || x0 >= x1 || y0 >= y1) {
-		next.blend = 0;
-		return;
-	}
-	next.left = x0;
-	next.top = y0;
-	next.right = x1;
-	next.bottom = y1;
-	next.blend = ROOF_BLEND;
-}
-
-bool map_roof_size(int *w, int *h)
-{
-	if (box_stale)
-		find_box();
-	if (!hidden || box[0] > box[2])
-		return false;
-	*w = box[2] - box[0];
-	*h = box[3] - box[1];
-	return true;
 }
 
 void map_vblank(void)
 {
-	windowSetBounds(WINDOW_0, next.left, next.top, next.right, next.bottom);
-	REG_BLDCNT = next.blend;
 	REG_BG2PA = REG_BG3PA = next.step;
 	REG_BG2PB = REG_BG3PB = 0;
 	REG_BG2PC = REG_BG3PC = 0;
@@ -272,7 +205,6 @@ static void load(int col, int row)
 	s->col = col;
 	s->row = row;
 	s->loaded = false;
-	box_stale = true;
 	s->roofs = false;
 	s->nroofs = 0;
 	snprintf(path, sizeof(path), "%s/c%d_%d.bin", folder, col, row);
@@ -304,11 +236,12 @@ static void load(int col, int row)
 		memcpy(s->roof_pix, p, AREA);
 		memcpy(s->roof_num, p + AREA, AREA);
 		memcpy(s->roof_depth, p + 2 * AREA, sizeof(s->roof_depth));
-		put_pixels(bg_roof, col, row, s->roof_pix);
+		put_roofs(s);
 	} else {
 		clear_pixels(bg_roof, col, row);
 	}
 	s->loaded = true;
+	box_stale = true;
 	free(data);
 }
 
@@ -332,10 +265,6 @@ bool map_view(int x, int y, int zoom)
 	next.step = (1 << 16) / zoom;
 	next.x = (x & 511) << 8;
 	next.y = (y & 511) << 8;
-	view_x = x;
-	view_y = y;
-	view_zoom = zoom;
-	update_window();
 	return changed;
 }
 
@@ -404,10 +333,72 @@ int map_roof_at(int x, int y)
 
 bool map_hide_roof(int roof)
 {
+	int old = hidden, i, j;
+
 	if (roof == hidden)
 		return false;
 	hidden = roof;
 	box_stale = true;
-	update_window();
+	for (i = 0; i < 4; i++) {
+		struct slot *s = &slots[i];
+
+		if (!s->loaded || !s->roofs)
+			continue;
+		for (j = 0; j < s->nroofs; j++) {
+			if (s->ids[j] == old || s->ids[j] == roof) {
+				put_roofs(s);
+				break;
+			}
+		}
+	}
 	return true;
+}
+
+/* Grows the box over the hidden roof's pixels in slot s. */
+static void grow_box(const struct slot *s)
+{
+	uint8_t want = 0;
+	int i, x, y;
+
+	for (i = 0; i < s->nroofs; i++) {
+		if (s->ids[i] == hidden)
+			want = i + 1;
+	}
+	if (!want)
+		return;
+	for (y = 0; y < CHUNK; y++) {
+		const uint8_t *num = s->roof_num + y * CHUNK;
+
+		for (x = 0; x < CHUNK; x++) {
+			int mx = s->col * CHUNK + x, my = s->row * CHUNK + y;
+
+			if (num[x] != want)
+				continue;
+			if (!box_found) {
+				box[0] = box[2] = mx;
+				box[1] = box[3] = my;
+				box_found = true;
+			}
+			box[0] = MIN(box[0], mx);
+			box[1] = MIN(box[1], my);
+			box[2] = MAX(box[2], mx + 1);
+			box[3] = MAX(box[3], my + 1);
+		}
+	}
+}
+
+bool map_roof_box(int out[4])
+{
+	int i;
+
+	if (box_stale) {
+		box_found = false;
+		box_stale = false;
+		for (i = 0; hidden && i < 4; i++) {
+			if (slots[i].loaded && slots[i].roofs)
+				grow_box(&slots[i]);
+		}
+	}
+	memcpy(out, box, sizeof(box));
+	return box_found;
 }

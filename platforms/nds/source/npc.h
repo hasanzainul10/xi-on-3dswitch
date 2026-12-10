@@ -57,4 +57,10 @@ int npc_cycle_ms(int sprite, int motion);
 /* The name of the character whose feet are nearest map pixel (x, y). */
 const char *npc_near(int x, int y, int reach);
 
+/*
+ * The character (the player) whose pixels the map hides still show,
+ * see-through, on top. 0 for none.
+ */
+void npc_ghost(uint32_t id);
+
 #endif

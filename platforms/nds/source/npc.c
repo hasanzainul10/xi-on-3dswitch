@@ -33,8 +33,13 @@
 #define PICTURE (FRAME / 2)
 /* where a sprite file's motions, then its pictures' places, start */
 #define MOTIONS_AT 40
-/* slots of 4 KB, enough for 64 x 64 in 256 colours; the last is free */
+/*
+ * Slots of 4 KB, enough for 64 x 64 in 256 colours. The last holds the
+ * player's ghost: the pixels the map hides, drawn see-through on top.
+ */
 #define SHOWN 15
+#define GHOST_SLOT 15
+#define GHOST_OAM (SPRITE_COUNT - 2)
 #define SLOT_GFX(k) (SPRITE_GFX + (k) * (FRAME / 2))
 #define CACHED 24
 /* the most characters added in a frame */
@@ -101,6 +106,10 @@ static struct slot slots[SHOWN];
 /* the slots' extended palettes, copied to VRAM F when they change */
 static uint16_t ext_pal[SHOWN][256];
 static bool ext_dirty;
+static uint32_t ghost_id;
+/* the ghost's tiles, as the player's slot was last drawn */
+static uint16_t ghost[FRAME / 2];
+static bool ghost_any;
 
 static int u16_at(const uint8_t *p)
 {
@@ -269,10 +278,11 @@ static bool covered(int32_t d, int x, int y)
 
 /*
  * Puts the pixels of a picture that the map does not cover into 64 x 64
- * 4-bit tiles: 8 x 8 tiles, two pixels a byte, the left one low.
+ * 4-bit tiles: 8 x 8 tiles, two pixels a byte, the left one low. Those
+ * it covers go into hid, when there is one.
  */
-static void mask(uint16_t *tiles, const struct npc *n, const uint8_t *pix,
-		 bool flip)
+static void mask(uint16_t *tiles, uint16_t *hid, const struct npc *n,
+		 const uint8_t *pix, bool flip)
 {
 	int left = n->x - FEET_X, x, y;
 
@@ -286,19 +296,27 @@ static void mask(uint16_t *tiles, const struct npc *n, const uint8_t *pix,
 			int mx = left + (flip ? SIZE - 1 - x : x);
 			int at;
 
+			uint16_t *to = tiles;
+
 			c = (c >> ((x & 1) * 4)) & 15;
-			if (!c || covered(d, mx, my))
+			if (!c)
 				continue;
+			if (covered(d, mx, my)) {
+				if (!hid)
+					continue;
+				to = hid;
+				ghost_any = true;
+			}
 			at = ((y >> 3) * 8 + (x >> 3)) * 32 + (y & 7) * 4 +
 			     ((x & 7) >> 1);
-			tiles[at >> 1] |= c << ((at & 1) * 8 + (x & 1) * 4);
+			to[at >> 1] |= c << ((at & 1) * 8 + (x & 1) * 4);
 		}
 	}
 }
 
 /* mask() for 64 x 64 8-bit pixels, into 8-bit tiles. */
-static void mask8(uint8_t *tiles, const struct npc *n, const uint8_t *pix,
-		  bool flip)
+static void mask8(uint8_t *tiles, uint8_t *hid, const struct npc *n,
+		  const uint8_t *pix, bool flip)
 {
 	int left = n->x - FEET_X, x, y;
 
@@ -310,11 +328,18 @@ static void mask8(uint8_t *tiles, const struct npc *n, const uint8_t *pix,
 		for (x = 0; x < SIZE; x++) {
 			int c = pix[y * SIZE + x];
 			int mx = left + (flip ? SIZE - 1 - x : x);
+			uint8_t *to = tiles;
 
-			if (!c || covered(d, mx, my))
+			if (!c)
 				continue;
-			tiles[((y >> 3) * 8 + (x >> 3)) * 64 + (y & 7) * 8 +
-			      (x & 7)] = c;
+			if (covered(d, mx, my)) {
+				if (!hid)
+					continue;
+				to = hid;
+				ghost_any = true;
+			}
+			to[((y >> 3) * 8 + (x >> 3)) * 64 + (y & 7) * 8 +
+			   (x & 7)] = c;
 		}
 	}
 }
@@ -331,7 +356,8 @@ static bool draw_dressed(int slot, const struct npc *n, int frame, int facing)
 		return false;
 	ext_dirty = true;
 	memset(tiles, 0, sizeof(tiles));
-	mask8((uint8_t *)tiles, n, pix, n->facing >= DRAWN);
+	mask8((uint8_t *)tiles, n->id == ghost_id ? (uint8_t *)ghost : NULL, n,
+	      pix, n->facing >= DRAWN);
 	for (i = 0; i < FRAME / 2; i++)
 		vram[i] = tiles[i];
 	return true;
@@ -349,19 +375,30 @@ static void draw_slot(int slot, const struct npc *n, int frame)
 	const struct cached *c;
 	int i;
 
+	if (n->id == ghost_id) {
+		memset(ghost, 0, sizeof(ghost));
+		ghost_any = false;
+	}
 	if (n->dressed && frame >= 0 &&
 	    draw_dressed(slot, n, frame, drawn[n->facing & 7]))
-		return;
+		goto done;
 	c = sprite_file(n->sprite);
 	memset(tiles, 0, sizeof(tiles));
 	if (c && frame >= 0 &&
 	    picture(c, n->motion, frame, drawn[n->facing & 7], pix)) {
 		for (i = 0; i < 16; i++)
 			pal[i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
-		mask(tiles, n, pix, n->facing >= DRAWN);
+		mask(tiles, n->id == ghost_id ? ghost : NULL, n, pix,
+		     n->facing >= DRAWN);
 	}
 	for (i = 0; i < FRAME / 4; i++)
 		vram[i] = tiles[i];
+done:
+	if (n->id == ghost_id && ghost_any) {
+		vram = SLOT_GFX(GHOST_SLOT);
+		for (i = 0; i < FRAME / 2; i++)
+			vram[i] = ghost[i];
+	}
 }
 
 /* Whether any of a sprite shows on a screen of w x h map pixels at x, y. */
@@ -377,7 +414,8 @@ static bool in_view(const struct npc *n, int x, int y, int w, int h)
  * affine matrices npc_draw sets (0 as it is, 1 mirrored) in a box twice
  * its size, about its middle.
  */
-static void place(int j, int k, const struct npc *n, int x, int y, int zoom)
+static void place(int j, int k, int gfx, const struct npc *n, int x, int y,
+		  int zoom)
 {
 	SpriteColorFormat format = n->dressed ? SpriteColorFormat_256Color :
 						SpriteColorFormat_16Color;
@@ -386,13 +424,13 @@ static void place(int j, int k, const struct npc *n, int x, int y, int zoom)
 
 	if (zoom == 256) {
 		oamSet(&oamMain, j, mx - SIZE / 2 - x, my - SIZE / 2 - y, 0, k,
-		       SpriteSize_64x64, format, SLOT_GFX(k), -1, false, false,
-		       flip, false, false);
+		       SpriteSize_64x64, format, SLOT_GFX(gfx), -1, false,
+		       false, flip, false, false);
 		return;
 	}
 	oamSet(&oamMain, j, ((mx - x) * zoom >> 8) - SIZE,
 	       ((my - y) * zoom >> 8) - SIZE, 0, k, SpriteSize_64x64, format,
-	       SLOT_GFX(k), flip, true, false, false, false, false);
+	       SLOT_GFX(gfx), flip, true, false, false, false, false);
 }
 
 void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
@@ -452,7 +490,8 @@ static int frame_of(struct npc *n)
 
 void npc_draw(int x, int y, int zoom, bool remask)
 {
-	int seen[SHOWN], nseen = 0, total, i, j;
+	int seen[SHOWN], nseen = 0, total, i, j, ghost_k = -1;
+	struct npc *ghost_n = NULL;
 	int w = (SCREEN_WIDTH << 8) / zoom, h = (SCREEN_HEIGHT << 8) / zoom;
 
 	if (fresh)
@@ -516,12 +555,22 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			s->dressed = n->dressed;
 			s->look = n->look;
 		}
-		place(j, k, n, x, y, zoom);
+		place(j, k, k, n, x, y, zoom);
+		if (n->id == ghost_id) {
+			ghost_k = k;
+			ghost_n = n;
+		}
 	}
 	oamRotateScale(&oamMain, 0, 0, (1 << 16) / zoom, (1 << 16) / zoom);
 	oamRotateScale(&oamMain, 1, 0, -(1 << 16) / zoom, (1 << 16) / zoom);
-	for (j = nseen; j < SPRITE_COUNT - 1; j++)
+	for (j = nseen; j < GHOST_OAM; j++)
 		oamClearSprite(&oamMain, j);
+	if (ghost_n && ghost_any) {
+		place(GHOST_OAM, ghost_k, GHOST_SLOT, ghost_n, x, y, zoom);
+		oamSetBlendMode(&oamMain, GHOST_OAM, SpriteMode_Blended);
+	} else {
+		oamClearSprite(&oamMain, GHOST_OAM);
+	}
 	fresh = true;
 }
 
@@ -565,4 +614,9 @@ const char *npc_near(int x, int y, int reach)
 		}
 	}
 	return best;
+}
+
+void npc_ghost(uint32_t id)
+{
+	ghost_id = id;
 }

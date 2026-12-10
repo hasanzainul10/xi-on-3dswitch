@@ -78,8 +78,9 @@ void xi_sleep_ms(int ms)
 #elif defined(__NDS__)
 	uint64_t end = xi_ms() + (uint64_t)ms;
 
+	/* DSWiFi's threads run only while this one yields */
 	while (xi_ms() < end)
-		;
+		cothread_yield();
 #else
 	usleep(ms * 1000);
 #endif
@@ -147,6 +148,7 @@ static int readable(intptr_t fd, int wait_ms)
 			return 1;
 		if (xi_ms() >= end)
 			return 0;
+		cothread_yield();
 	}
 #else
 	FD_ZERO(&r);

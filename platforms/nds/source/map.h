@@ -22,13 +22,10 @@ int map_open(const char *dir);
 bool map_view(int x, int y, int zoom);
 
 /*
- * Writes what map_view() and map_hide_roof() set to the display. Call it
- * in the vertical blank, so a frame is not drawn half one way.
+ * Writes the scale and scroll map_view() set to the display. Call it in
+ * the vertical blank, so a frame is not drawn half one way.
  */
 void map_vblank(void);
-
-/* The size of the see-through roof's box, in map pixels. False if none. */
-bool map_roof_size(int *w, int *h);
 
 /*
  * The facing, as tools/sprite_nds.py's DIRECTIONS (0 s, 1 se ... 7 sw),
@@ -49,9 +46,15 @@ int32_t map_depth(int x, int y);
 int map_roof_at(int x, int y);
 
 /*
- * Makes one roof (0 for none) see-through and the rest solid. Sprites
- * are drawn over it. True if it changed.
+ * Leaves one roof (0 for none) and its front walls out of the roof
+ * layer, and shows the rest. True if it changed.
  */
 bool map_hide_roof(int roof);
+
+/*
+ * The box round the hidden roof's pixels, with its front walls, in map
+ * pixels: left, top, right, bottom. False when no roof is hidden.
+ */
+bool map_roof_box(int box[4]);
 
 #endif

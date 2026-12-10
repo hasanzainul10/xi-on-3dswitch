@@ -16,8 +16,11 @@ out. The floor is LandSandBoat's navmesh (the polygons a character walks
 on, https://github.com/LandSandBoat/xiNavmeshes): for a pixel, the
 lowest walkable level in the same square yalm. Squares
 within 2 of a walkable one take its levels, so a wall beside a street is
-cut at the street's height. Farther squares keep all they have: a
-building one cannot enter keeps its roof.
+cut at the street's height. A farther square on the camera's side of
+walkable ground is cut at the height of the first walkable square
+behind it, so a cliff or the rock of a cave in front of a street does
+not hide it. Other squares keep all they have: a building one cannot
+enter, behind the streets, keeps its roof.
 
 A navmesh also covers places no one reaches: roof tops, and planes under
 the zone. With --npcs, only the pieces one of the zone's NPCs stands on
@@ -84,6 +87,8 @@ POLY_DISABLED, POLY_OFFMESH = 0x10, 1
 # nothing is cut: a building one cannot enter keeps its roof.
 LEVELS = 6
 REACH = 2
+# how far (squares) toward the camera a walkable square's floor reaches
+FRONT = 128
 # levels closer than this (yalms) are one
 SAME_LEVEL = 1.0
 # an NPC this close (yalms, on each axis) to a navmesh triangle stands
@@ -259,17 +264,18 @@ class Floors:
     NaN where there are fewer.
     """
 
-    def __init__(self, nav):
+    def __init__(self, nav, turn=45.0):
         xz = nav[..., [0, 2]].reshape(-1, 2)
-        self.x0, self.z0 = np.floor(xz.min(axis=0)) - REACH
+        self.x0, self.z0 = np.floor(xz.min(axis=0)) - FRONT
         across, down = (np.ceil(xz.max(axis=0)) -
-                        (self.x0, self.z0)).astype(int) + REACH + 1
+                        (self.x0, self.z0)).astype(int) + FRONT + 1
         self.levels = np.full((down, across, LEVELS), np.nan)
         for tri in nav:
             self.fill(tri)
         self.walkable = ~np.isnan(self.levels[..., 0])
         self.share()
         self.spread()
+        self.front = self.in_front(turn)
 
     def add(self, row, col, h):
         slot = self.levels[row, col]
@@ -331,15 +337,41 @@ class Floors:
             empty = np.isnan(grown[..., 0])
             self.levels = grown
 
+    def in_front(self, turn):
+        """Each square's floor from the walkable ground behind it, seen
+        from the camera turned turn degrees: the lowest level of the
+        first square with one, FRONT squares at most along the camera's
+        heading. NaN for none.
+        """
+        lowest = np.where(np.isnan(self.levels), -np.inf,
+                          self.levels).max(axis=-1)
+        lowest = np.where(self.walkable, lowest, np.nan)
+        t = math.radians(turn)
+        ahead = (math.sin(t), math.cos(t))
+        out = np.full(lowest.shape, np.nan)
+        down, across = lowest.shape
+        for d in range(1, FRONT + 1):
+            dx, dz = round(ahead[0] * d), round(ahead[1] * d)
+            moved = np.full(lowest.shape, np.nan)
+            src = lowest[max(dz, 0):down + min(dz, 0),
+                         max(dx, 0):across + min(dx, 0)]
+            moved[max(-dz, 0):down - max(dz, 0),
+                  max(-dx, 0):across - max(dx, 0)] = src
+            take = np.isnan(out) & ~np.isnan(moved)
+            out[take] = moved[take]
+        return out
+
     def height_over(self, x, y, z):
         """How far (yalms) points are above the lowest level in their
-        square; 0 where there is none.
+        square, or in_front's floor where the square has none; 0 where
+        there is neither.
         """
         col = np.clip((x - self.x0).astype(int), 0, self.levels.shape[1] - 1)
         row = np.clip((z - self.z0).astype(int), 0, self.levels.shape[0] - 1)
         lv = self.levels[row, col]
         # the game's y grows downward: the lowest level has the greatest y
         floor = np.where(np.isnan(lv), -np.inf, lv).max(axis=-1)
+        floor = np.where(np.isfinite(floor), floor, self.front[row, col])
         return np.where(np.isfinite(floor), floor - y, 0.0)
 
 class Textures:

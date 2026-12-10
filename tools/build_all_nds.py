@@ -112,7 +112,9 @@ def build_zone(args, zone, name):
 def collision(args):
     """The collision files of every zone, made once."""
     folder = os.path.join(args.out, 'sd', 'xinds')
-    if os.path.isdir(os.path.join(folder, 'zones')) and not args.again:
+    # --again with --zone redraws those zones' maps, not every collision
+    again = args.again and not args.zone
+    if os.path.isdir(os.path.join(folder, 'zones')) and not again:
         return None
     log = os.path.join(args.out, 'collision.txt')
     with open(log, 'w', encoding='utf-8') as f:

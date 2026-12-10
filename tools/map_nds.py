@@ -35,6 +35,9 @@ Each pixel also keeps its depth along the camera, in yalms. The client
 hides the parts of a sprite that are behind the map there: a pillar in
 front of a character covers it.
 
+Chunks are drawn on the GPU (tools/gpu_map.py) when it can, and on the
+CPU with --cpu or without one: the pictures are the same.
+
 The map is cut into chunks of --chunk pixels a side, and only chunks
 near a walkable place are kept. In <out>/chunks, for each chunk
 <col>_<row>:
@@ -73,6 +76,8 @@ import scipy.sparse.csgraph
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gpu_map  # noqa: E402  pylint: disable=wrong-import-position
+import gpu_raster  # noqa: E402  pylint: disable=wrong-import-position
 import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
 import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 
@@ -97,6 +102,9 @@ NPC_REACH = 3.0
 # how far (yalms) past a walkable place the map goes
 MARGIN = 6
 DEPTH_STEPS = 64
+# workers when the GPU draws: each holds the whole zone, and one GPU
+# draws for them all
+GPU_JOBS = 2
 SKY = (0, 0, 0)
 # materials, as tools/zone3ds.py's material(): alpha tested, blended
 ALPHA_TEST, BLENDED = 1, 2
@@ -576,6 +584,8 @@ def parse_args(argv=None):
                     help='yalms above the floor past which nothing shows')
     ap.add_argument('--chunk', type=int, default=256)
     ap.add_argument('--supersample', type=int, default=2)
+    ap.add_argument('--cpu', action='store_true',
+                    help='draw on the CPU even when the GPU can')
     ap.add_argument('--around', help='only the chunks around x,z')
     ap.add_argument('--size', type=int, nargs=2, default=(2, 2),
                     metavar=('COLS', 'ROWS'),
@@ -583,7 +593,8 @@ def parse_args(argv=None):
     ap.add_argument('--preview', type=float, default=4.0,
                     help='map.png\'s pixels a yalm')
     ap.add_argument('--jobs', type=int, default=os.cpu_count(),
-                    help='chunks drawn at once')
+                    help='chunks drawn at once (GPU_JOBS at most on the '
+                    'GPU)')
     return ap.parse_args(argv)
 
 
@@ -610,7 +621,11 @@ def floors_of(args):
 
 def start_worker(args):
     floors = floors_of(args)
-    WORKER['scene'] = Scene(read_dump(args.dump), floors, args)
+    scene = Scene(read_dump(args.dump), floors, args)
+    if not args.cpu and gpu_raster.available():
+        scene = gpu_map.MapScene(scene, args.supersample, (
+            ALPHA_TEST, BLENDED, ALPHA_REF, SKY, Scene.LAYERS))
+    WORKER['scene'] = scene
     WORKER['args'] = args
 
 
@@ -736,7 +751,10 @@ def main():
     os.makedirs(os.path.join(args.out, 'chunks'), exist_ok=True)
     jobs = [(col, row, tuple(origin)) for col, row in cells]
     entries, roofs = [], []
-    with multiprocessing.Pool(args.jobs, start_worker, (args,)) as pool:
+    workers = args.jobs
+    if not args.cpu and gpu_raster.available():
+        workers = min(workers, GPU_JOBS)
+    with multiprocessing.Pool(workers, start_worker, (args,)) as pool:
         for i, (entry, roof) in enumerate(pool.imap(draw_chunk, jobs)):
             entries.append(entry)
             roofs.append(roof)

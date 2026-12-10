@@ -20,10 +20,22 @@ OPEN_MOST of its edge opens onto squares outside it, it is a covered
 street or an arch, not a room. Rooms smaller than ROOM_MIN squares are
 left out too.
 
+Each room is then drawn on its own, from the map's camera: its floor,
+what stands on it, and its walls up to ROOM_CUT yalms over its floor.
+Its front walls are cut down to RIM, as a dollhouse is opened: a pixel
+at the room's edge goes when looking past it, along the camera, lands on
+the room's floor. Back walls stay whole. Nothing outside the room and
+RING squares round it is drawn.
+
 In <out>:
 
-  rooms.json   each room's level, squares and bounding box in squares
-  rooms.png    the map with each room's squares tinted and numbered
+  rooms.json        each room's level, squares, bounding box in squares,
+                    and its picture's place on the map (map pixels),
+                    size and near depth
+  rooms.png         the map with each room's squares tinted and numbered
+  rooms_sheet.png   every room's picture
+  rooms/<n>.png     room n's picture (RGBA, see-through where nothing is)
+  rooms/<n>.depth.png  its depths, as tools/map_nds.py's chunks
 
 Made from your own game files. Keep the output on your own machine.
 """
@@ -33,6 +45,7 @@ import os
 import sys
 
 import numpy as np
+import scipy.ndimage
 import scipy.sparse
 import scipy.sparse.csgraph
 from PIL import Image, ImageDraw
@@ -53,6 +66,17 @@ ROOM_MIN = 20
 OPEN_MOST = 0.25
 # triangles are sorted into buckets this many yalms a side
 BUCKET = 4.0
+# a room's picture: what is no higher than ROOM_CUT over its floor, and
+# no farther than RING squares from it; its front walls up to RIM
+ROOM_CUT = 3.0
+RING = 2
+RIM = 0.5
+# the navmesh can float over the floor it stands for: the floor is
+# looked for this far (yalms) under it
+BELOW = 2.0
+# a vertex colour darker than this (its brightest channel) is lit by
+# the room's lamps in the game
+DARK = 32
 
 
 class Walls:
@@ -246,6 +270,164 @@ def preview(rooms, folder, path):
     img.convert('RGB').save(path)
 
 
+class Footprint:
+    """A room's squares as grids: its floor, the floor less its edge,
+    the floor with RING squares round it, and each square's floor
+    height (outside the room, the nearest square's).
+    """
+
+    def __init__(self, room, floors):
+        sq = np.array(room['squares'])
+        self.x0, self.z0 = sq.min(axis=0) - RING - 1
+        w, h = sq.max(axis=0) - (self.x0, self.z0) + RING + 2
+        self.floor = np.zeros((h, w), bool)
+        self.floor[sq[:, 1] - self.z0, sq[:, 0] - self.x0] = True
+        self.inner = scipy.ndimage.binary_erosion(self.floor)
+        self.near = scipy.ndimage.binary_dilation(self.floor,
+                                                  iterations=RING)
+        self.level = np.full((h, w), room['level'])
+        for x, z in sq:
+            lv = floors.levels[z - int(floors.z0), x - int(floors.x0)]
+            lv = lv[~np.isnan(lv)]
+            if len(lv):
+                self.level[z - self.z0, x - self.x0] = \
+                    lv[np.argmin(np.abs(lv - room['level']))]
+        _, (rows, cols) = scipy.ndimage.distance_transform_edt(
+            ~self.floor, return_indices=True)
+        self.level = self.level[rows, cols]
+
+    def level_at(self, x, z):
+        col = np.clip(np.floor(x - self.x0).astype(int), 0,
+                      self.level.shape[1] - 1)
+        row = np.clip(np.floor(z - self.z0).astype(int), 0,
+                      self.level.shape[0] - 1)
+        return self.level[row, col]
+
+    def at(self, grid, x, z):
+        col = np.floor(x - self.x0).astype(int)
+        row = np.floor(z - self.z0).astype(int)
+        ok = ((col >= 0) & (row >= 0) & (col < grid.shape[1]) &
+              (row < grid.shape[0]))
+        return ok & grid[np.where(ok, row, 0), np.where(ok, col, 0)]
+
+
+class RoomScene(map_nds.Scene):
+    """One room's triangles, drawn as a dollhouse: see the module's
+    docstring.
+    """
+
+    LAYERS = 1
+
+    def __init__(self, zone, floors, args, room):
+        super().__init__(zone, floors, args)
+        # inside, the game lights dark corners with the room's lamps:
+        # they take the room's usual light instead
+        rgb = self.colours[..., :3]
+        dark = rgb.max(axis=-1) < DARK
+        if (~dark).any():
+            rgb[dark] = np.median(rgb[~dark], axis=0)
+            self.unlit[:] = False
+        self.cut = room.get('cut', ROOM_CUT)
+        self.rim = room.get('rim', RIM)
+        self.foot = Footprint(room, floors)
+
+    def masks(self, inside, place):
+        x, y, z = place[..., 0], place[..., 1], place[..., 2]
+        above = self.foot.level_at(x, z) - y
+        keep = (inside & self.foot.at(self.foot.near, x, z) &
+                (above <= self.cut) & (above >= -BELOW))
+        forward = self.basis[2]
+        t = above / forward[1]
+        hides = self.foot.at(self.foot.floor, x + t * forward[0],
+                             z + t * forward[2])
+        front = (~self.foot.at(self.foot.inner, x, z) & hides &
+                 (above > self.rim))
+        return (keep & ~front,)
+
+
+def draw_room(zone, floors, info, room, supersample):
+    """Draws a room. Returns its picture (RGBA), depths (as
+    tools/map_nds.py's chunks), its place on the map and its near depth.
+    """
+    view = argparse.Namespace(scale=info['scale'], pitch=info['pitch'],
+                              turn=info['turn'], cut=ROOM_CUT)
+    x0, z0, x1, z1 = room['box']
+    x0, z0, x1, z1 = x0 - RING - 1, z0 - RING - 1, x1 + RING + 1, z1 + RING + 1
+    xz = zone[0][..., [0, 2]]
+    near = ((xz[..., 0].max(1) >= x0) & (xz[..., 0].min(1) <= x1) &
+            (xz[..., 1].max(1) >= z0) & (xz[..., 1].min(1) <= z1))
+    part = tuple(a[near] for a in zone[:5]) + (zone[5],)
+    scene = RoomScene(part, floors, view, room)
+    lv = room['level']
+    box = np.array([[x, lv - dy, z] for x in (x0, x1) for z in (z0, z1)
+                    for dy in (-1.0, scene.cut)])
+    right, up, _ = scene.basis
+    sx = box @ right * info['scale']
+    sy = -(box @ up) * info['scale']
+    left, top = int(np.floor(sx.min())), int(np.floor(sy.min()))
+    w, h = int(np.ceil(sx.max())) - left, int(np.ceil(sy.max())) - top
+    (colour, depth), = scene.draw(left, top, w, h, supersample)
+    seen = np.isfinite(depth)
+    rgba = np.zeros((h, w, 4), np.uint8)
+    rgba[..., :3] = colour.astype(np.uint8)
+    rgba[..., 3] = seen * 255
+    ys, xs = np.nonzero(seen)
+    if len(xs):
+        crop = (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)
+    else:
+        crop = (0, 0, 1, 1)
+    rgba = rgba[crop[1]:crop[3], crop[0]:crop[2]]
+    steps, near_depth = map_nds.depth_image(
+        depth[crop[1]:crop[3], crop[0]:crop[2]])
+    at = [left + int(crop[0]) - int(info['origin'][0]),
+          top + int(crop[1]) - int(info['origin'][1])]
+    return rgba, steps, at, near_depth
+
+
+def draw_rooms(args, rooms, floors):
+    """Draws every room into <out>/rooms, and the contact sheet."""
+    with open(os.path.join(args.map, 'map.json'), encoding='utf-8') as f:
+        info = json.load(f)
+    zone = map_nds.read_dump(args.dump)
+    folder = os.path.join(args.out, 'rooms')
+    os.makedirs(folder, exist_ok=True)
+    pictures = []
+    for n, room in enumerate(rooms):
+        if args.room and n + 1 != args.room:
+            continue
+        rgba, steps, at, near = draw_room(zone, floors, info, room,
+                                          args.supersample)
+        Image.fromarray(rgba, 'RGBA').save(os.path.join(folder,
+                                                        f'{n + 1}.png'))
+        Image.fromarray(steps).save(os.path.join(folder,
+                                                 f'{n + 1}.depth.png'))
+        room.update(at=at, size=[rgba.shape[1], rgba.shape[0]],
+                    near=round(near, 4))
+        pictures.append((n + 1, rgba))
+        print(f'room {n + 1}: {rgba.shape[1]} x {rgba.shape[0]} pixels',
+              flush=True)
+    sheet(pictures, os.path.join(args.out, 'rooms_sheet.png'))
+
+
+def sheet(pictures, path):
+    """The rooms' pictures side by side on grey, numbered."""
+    if not pictures:
+        return
+    per_row = 4
+    cell_w = max(p.shape[1] for _, p in pictures) + 8
+    cell_h = max(p.shape[0] for _, p in pictures) + 24
+    rows = -(-len(pictures) // per_row)
+    out = Image.new('RGB', (cell_w * min(per_row, len(pictures)),
+                            cell_h * rows), (40, 40, 48))
+    draw = ImageDraw.Draw(out)
+    for i, (n, rgba) in enumerate(pictures):
+        x, y = (i % per_row) * cell_w + 4, (i // per_row) * cell_h + 20
+        img = Image.fromarray(rgba, 'RGBA')
+        out.paste(img, (x, y), img)
+        draw.text((x, y - 16), f'room {n}', fill=(255, 255, 255))
+    out.save(path)
+
+
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('dump')
@@ -254,23 +436,32 @@ def parse_args(argv=None):
     p.add_argument('--zone', type=int)
     p.add_argument('--map', help='a map folder from tools/map_nds.py')
     p.add_argument('--out', required=True)
+    p.add_argument('--again', action='store_true',
+                   help="use <out>/rooms.json's rooms, not find them")
+    p.add_argument('--room', type=int, help='draw only room N')
+    p.add_argument('--supersample', type=int, default=2)
     return p.parse_args(argv)
 
 
 def main():
     args = parse_args()
-    tris, _, _, _, mats, _ = map_nds.read_dump(args.dump)
-    tris = tris[mats != map_nds.BLENDED]
     nav = map_nds.read_nav(args.nav)
     if args.npcs:
         nav = map_nds.reached(nav, map_nds.npc_places(args.npcs, args.zone))
-    rooms = find_rooms(tris, map_nds.Floors(nav))
+    floors = map_nds.Floors(nav)
+    found = os.path.join(args.out, 'rooms.json')
+    if args.again:
+        with open(found, encoding='utf-8') as f:
+            rooms = json.load(f)
+    else:
+        tris, _, _, _, mats, _ = map_nds.read_dump(args.dump)
+        rooms = find_rooms(tris[mats != map_nds.BLENDED], floors)
     os.makedirs(args.out, exist_ok=True)
-    with open(os.path.join(args.out, 'rooms.json'), 'w',
-              encoding='utf-8') as f:
-        json.dump(rooms, f)
     if args.map:
         preview(rooms, args.map, os.path.join(args.out, 'rooms.png'))
+        draw_rooms(args, rooms, floors)
+    with open(found, 'w', encoding='utf-8') as f:
+        json.dump(rooms, f)
     for n, r in enumerate(rooms):
         print(f"room {n + 1}: {len(r['squares'])} squares at "
               f"{r['level']:.1f}, box {r['box']}")

@@ -370,7 +370,11 @@ class Textures:
 
 
 class Scene:
-    """The zone's triangles on the map's pixels."""
+    """The zone's triangles on the map's pixels, in LAYERS layers that
+    each keep the pixels masks() picks.
+    """
+
+    LAYERS = 3
 
     def __init__(self, zone, floors, args):
         self.corners, self.uv, self.colours, self.tex, self.mat, raw = zone
@@ -399,7 +403,7 @@ class Scene:
         keep = ((sx.max(1) > 0) & (sx.min(1) < fw) &
                 (sy.max(1) > 0) & (sy.min(1) < fh) & ~self.unlit)
         layers = []
-        for _ in range(3):
+        for _ in range(self.LAYERS):
             colour = np.zeros((fh, fw, 3))
             colour[:] = SKY
             layers.append((colour, np.full((fh, fw), np.inf)))
@@ -414,10 +418,18 @@ class Scene:
                  zbuf.reshape(h, k, w, k).min(axis=(1, 3)))
                 for colour, zbuf in layers]
 
-    def triangle(self, t, x, y, layers):
-        """Draws a triangle into the cut layer, the whole one and the
-        floors' one.
+    def masks(self, inside, place):
+        """Which of a triangle's pixels each layer keeps: the cut one,
+        the whole one and the floors' one.
         """
+        low = self.floors.height_over(place[..., 0], place[..., 1],
+                                      place[..., 2]) <= self.cut
+        flat = self.floors.on_level(place[..., 0], place[..., 1],
+                                    place[..., 2])
+        return inside & low, inside, inside & flat
+
+    def triangle(self, t, x, y, layers):
+        """Draws a triangle into each layer."""
         fh, fw = layers[0][1].shape
         x0, x1 = max(int(x.min()), 0), min(int(x.max()) + 1, fw)
         y0, y1 = max(int(y.min()), 0), min(int(y.max()) + 1, fh)
@@ -433,9 +445,8 @@ class Scene:
         inside = (w0 >= 0) & (w1 >= 0) & (w2 >= 0)
         z = self.depth[t]
         zz = w0 * z[0] + w1 * z[1] + w2 * z[2]
-        inside &= ((zz < layers[0][1][y0:y1, x0:x1]) |
-                   (zz < layers[1][1][y0:y1, x0:x1]) |
-                   (zz < layers[2][1][y0:y1, x0:x1]))
+        inside &= np.any([zz < zbuf[y0:y1, x0:x1] for _, zbuf in layers],
+                         axis=0)
         if not inside.any():
             return
         rgb, alpha = self.texels(t, w0, w1, w2, abs(area))
@@ -446,10 +457,6 @@ class Scene:
         p = self.corners[t]
         place = (w0[..., None] * p[0] + w1[..., None] * p[1] +
                  w2[..., None] * p[2])
-        low = self.floors.height_over(place[..., 0], place[..., 1],
-                                      place[..., 2]) <= self.cut
-        flat = self.floors.on_level(place[..., 0], place[..., 1],
-                                    place[..., 2])
         c = self.colours[t]
         vert = (w0[..., None] * c[0] + w1[..., None] * c[1] +
                 w2[..., None] * c[2])
@@ -458,8 +465,7 @@ class Scene:
         # ground layers: the texture's alpha times the vertex's, four
         # times over, as the 3DS viewer
         a = np.clip(alpha * vert[..., 3] * 4 / 255 ** 2, 0, 1)[..., None]
-        for (colour, zbuf), mask in zip(layers,
-                                        (inside & low, inside, inside & flat)):
+        for (colour, zbuf), mask in zip(layers, self.masks(inside, place)):
             sub = zbuf[y0:y1, x0:x1]
             mask = mask & (zz < sub)
             dest = colour[y0:y1, x0:x1]

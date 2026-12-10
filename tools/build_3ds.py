@@ -152,14 +152,24 @@ def bench_pc():
 def build_id():
     """The commit the build is made from, for its log and launcher entry,
     and a C file naming it. The file is written only when the commit
-    changes, so compile_all() remakes it alone."""
-    try:
-        commit = subprocess.run(['git', 'describe', '--always', '--dirty',
-                                 '--exclude=*'],
-                                cwd=ROOT, capture_output=True, text=True,
-                                check=True).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        commit = 'unknown'
+    changes, so compile_all() remakes it alone. A source archive has no
+    .git, and names its commit in BUILD_ID (tools/release_3ds_src.py):
+    git there would name the folder around it, as a kit's."""
+    commit = 'unknown'
+    if os.path.exists(os.path.join(ROOT, '.git')):
+        try:
+            commit = subprocess.run(['git', 'describe', '--always', '--dirty',
+                                     '--exclude=*'],
+                                    cwd=ROOT, capture_output=True, text=True,
+                                    check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    else:
+        try:
+            with open(os.path.join(ROOT, 'BUILD_ID'), encoding='ascii') as f:
+                commit = f.read().strip() or commit
+        except OSError:
+            pass
     src = os.path.join(OUT, 'build_id.c')
     text = f'const char xi_build_id[] = "{commit}";\n'
     os.makedirs(OUT, exist_ok=True)

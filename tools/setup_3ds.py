@@ -104,8 +104,10 @@ LOG = OUT / 'setup.log'
 SAVED = OUT / 'setup.json'
 MADE = DATA / 'made.json'
 # Python modules, by the name pip installs them under. Pillow is for the
-# quest guides' crests and the macro library's icons.
-PACKAGES = {'capstone': 'capstone', 'pefile': 'pefile', 'PIL': 'pillow'}
+# quest guides' crests and the macro library's icons, qrcode for the
+# sign-in code tools/xifo_kit.py draws.
+PACKAGES = {'capstone': 'capstone', 'pefile': 'pefile', 'PIL': 'pillow',
+            'qrcode': 'qrcode'}
 CHRONICLE_URL = ('https://codeload.github.com/jintawk/ffxi-chronicle/zip/'
                  'refs/heads/master')
 DKP_PACKAGES = ['3ds-dev']

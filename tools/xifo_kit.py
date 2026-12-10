@@ -2,7 +2,15 @@
 
 forever_offline_server.py and setup_3ds.py --kit share these, so the
 sign-in code and the card's profile always agree with the kit.
+
+  py -3.12 tools/xifo_kit.py qr --kit <folder> --out <code.png>
+                                [--address <a>] [--set <name>]
+
+writes the 3DS's sign-in code for the kit's account (game_user and
+game_pass in its config.json) as a picture, for the kit's launcher. It
+needs the qrcode package. The code holds the password as plain text.
 """
+import argparse
 import json
 import os
 import re
@@ -66,3 +74,24 @@ def sign_in_line(address, user, password, data_set='',
     files (setup_3ds.py --set), and is empty for the main one."""
     return '|'.join(('XI3DS2', SERVER_NAME, address, version, LOADER,
                      data_set, user, password))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
+    ap.add_argument('what', choices=['qr'])
+    ap.add_argument('--kit', default=DEFAULT_KIT)
+    ap.add_argument('--out', required=True, help='the PNG to write')
+    ap.add_argument('--address', help="the PC's address (default: its LAN "
+                    'address)')
+    ap.add_argument('--set', default='', help="the card's data set")
+    a = ap.parse_args()
+    import qrcode  # pylint: disable=import-outside-toplevel
+    cfg, _, _ = load_kit(a.kit)
+    line = sign_in_line(a.address or lan_address(), cfg.get('game_user', ''),
+                        cfg.get('game_pass', ''), a.set, client_version(cfg))
+    qrcode.make(line, box_size=8, border=2).save(a.out)
+    print(line.rsplit('|', 1)[0])
+
+
+if __name__ == '__main__':
+    main()

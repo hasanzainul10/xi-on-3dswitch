@@ -67,6 +67,9 @@
 #include "fish.h"
 #include "logchan.h"
 #include "chatlog.h"
+#include "target.h"
+#include "names.h"
+#include "battletext.h"
 #include "../../third_party/qrcodegen/qrcodegen.h"
 #include "qrscan.h"
 #include "tabslots.h"
@@ -829,10 +832,6 @@ static void move(float dt)
  */
 static float g_me[3], g_me_yaw;
 static int g_walking, g_me_moving;
-/* the entity we target (its index, -1 for none), and whether we fight it */
-static int g_target = -1, g_engaged;
-/* what we fight, by id: B takes the target back to it from a member's */
-static u32 g_fought;
 static int we_are_dead(void);
 static void show_health(void);
 /* the command menu open, autorun */
@@ -1033,7 +1032,7 @@ static int blocked(float x, float y, float z, float dx, float dz)
 }
 
 /* whether id is a player's, ours too */
-static int is_player(u32 id)
+int is_player(u32 id)
 {
 	if (id == g_zone.login->character)
 		return 1;
@@ -5862,11 +5861,6 @@ static void standins(const C3D_Mtx *view)
 #define NAME_FADE 0.25f
 /* pixels a unit at a distance of one unit: 120 over tan(55 / 2 degrees) */
 #define FOCAL 230.5f
-#define TAG_PLAYER 0xECE8ECFFu
-#define TAG_NPC 0xB0E8B0FFu
-#define TAG_MONSTER 0xE8E8B0FFu
-#define TAG_OURS 0xE87070FFu
-#define TAG_THEIRS 0xE870E8FFu
 /* a name's height in pixels at TAG_NEAR, and the least and most */
 #define TAG_PX 9.0f
 #define TAG_NEAR 6.0f
@@ -5913,28 +5907,9 @@ static int g_ntags;
 static const char *npc_name(u32 id);
 static int in_party(int i);
 
-/* whether we or our party have claimed monster e */
-static int claimed_by_us(const struct xi_entity *e)
-{
-	if (!e->claim)
-		return 0;
-	if (g_zone.login && e->claim == g_zone.login->character)
-		return 1;
-	for (int k = 0; k < g_zone.nmembers; ++k)
-		if (g_zone.member[k].id == e->claim)
-			return 1;
-	return 0;
-}
-
 static u32 tag_colour(const struct xi_entity *e)
 {
-	if (e->is_player)
-		return TAG_PLAYER;
-	if (!e->monster)
-		return TAG_NPC;
-	return !e->claim	? TAG_MONSTER :
-	       claimed_by_us(e) ? TAG_OURS :
-				  TAG_THEIRS;
+	return target_colour(&g_zone, e);
 }
 
 /*
@@ -8432,142 +8407,14 @@ struct names {
 	u32 n;
 };
 
-static struct names g_item_names, g_spell_names, g_ability_names;
-static struct names g_key_item_names, g_zone_names;
+static struct names g_item_names, g_zone_names;
 
-/*
- * A table of names read on the card when one is asked for, as few are:
- * the heap keeps none of it, but the last FAR_CACHED found
- */
-#define FAR_CACHED 4
-#define FAR_LONGEST 384
-struct far_names {
-	FILE *f;
-	u32 n, next;
-	struct {
-		u16 id;
-		u8 used;
-		char s[FAR_LONGEST];
-	} cache[FAR_CACHED];
-};
 
 /* the log's names for one of an item and for more, and descriptions */
 static struct far_names g_item_one, g_item_many, g_item_descs;
 static struct names g_spell_descs, g_ability_descs, g_title_names;
-/* merits' and their categories' names and descriptions (skills3ds.py) */
-static struct names g_merit_names, g_jp_names;
-/* the battle messages, their words and status effects (messages3ds.py) */
-static struct names g_messages, g_sysmes, g_words, g_statuses;
 
-static void load_names(struct names *t, const char *path)
-{
-	FILE *f = fopen(path, "rb");
-	long size;
 
-	if (!f)
-		return;
-	fseek(f, 0, SEEK_END);
-	size = ftell(f);
-	rewind(f);
-	t->bin = size > 12 ? malloc(size) : NULL;
-	if (t->bin && (fread(t->bin, 1, size, f) != (size_t)size ||
-		       memcmp(t->bin, "XI3I0001", 8))) {
-		free(t->bin);
-		t->bin = NULL;
-	}
-	fclose(f);
-	if (t->bin)
-		memcpy(&t->n, t->bin + 8, 4);
-	if (size >= BIG_READ)
-		log_line("%s: %ld KB of heap\n", path, size >> 10);
-}
-
-static void open_far_names(struct far_names *t, const char *path)
-{
-	u8 head[12];
-
-	t->f = fopen(path, "rb");
-	if (t->f &&
-	    (fread(head, 1, 12, t->f) != 12 || memcmp(head, "XI3I0001", 8))) {
-		fclose(t->f);
-		t->f = NULL;
-	}
-	if (t->f)
-		memcpy(&t->n, head + 8, 4);
-}
-
-/* the index's entry k: its number and where its name starts */
-static int far_entry(struct far_names *t, u32 k, u16 *number, u32 *at)
-{
-	u8 e[8];
-
-	if (fseek(t->f, 12 + 8 * k, SEEK_SET) || fread(e, 1, 8, t->f) != 8)
-		return 0;
-	memcpy(number, e, 2);
-	memcpy(at, e + 4, 4);
-	return 1;
-}
-
-/* as name_in(), the name kept until FAR_CACHED more are asked for */
-static const char *far_name(struct far_names *t, u16 id)
-{
-	u32 lo = 0, hi = t->n;
-	char *s;
-
-	for (int i = 0; i < FAR_CACHED; ++i)
-		if (t->cache[i].used && t->cache[i].id == id)
-			return t->cache[i].s;
-	/* one not found is kept too, so it is not looked for each frame */
-	strcpy(t->cache[t->next].s, "?");
-	while (t->f && lo < hi) {
-		u32 mid = (lo + hi) / 2, at;
-		u16 number;
-		size_t got;
-
-		if (!far_entry(t, mid, &number, &at))
-			break;
-		if (number < id) {
-			lo = mid + 1;
-			continue;
-		}
-		if (number > id) {
-			hi = mid;
-			continue;
-		}
-		s = t->cache[t->next].s;
-		if (fseek(t->f, 12 + 8 * t->n + at, SEEK_SET))
-			break;
-		got = fread(s, 1, FAR_LONGEST - 1, t->f);
-		s[got] = 0;
-		break;
-	}
-	t->cache[t->next].id = id;
-	t->cache[t->next].used = 1;
-	s = t->cache[t->next].s;
-	t->next = (t->next + 1) % FAR_CACHED;
-	return s;
-}
-
-static const char *name_in(const struct names *t, u16 id)
-{
-	u32 lo = 0, hi = t->n;
-
-	while (t->bin && lo < hi) {
-		u32 mid = (lo + hi) / 2, at;
-		u16 number;
-
-		memcpy(&number, t->bin + 12 + 8 * mid, 2);
-		if (number == id) {
-			memcpy(&at, t->bin + 12 + 8 * mid + 4, 4);
-			return (const char *)t->bin + 12 + 8 * t->n + at;
-		}
-		if (number < id)
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	return "?";
-}
 
 /*
  * What each item is (tools/items3ds.py's equip.bin, by number): the
@@ -8680,6 +8527,21 @@ static int we_can_wear(u16 id, int slot)
 	       level <= s->level && (!races || (races >> race & 1));
 }
 
+/* the Main tab's Bar button: off, the crossbar shows only with ZL or ZR */
+static int g_xb_shown = 1;
+
+u32 self_id(void)
+{
+	return g_login.character;
+}
+
+int spell_element(u16 spell)
+{
+	const u8 *r = spell_row(spell);
+
+	return r ? r[6] : -1;
+}
+
 static const char *map_zone_name(u16 zone)
 {
 	return name_in(&g_zone_names, zone);
@@ -8760,7 +8622,7 @@ static const char *npc_name(u32 id)
 	return NULL;
 }
 
-static const char *name_of(u32 id)
+const char *name_of(u32 id)
 {
 	const char *name;
 
@@ -8839,30 +8701,19 @@ static void say_long(const char *line)
 	say_coloured(line, LOG_COLOUR);
 }
 
-/* monsters this near can be targeted */
-#define TARGET_REACH 30.0f
-
 static int targetable(int i)
 {
-	const struct xi_entity *e = &g_zone.entity[i];
-
-	/* alive and shown, and not us: a monster, an NPC or another player */
-	return e->seen && !e->hidden && i != g_zone.self_index &&
-	       (e->is_player || e->kind != XI_NONE) && e->status != 2 &&
-	       e->status != 3;
+	return target_ok(&g_zone, i);
 }
 
 static int monster(int i)
 {
-	return i >= 0 && g_zone.entity[i].monster;
+	return target_is_monster(&g_zone, i);
 }
 
 static float distance_to(int i)
 {
-	const float *p = g_zone.entity[i].pos;
-	float dx = p[0] - g_me[0], dz = p[2] - g_me[2];
-
-	return sqrtf(dx * dx + dz * dz);
+	return target_distance(&g_zone, g_me, i);
 }
 
 /*
@@ -8887,82 +8738,14 @@ static float nearest_unshown(void)
 	return best;
 }
 
-/* 1 when entity i is within about 60 degrees of where the camera looks */
-static int ahead(int i)
-{
-	const float *p = g_zone.entity[i].pos;
-	float dx = p[0] - g_me[0], dz = p[2] - g_me[2];
-	float d = sqrtf(dx * dx + dz * dz);
-
-	return d < 1.0f || (dx * sinf(g_yaw) + dz * cosf(g_yaw)) > 0.5f * d;
-}
-
-/*
- * The next monster to target, by distance: dir 1 the nearest farther
- * than the target, -1 the farthest nearer, going round at either end.
- * The party is left out, as the D-pad's up and down reach it. With no
- * target, the nearest ahead of the camera comes first.
- */
 static void step_target(int dir)
 {
-	float now = g_target >= 0 ? distance_to(g_target) : -1.0f;
-	float best = 0.0f, end = 0.0f, front = 0.0f;
-	int pick = -1, first = -1, seen = -1;
-
-	for (int i = 0; i < XI_ENTITIES; ++i) {
-		float d;
-
-		if (i == g_target || !targetable(i) || in_party(i))
-			continue;
-		d = distance_to(i);
-		if (d > TARGET_REACH)
-			continue;
-		if (g_target < 0 && ahead(i) && (seen < 0 || d < front)) {
-			front = d;
-			seen = i;
-		}
-		/* the end it starts again from: the nearest, or the farthest */
-		if (first < 0 || (dir > 0 ? d < end : d > end)) {
-			end = d;
-			first = i;
-		}
-		if ((dir > 0 ? d >= now : d <= now) &&
-		    (pick < 0 || (dir > 0 ? d < best : d > best))) {
-			best = d;
-			pick = i;
-		}
-	}
-	if (g_target < 0 || pick < 0)
-		pick = seen >= 0 ? seen : first;
-	if (pick >= 0)
-		g_target = pick;
+	target_step(&g_zone, g_me, g_yaw, dir);
 }
 
-/*
- * Us and our party (0x0DD, trusts too) in turn, as the D-pad's up and
- * down go through them: dir 1 down the list, -1 up it
- */
 static void step_party(int dir)
 {
-	int list[XI_MEMBERS + 1], n = 0, at = -1;
-
-	if (g_zone.self_index < XI_ENTITIES)
-		list[n++] = g_zone.self_index;
-	for (int i = 0; i < g_zone.nmembers; ++i) {
-		const struct xi_member *p = &g_zone.member[i];
-
-		if (p->id != g_login.character && p->index < XI_ENTITIES &&
-		    p->zone == g_zone.zone && g_zone.entity[p->index].seen &&
-		    g_zone.entity[p->index].id == p->id)
-			list[n++] = p->index;
-	}
-	if (!n)
-		return;
-	for (int k = 0; k < n; ++k)
-		if (list[k] == g_target)
-			at = k;
-	at = at < 0 ? 0 : (at + dir + n) % n;
-	g_target = list[at];
+	target_party_step(&g_zone, dir);
 }
 
 static int we_are_dead(void)
@@ -8984,20 +8767,9 @@ static void shoot(int i)
 	log_line("ranged attack on %d\n", i);
 }
 
-/* the target attacked (0x01A), or let go of */
 static void fight(int on)
 {
-	if (on && g_target < 0)
-		step_target(1);
-	if (on && g_target >= 0)
-		xi_zone_act(&g_zone, g_zone.entity[g_target].id, (u16)g_target,
-			    XI_ATTACK);
-	else if (!on)
-		xi_zone_act(&g_zone, g_login.character, g_zone.self_index,
-			    XI_DISENGAGE);
-	g_engaged = on && g_target >= 0;
-	g_fought = g_engaged ? g_zone.entity[g_target].id : 0;
-	log_line("%s %d\n", g_engaged ? "attack" : "disengage", g_target);
+	target_fight(&g_zone, g_me, g_yaw, on);
 }
 
 static void show_menu(void);
@@ -10441,14 +10213,7 @@ static int we_lead(void)
 
 static int in_party(int i)
 {
-	if (i == g_zone.self_index)
-		return 1;
-	for (int k = 0; k < g_zone.nmembers; ++k)
-		if (g_zone.member[k].index == i &&
-		    g_zone.entity[i].id == g_zone.member[k].id &&
-		    g_zone.entity[i].seen)
-			return 1;
-	return 0;
+	return target_in_party(&g_zone, i);
 }
 
 /* us and our party, trusts too: the last characters let go */
@@ -10462,315 +10227,8 @@ static int kept_char(u32 id)
 	return 0;
 }
 
-static const char *roe_name(u32 id);
 
-/*
- * A basic message's text, its codes (tools/messages3ds.py) filled in
- * from it: entity 1 the actor, 2 the target; values 1 to 4 its numbers;
- * strings 1 and 2 the actor's and the target's names, 3 and 4 its own.
- * A standard message's text is from sysmes.bin, a battle message's from
- * messages.bin.
- */
-static void basic_text(const struct xi_basic *b, char *out, size_t size)
-{
-	const char *t =
-		name_in(b->standard ? &g_sysmes : &g_messages, b->message);
-	size_t n = 0;
 
-	if (b->standard && b->message == XI_STD_PASS) {
-		snprintf(out, size, "%s passes on the %s.", b->string[1],
-			 item_name((u16)b->number[0]));
-		return;
-	}
-
-	if (!strcmp(t, "?")) {
-		snprintf(out, size, "(%s %u: %lu, %lu)",
-			 b->standard ? "system message" : "message", b->message,
-			 (unsigned long)b->number[0],
-			 (unsigned long)b->number[1]);
-		return;
-	}
-	while (*t && n + 1 < size) {
-		u8 c = (u8)*t++;
-		u32 who = 0, value = 0;
-		const char *put = NULL;
-		char num[12];
-
-		if (((c >= 1 && c <= 9) || (c >= 0x0B && c <= 0x10)) && *t) {
-			u8 k = (u8)*t++;
-
-			who = k == 1 ? b->actor : b->target;
-			value = k >= 1 && k <= 4 ? b->number[k - 1] : 0;
-			if (c == 0x0D && k >= 3 && k <= 4)
-				put = b->string[k - 3];
-			else if (c == 0x0D)
-				put = name_of(who);
-		}
-		if (c == 1) {
-			/* "The " but for a player */
-			const char *end = strchr(t, 0x1f);
-
-			if (!end)
-				break;
-			if (!is_player(who))
-				for (; t < end && n + 1 < size; ++t)
-					out[n++] = *t;
-			t = end + 1;
-			continue;
-		}
-		if (c == 4) {
-			/* one of two, as the value is 1 or not */
-			const char *mid = strchr(t, 0x1e);
-			const char *end = mid ? strchr(mid, 0x1f) : NULL;
-			const char *from = value == 1 ? t : mid + 1;
-			const char *to = value == 1 ? mid : end;
-
-			if (!end)
-				break;
-			for (; from < to && n + 1 < size; ++from)
-				out[n++] = *from;
-			t = end + 1;
-			continue;
-		}
-		if (c == 2) {
-			put = name_of(who);
-		} else if (c == 3) {
-			snprintf(num, sizeof(num), "%lu", (unsigned long)value);
-			put = num;
-		} else if (c == 5) {
-			put = name_in(&g_words, (u16)value);
-		} else if (c == 6) {
-			put = item_name((u16)value);
-		} else if (c == 7) {
-			put = name_in(&g_spell_names, (u16)value);
-		} else if (c == 8) {
-			put = name_in(&g_ability_names, (u16)value);
-		} else if (c == 9) {
-			put = name_in(&g_statuses, (u16)value);
-		} else if (c == 0x0B) {
-			put = roe_name(value);
-		} else if (c == 0x0C) {
-			put = name_in(&g_key_item_names, (u16)value);
-		} else if (c == 0x0E) {
-			/* a merit, by its number halved (merits.bin's) */
-			put = name_in(&g_merit_names, (u16)(2 * value));
-		} else if (c == 0x0F) {
-			/* a job point, by its number (jobpoints.bin's) */
-			put = name_in(&g_jp_names, (u16)(2 * value));
-		} else if (c == 0x10) {
-			snprintf(num, sizeof(num), "%lu.%lu",
-				 (unsigned long)value / 10,
-				 (unsigned long)value % 10);
-			put = num;
-		} else if (c != 0x0D) {
-			out[n++] = (char)c;
-		}
-		for (; put && *put && n + 1 < size; ++put)
-			out[n++] = *put;
-	}
-	out[n] = 0;
-}
-
-/*
- * The compact log (Config's Log style): a battle message in few words,
- * us as "You", with an icon (struct log_mark) before it. A spell's start
- * and end share a line. 1 with the line in out, its colour in *colour.
- */
-#define HURT_COLOUR 0xFF8C8CFFu
-#define HEAL_COLOUR 0x96F096FFu
-#define EFFECT_COLOUR 0xA0D2FFFFu
-#define CAST_KEY 0x43000000u
-#define SKILL_KEY 0x53000000u
-static int g_log_compact = 1;
-/* the Main tab's Bar button: off, the crossbar shows only with ZL or ZR */
-static int g_xb_shown = 1;
-
-static const char *who(u32 id)
-{
-	return id == g_login.character ? "You" : name_of(id);
-}
-
-static void mark_spell(u16 spell, u32 caster)
-{
-	const u8 *r = spell_row(spell);
-
-	g_mark.icon = r && r[6] < 8 ? LOG_ELEMENT : LOG_NONE;
-	g_mark.id = r ? r[6] : 0;
-	g_mark.key = CAST_KEY | (caster & 0xFFFFFF);
-}
-
-static void mark_badge(int badge)
-{
-	g_mark.icon = LOG_BADGE;
-	g_mark.id = (u16)badge;
-}
-
-static void mark_status(u32 status)
-{
-	g_mark.icon = LOG_STATUS;
-	g_mark.id = (u16)status;
-}
-
-static int compact_line(const struct xi_basic *b, char *out, size_t size,
-			u32 *colour)
-{
-	const char *a = who(b->actor), *t = who(b->target);
-	long v1 = (long)b->number[0], v2 = (long)b->number[1];
-	const char *s1 = name_in(&g_spell_names, (u16)v1);
-	const char *s2 = name_in(&g_spell_names, (u16)v2);
-	const char *j1 = name_in(&g_ability_names, (u16)v1);
-	const char *e1 = name_in(&g_statuses, (u16)v1);
-	const char *e2 = name_in(&g_statuses, (u16)v2);
-	int hurt = b->target == g_login.character;
-	int ability = v1 >= 512 ? BADGE_JA : BADGE_WS;
-
-	memset(&g_mark, 0, sizeof(g_mark));
-	*colour = LOG_COLOUR;
-	switch (b->message) {
-	case 1:
-	case 67:
-		snprintf(out, size, "%s > %s  %ld%s", a, t, v2,
-			 b->message == 67 ? "!" : "");
-		mark_badge(b->message == 67 ? BADGE_CRIT : BADGE_ATTACK);
-		*colour = hurt ? HURT_COLOUR : LOG_COLOUR;
-		break;
-	case 15:
-		snprintf(out, size, "%s > %s  miss", a, t);
-		mark_badge(BADGE_MISS);
-		*colour = UI_GREY;
-		break;
-	case 32:
-		snprintf(out, size, "%s dodges", t);
-		mark_badge(BADGE_MISS);
-		*colour = UI_GREY;
-		break;
-	case 352:
-	case 353:
-		snprintf(out, size, "%s > %s  %ld%s", a, t, v2,
-			 b->message == 353 ? "!" : "");
-		mark_badge(BADGE_RANGED);
-		*colour = hurt ? HURT_COLOUR : LOG_COLOUR;
-		break;
-	case 354:
-		snprintf(out, size, "%s  miss", a);
-		mark_badge(BADGE_RANGED);
-		*colour = UI_GREY;
-		break;
-	case 3:
-		snprintf(out, size, "%s: %s...", a, s2);
-		mark_spell((u16)v2, b->actor);
-		*colour = UI_GREY;
-		break;
-	case 327:
-		snprintf(out, size, "%s: %s > %s...", a, s2, t);
-		mark_spell((u16)v2, b->actor);
-		*colour = UI_GREY;
-		break;
-	case 2:
-	case 252:
-		snprintf(out, size, "%s: %s > %s  %ld", a, s1, t, v2);
-		mark_spell((u16)v1, b->actor);
-		*colour = hurt ? HURT_COLOUR : LOG_COLOUR;
-		break;
-	case 7:
-		snprintf(out, size, "%s: %s > %s  +%ld HP", a, s1, t, v2);
-		mark_spell((u16)v1, b->actor);
-		*colour = HEAL_COLOUR;
-		break;
-	case 230:
-	case 237:
-		snprintf(out, size, "%s: %s > %s  +%s", a, s1, t, e2);
-		mark_spell((u16)v1, b->actor);
-		*colour = EFFECT_COLOUR;
-		break;
-	case 236:
-		snprintf(out, size, "%s: %s > %s  %s", a, s1, t, e2);
-		mark_spell((u16)v1, b->actor);
-		*colour = EFFECT_COLOUR;
-		break;
-	case 309:
-		snprintf(out, size, "%s: %s > %s", a, s1, t);
-		mark_spell((u16)v1, b->actor);
-		break;
-	case 100:
-	case 101:
-		snprintf(out, size, "%s: %s", a, j1);
-		mark_badge(ability);
-		break;
-	case 102:
-	case 103:
-		snprintf(out, size, "%s: %s > %s  +%ld HP", a, j1, t, v2);
-		mark_badge(ability);
-		*colour = HEAL_COLOUR;
-		break;
-	case 185:
-	case 187:
-		snprintf(out, size, "%s: %s > %s  %ld%s", a, j1, t, v2,
-			 b->message == 187 ? " drained" : "");
-		mark_badge(ability);
-		*colour = hurt ? HURT_COLOUR : LOG_COLOUR;
-		break;
-	case 194:
-	case 242:
-		snprintf(out, size, "%s: %s > %s  %s%s", a, j1, t,
-			 b->message == 194 ? "+" : "", e2);
-		mark_badge(ability);
-		*colour = EFFECT_COLOUR;
-		break;
-	case 6:
-		snprintf(out, size, "%s defeated %s", a, t);
-		mark_badge(BADGE_KO);
-		break;
-	case 8:
-		snprintf(out, size, "+%ld EXP", v1);
-		mark_badge(BADGE_XP);
-		*colour = HEAL_COLOUR;
-		break;
-	case 24:
-	case 263:
-	case 367:
-		snprintf(out, size, "%s  +%ld HP", t, v2);
-		*colour = HEAL_COLOUR;
-		break;
-	case 264:
-		snprintf(out, size, "%s  %ld", t, v2);
-		*colour = hurt ? HURT_COLOUR : LOG_COLOUR;
-		break;
-	case 205:
-	case 203:
-		snprintf(out, size, "%s  %s%s", t, b->message == 205 ? "+" : "",
-			 e1);
-		mark_status((u32)v1);
-		*colour = EFFECT_COLOUR;
-		break;
-	case 266:
-	case 280:
-	case 270:
-	case 277:
-		snprintf(out, size, "%s  %s%s", t,
-			 b->message == 266 || b->message == 280 ? "+" : "", e2);
-		mark_status((u32)v2);
-		*colour = EFFECT_COLOUR;
-		break;
-	case 206:
-		snprintf(out, size, "%s  -%s", t, e1);
-		mark_status((u32)v1);
-		*colour = UI_GREY;
-		break;
-	case 38:
-	case 53:
-		snprintf(out, size,
-			 b->message == 38 ? "%s skill +0.%ld" : "%s skill %ld",
-			 name_in(&g_words, (u16)v1), v2);
-		mark_badge(BADGE_SKILL);
-		g_mark.key = SKILL_KEY | (u32)(v1 & 0xFFFF);
-		*colour = HEAL_COLOUR;
-		break;
-	default:
-		return 0;
-	}
-	return 1;
-}
 
 /* the game's own words of a message, for the steps (progress.c) */
 static void steps_hear(char *text)
@@ -10887,7 +10345,6 @@ static void emotes(void)
 	}
 }
 
-#define MSG_CANNOT_ATTACK 446 /* "You cannot attack that target." */
 
 /* the basic messages that came, each line of each in the chat */
 static void basic_messages(void)
@@ -10915,36 +10372,6 @@ static void basic_messages(void)
 	}
 }
 
-/*
- * An action's battle message, as the game words it: value 1 the spell
- * or ability, value 2 the damage. 0 when its message has no text.
- */
-static int action_text(const struct xi_action *a, char *out, size_t size)
-{
-	struct xi_basic b = {
-		a->actor, a->target, { a->arg, a->value }, a->message
-	};
-
-	/* job abilities' names follow the weapon skills' */
-	if (a->category == 6)
-		b.number[0] += 512;
-	if (!a->message || !strcmp(name_in(&g_messages, a->message), "?"))
-		return 0;
-	basic_text(&b, out, size);
-	return 1;
-}
-
-/*
- * Whether a battle message says its target takes damage: a spell's, a
- * weapon skill's, a skillchain's or a melee or ranged hit's
- */
-static int deals_damage(u16 message)
-{
-	const char *t = name_in(&g_messages, message);
-
-	return strstr(t, "of damage") &&
-	       (strstr(t, "takes") || strstr(t, "hits"));
-}
 
 #define MELEE_RFX 20000
 /*
@@ -11001,38 +10428,22 @@ static int ranged_skill(u32 actor)
 								   SKILL_BOW;
 }
 
-/* an added effect's line: its value the message's third number */
 static void added_text(const struct xi_action *a)
 {
-	struct xi_basic b = {
-		a->actor, a->target, { 0, 0, a->added_value }, a->added_message
-	};
+	struct xi_basic b;
 	char line[200];
 
-	if (!a->added_message ||
-	    !strcmp(name_in(&g_messages, a->added_message), "?"))
-		return;
-	basic_text(&b, line, sizeof(line));
-	say_message(&b, line);
+	if (added_message(a, &b, line, sizeof(line)))
+		say_message(&b, line);
 }
 
-/*
- * The target's reaction (spikes, a counter): the attacker the actor, the
- * damage the message's fourth value
- */
 static void react_text(const struct xi_action *a)
 {
-	struct xi_basic b = { a->actor,
-			      a->target,
-			      { 0, 0, 0, a->react_value },
-			      a->react_message };
+	struct xi_basic b;
 	char line[200];
 
-	if (!a->react_message ||
-	    !strcmp(name_in(&g_messages, a->react_message), "?"))
-		return;
-	basic_text(&b, line, sizeof(line));
-	say_message(&b, line);
+	if (react_message(a, &b, line, sizeof(line)))
+		say_message(&b, line);
 }
 
 /*
@@ -11268,6 +10679,7 @@ static void battle(void)
 		/* a ranged attack's hit, critical or not */
 		int shot = a->category == 2 &&
 			   (a->message == 352 || a->message == 353);
+		struct xi_basic b;
 		char line[200];
 
 		int played = -1, flinched = -1, spark = 0;
@@ -11335,56 +10747,14 @@ static void battle(void)
 			g_foe = a->target;
 		else if (a->target == me)
 			g_foe = a->actor;
-		if (a->category == 1 && hit)
-			snprintf(line, sizeof(line), "%s %s %s: %lu",
-				 name_of(a->actor),
-				 a->message == 67 ? "crits" : "hits",
-				 name_of(a->target), a->value);
-		else if (a->category == 1)
-			snprintf(line, sizeof(line), "%s misses %s",
-				 name_of(a->actor), name_of(a->target));
-		/*
-		 * a spell finished (4: its number the argument; 8 began it,
-		 * its number the value), a weapon skill (3), a job ability (6)
-		 */
-		else if (a->category == 4)
-			snprintf(line, sizeof(line), "%s: %s on %s: %lu",
-				 name_of(a->actor),
-				 name_in(&g_spell_names, (u16)a->arg),
-				 name_of(a->target), a->value);
-		else if (a->category == 8)
-			snprintf(line, sizeof(line), "%s casts %s",
-				 name_of(a->actor),
-				 name_in(&g_spell_names, (u16)a->value));
-		else if (a->category == 3)
-			snprintf(line, sizeof(line), "%s: %s on %s: %lu",
-				 name_of(a->actor),
-				 name_in(&g_ability_names, (u16)a->arg),
-				 name_of(a->target), a->value);
-		else if (a->category == 6)
-			snprintf(line, sizeof(line), "%s: %s on %s",
-				 name_of(a->actor),
-				 name_in(&g_ability_names, (u16)(512 + a->arg)),
-				 name_of(a->target));
-		else
-			snprintf(line, sizeof(line), "%s: %u/%u on %s: %lu",
-				 name_of(a->actor), a->category, a->message,
-				 name_of(a->target), a->value);
 		if (a->category == 12 && !a->message) {
 			/* a shot begun says nothing: its result (2) does */
-		} else if (action_text(a, line, sizeof(line))) {
-			struct xi_basic b = { a->actor,
-					      a->target,
-					      { a->arg, a->value },
-					      a->message };
-
-			/* job abilities' names follow the weapon skills' */
-			if (a->category == 6)
-				b.number[0] += 512;
+		} else if (action_message(a, &b, line, sizeof(line))) {
 			g_later_line = a->later;
 			say_message(&b, line);
 			g_later_line = 0;
 		} else {
+			action_words(a, line, sizeof(line));
 			say_long(line);
 		}
 		if (a->added)
@@ -16083,7 +15453,7 @@ static const char *roe_text(u32 at)
 }
 
 /* a record's name, for the server's messages about it */
-static const char *roe_name(u32 id)
+const char *roe_name(u32 id)
 {
 	if (id >= ROE_RECORDS || !roe_ready())
 		return "an objective";

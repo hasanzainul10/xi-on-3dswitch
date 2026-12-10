@@ -2145,6 +2145,26 @@ the zone's own music takes over in the game. The song is made again
 only when the MP3 is newer. Like the game's data, it stays on this PC
 and the card.
 
+### The builder, for players without the launcher
+
+`XI3DS-Builder.exe`, on each 3DS release, is one file to download. Put it
+in a folder with about 25 GB free and run it:
+
+1. It fetches the newest 3DS source release and checks it against the
+   release's `SHA256SUMS.txt`.
+2. It unpacks it into `xi3ds\` beside itself.
+3. It opens the setup window (`platforms\3ds\setup-3ds.bat`), which
+   installs Python 3.12 when it is missing.
+
+Run it again for a newer release: it fetches only when there is one, and
+what was built stays. It is not signed, so Windows SmartScreen asks once
+("More info", then "Run anyway").
+
+`tools/build_3ds_builder.py` compiles it from
+`platforms/3ds/builder/builder.cs` with the C# compiler that comes with
+Windows. `tools/release_3ds_src.py <tag> --with build/3ds/XI3DS-Builder.exe`
+attaches it and lists it in `SHA256SUMS.txt`.
+
 ### From the kit, and over Wi-Fi
 
 `--kit <Forever Offline folder>` fills in the rest of the command from

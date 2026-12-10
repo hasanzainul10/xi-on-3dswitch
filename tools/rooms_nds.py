@@ -89,6 +89,12 @@ SMOOTH = 1.0
 # the cut walls' tops, this deep (yalms), are lit this much more
 CAP = 0.12
 CAP_LIGHT = 1.35
+# the colour of what is cut through and hollow
+SOLID = (34, 33, 36)
+# a loose piece smaller than this share of the room's largest goes
+PIECE = 0.02
+# gaps this many pixels wide count as closed
+GAP = 4
 # a vertex colour darker than this (its brightest channel) is lit by
 # the room's lamps in the game
 DARK = 32
@@ -432,6 +438,22 @@ def draw_room(zone, floors, info, room, supersample):
     w, h = int(np.ceil(sx.max())) - left, int(np.ceil(sy.max())) - top
     colour, depth, cap = fine(scene, left, top, w, h, supersample)
     seen = np.isfinite(depth)
+    # pieces cut loose from the room go
+    pieces, count = scipy.ndimage.label(seen)
+    if count:
+        sizes = np.bincount(pieces.ravel())
+        sizes[0] = 0
+        seen &= sizes[pieces] >= PIECE * sizes.max()
+    # what the room closes round, or nearly (GAP pixels), where nothing
+    # was drawn (inside a hollow block, a crack) is solid: it shows as
+    # cut through
+    closed = scipy.ndimage.binary_closing(seen, iterations=GAP)
+    solid = scipy.ndimage.binary_fill_holes(closed) & ~seen
+    depth = np.where(seen, depth, np.inf)
+    depth = np.where(solid, scipy.ndimage.grey_erosion(
+        np.where(seen, depth, 1e9), size=5), depth)
+    colour[solid] = SOLID
+    seen |= solid
     colour = np.where(cap[..., None], colour * CAP_LIGHT, colour)
     rgba = np.zeros((h, w, 4), np.uint8)
     rgba[..., :3] = np.clip(colour, 0, 255).astype(np.uint8)

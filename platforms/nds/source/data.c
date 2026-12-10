@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+/* SPDX-License-Identifier: MIT */
 #include <stddef.h>
 #include <stdio.h>
 #include <sys/stat.h>

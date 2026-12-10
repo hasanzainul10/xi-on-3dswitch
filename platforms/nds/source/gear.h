@@ -20,9 +20,9 @@ bool gear_ready(const struct gear_look *look);
 /*
  * Puts a look together in a motion's (motion.h) frame and a drawn
  * facing (0 s to 4 n) as 64 x 64 8-bit colour indexes, row by row, and
- * its 256 colours (BGR555, 0 unused). Each slot has 15 colours of its own; a pixel just
- * outside the character is its neighbour's colour plus GEAR_SHADE, a
- * darker one. False when a layer is missing.
+ * its 256 colours (BGR555, 0 unused). Each slot has 15 colours of its
+ * own; a pixel just outside the character is its neighbour's colour plus
+ * GEAR_SHADE, a darker one. False when a layer is missing.
  */
 #define GEAR_SHADE 128
 bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,

@@ -34,8 +34,8 @@ int npc_model_sprite(int model);
  * Shows a character this frame: id names it from frame to frame, pos is
  * its place (1/256 yalm), yaw its facing (radians, the game's: 0 east).
  * It is put together from look's layers when they are all there, else
- * drawn as sprite (-1 for none), in a motion (motion.h) at phase (0 to 65535 through
- * its cycle). Call it before npc_draw, each frame.
+ * drawn as sprite (-1 for none), in a motion (motion.h) at phase (0 to
+ * 65535 through its cycle). Call it before npc_draw, each frame.
  */
 void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
 	     const struct gear_look *look, int motion, uint16_t phase,

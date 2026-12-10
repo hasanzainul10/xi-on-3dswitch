@@ -25,8 +25,8 @@ tools/lines3ds.py's zone lines (zones/lines.bin).
   places.tsv  a line a monster spawn: its zone, x, y and z
 
 The navmesh's pieces kept are those an NPC or a monster stands on.
-Fields (type 2) are drawn at FIELD_SCALE pixels a yalm, not MAP_SCALE,
-so they fit on the card. The DS scales them up.
+Fields and dungeons (types 2 and 4) are drawn at COARSE_SCALE pixels a
+yalm, not MAP_SCALE, so they fit on the card. The DS scales them up.
 
 A zone whose steps all ran is left alone, so a stopped run goes on where
 it was. --again runs the zones named by --zone again. Each zone's output
@@ -63,11 +63,11 @@ def zone_names(path):
     return names, types
 
 
-# LandSandBoat's zone type for a field
-FIELD = 2
-# map pixels a yalm: fields are drawn coarser, as they are large, and
-# the DS scales them up
-MAP_SCALE, FIELD_SCALE = 16, 8
+# LandSandBoat's zone types drawn coarser, as they are large: fields
+# and dungeons
+COARSE = (2, 4)
+# map pixels a yalm, and for COARSE zones, which the DS scales up
+MAP_SCALE, COARSE_SCALE = 16, 8
 
 
 def tool(name, *argv):
@@ -81,7 +81,7 @@ def steps_of(args, zone, nav, work, pack):
              os.path.join(args.tables, 'places.tsv'), '--zone', zone]
     mapped = os.path.join(work, 'map')
     rooms = os.path.join(work, 'rooms')
-    scale = FIELD_SCALE if args.types.get(zone) == FIELD else MAP_SCALE
+    scale = COARSE_SCALE if args.types.get(zone) in COARSE else MAP_SCALE
     return [
         ('map', tool('map_nds.py', dump, nav, '--out', mapped, *where,
                      '--scale', scale, '--jobs', args.inner),

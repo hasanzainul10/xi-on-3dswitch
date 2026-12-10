@@ -23,6 +23,8 @@
 
 #define ZONE_ID 235
 #define ZONE "nitro:/maps/235"
+/* the zoom (256 for 1) in a room: 512 is twice as close */
+#define INDOOR_ZOOM 256
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
 static const int32_t start[3] = { -305775 * 256 / 1000, -10319 * 256 / 1000,
 				  -152173 * 256 / 1000 };
@@ -378,7 +380,7 @@ int main(void)
 		}
 
 		changed = map_hide_roof(roof_for(z, cx, cy, frames));
-		zoom = zoom_toward(zoom, room.in ? 512 : 256);
+		zoom = zoom_toward(zoom, room.in ? INDOOR_ZOOM : 256);
 		x = cx - (SCREEN_WIDTH << 7) / zoom;
 		y = cy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);

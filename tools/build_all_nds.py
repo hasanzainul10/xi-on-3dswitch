@@ -16,8 +16,10 @@ the zone's own steps would be run by hand:
   4. tools/npcpack_nds.py  its NPCs (npcs.bin in the pack), with their
                            sprites shared by every zone in npc/
 
-and once for all of them, tools/collision3ds.py's collision files and
-tools/lines3ds.py's zone lines (zones/lines.bin).
+and once for all of them, tools/collision3ds.py's collision files,
+tools/lines3ds.py's zone lines (zones/lines.bin), and the game's text
+from the 3DS converters (TEXT, and tools/events3ds.py's events and
+dialogue).
 
 --tables holds files taken from a LandSandBoat database:
 
@@ -63,6 +65,10 @@ def zone_names(path):
     return names, types
 
 
+# the 3DS converters of the game's text the DS reads (names, messages,
+# logs), and a file each makes
+TEXT = (('items3ds', 'equip.bin'), ('skills3ds', 'spells.bin'),
+        ('messages3ds', 'sysmes.bin'), ('quests3ds', 'titles.bin'))
 # LandSandBoat's zone types drawn coarser, as they are large: fields
 # and dungeons
 COARSE = (2, 4)
@@ -144,19 +150,33 @@ def once(args, name, argv, made):
     return None if done.returncode == 0 and made() else log
 
 
+def has(folder, end):
+    """Whether folder holds a file whose name ends with end."""
+    return os.path.isdir(folder) and any(f.endswith(end)
+                                         for f in os.listdir(folder))
+
+
 def shared(args):
-    """Collision and zone lines, for every zone at once. Returns the
-    logs of those that failed."""
-    zones = os.path.join(args.out, 'sd', 'xinds', 'zones')
+    """Collision, zone lines and the game's text, for every zone at
+    once. Returns the logs of those that failed."""
+    data = os.path.join(args.out, 'sd', 'xinds')
+    zones = os.path.join(data, 'zones')
     lines = os.path.join(zones, 'lines.bin')
     steps = [
         ('collision', tool('collision3ds.py', args.game, '--image',
                            args.image, '--out', os.path.dirname(zones)),
-         lambda: os.path.isdir(zones) and any(
-             f.endswith('.col') for f in os.listdir(zones))),
+         lambda: has(zones, '.col')),
         ('lines', tool('lines3ds.py', args.game, '--out', zones),
          lambda: os.path.exists(lines)),
     ]
+    # the 3DS converters whose files the DS reads as they are, and a
+    # file each makes
+    for name, made in TEXT:
+        path = os.path.join(data, made)
+        steps.append((name, tool(f'{name}.py', args.game, '--out', data),
+                      lambda path=path: os.path.exists(path)))
+    steps.append(('events3ds', tool('events3ds.py', args.game, '--out',
+                                    data), lambda: has(zones, '.evt')))
     failed = [once(args, *step) for step in steps]
     return [log for log in failed if log]
 

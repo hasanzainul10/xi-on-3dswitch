@@ -12,53 +12,33 @@ of 1 a copy of bytes already written, back `disp` (1 to 4096) for
   count 17 to 272     three:      0, count - 17 (8 bits), disp - 1 (12)
   count 273 to 65808  four:       1, count - 273 (16 bits), disp - 1 (12)
 
-compress() runs tools/lz11_fast.c when it can: it builds it once into
-build/lz11 with $CC, or gcc or cc on the PATH. Without a compiler the
-Python below runs. Both give the same bytes.
+compress() runs tools/lz11_fast.c when it can, built by
+tools/cbuild.py. Without it the Python below runs. Both give the same
+bytes.
 """
 import ctypes
-import os
-import shutil
-import subprocess
-import sys
+
+import cbuild
 
 WINDOW = 4096
 MOST = 65808
 # how many earlier places with the same three bytes are tried
 TRIES = 32
-HERE = os.path.dirname(os.path.abspath(__file__))
-FAST = os.path.join(HERE, 'lz11_fast.c')
-BUILT = os.path.join(HERE, '..', 'build', 'lz11',
-                     'lz11_fast' + ('.dll' if sys.platform == 'win32'
-                                    else '.so'))
 _LIB = []
 
 
 def fast():
-    """lz11_fast's library, built if it is not, or None."""
-    if _LIB:
-        return _LIB[0]
-    lib = None
-    try:
-        if (not os.path.exists(BUILT) or
-                os.path.getmtime(BUILT) < os.path.getmtime(FAST)):
-            cc = (os.environ.get('CC') or shutil.which('gcc') or
-                  shutil.which('cc'))
-            if cc:
-                os.makedirs(os.path.dirname(BUILT), exist_ok=True)
-                subprocess.run([cc, '-O2', '-shared', '-fPIC', '-o', BUILT,
-                                FAST], check=True, capture_output=True)
-        if os.path.exists(BUILT):
-            lib = ctypes.CDLL(os.path.abspath(BUILT))
+    """lz11_fast's library, or None."""
+    if not _LIB:
+        lib = cbuild.load('lz11_fast')
+        if lib is not None:
             lib.lz11_compress.restype = ctypes.c_long
             lib.lz11_compress.argtypes = (ctypes.c_char_p, ctypes.c_long,
                                           ctypes.c_char_p)
             lib.lz11_bound.restype = ctypes.c_long
             lib.lz11_bound.argtypes = (ctypes.c_long,)
-    except (OSError, subprocess.CalledProcessError):
-        lib = None
-    _LIB.append(lib)
-    return lib
+        _LIB.append(lib)
+    return _LIB[0]
 
 
 def compress(data):

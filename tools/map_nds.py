@@ -61,6 +61,7 @@ and in <out>:
 Made from your own game files. Keep the maps on your own card.
 """
 import argparse
+import ctypes
 import json
 import math
 import multiprocessing
@@ -76,6 +77,7 @@ import scipy.sparse.csgraph
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cbuild  # noqa: E402  pylint: disable=wrong-import-position
 import gpu_map  # noqa: E402  pylint: disable=wrong-import-position
 import gpu_raster  # noqa: E402  pylint: disable=wrong-import-position
 import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
@@ -267,6 +269,26 @@ def reached(nav, places):
     return nav[np.isin(piece, list(keep))]
 
 
+_FLOORS = []
+
+
+def fast_floors():
+    """tools/floors_fast.c's library, or None."""
+    if not _FLOORS:
+        lib = cbuild.load('floors_fast')
+        if lib is not None:
+            ptr, long_, double = (ctypes.c_void_p, ctypes.c_long,
+                                  ctypes.c_double)
+            lib.floors_fill.restype = None
+            lib.floors_fill.argtypes = (ptr, long_, double, double, ptr,
+                                        long_, long_, ctypes.c_int, double)
+            lib.floors_share.restype = ctypes.c_int
+            lib.floors_share.argtypes = (ptr, long_, long_, ctypes.c_int,
+                                         double)
+        _FLOORS.append(lib)
+    return _FLOORS[0]
+
+
 class Floors:
     """Each square yalm's walkable levels (the game's y), up to LEVELS,
     NaN where there are fewer.
@@ -278,10 +300,19 @@ class Floors:
         across, down = (np.ceil(xz.max(axis=0)) -
                         (self.x0, self.z0)).astype(int) + FRONT + 1
         self.levels = np.full((down, across, LEVELS), np.nan)
-        for tri in nav:
-            self.fill(tri)
+        lib = fast_floors()
+        if lib is None:
+            for tri in nav:
+                self.fill(tri)
+        else:
+            tris = np.ascontiguousarray(nav, np.float64)
+            lib.floors_fill(tris.ctypes.data, len(tris), float(self.x0),
+                            float(self.z0), self.levels.ctypes.data, down,
+                            across, LEVELS, SAME_LEVEL)
         self.walkable = ~np.isnan(self.levels[..., 0])
-        self.share()
+        if lib is None or lib.floors_share(self.levels.ctypes.data, down,
+                                           across, LEVELS, SAME_LEVEL):
+            self.share()
         self.spread()
         self.front = self.in_front(turn)
 

@@ -13,8 +13,9 @@ of 1 a copy of bytes already written, back `disp` (1 to 4096) for
   count 273 to 65808  four:       1, count - 273 (16 bits), disp - 1 (12)
 
 compress() runs tools/lz11_fast.c when it can, built by
-tools/cbuild.py. Without it the Python below runs. Both give the same
-bytes.
+tools/cbuild.py: it picks the cheapest copies overall and comes out a
+few per cent smaller. Without it the Python below takes the longest
+copy at each place, which is slower and larger but just as valid.
 """
 import ctypes
 

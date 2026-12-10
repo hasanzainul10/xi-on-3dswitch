@@ -124,13 +124,17 @@ def make_palette(src, entries, pictures=()):
 def to_index(rgb, palette):
     """Each pixel's nearest palette colour, 1 to 255."""
     flat = rgb.reshape(-1, 3).astype(np.int32)
+    # each colour is looked up once
+    key = flat[:, 0] << 16 | flat[:, 1] << 8 | flat[:, 2]
+    key, back = np.unique(key, return_inverse=True)
+    colours = np.stack([key >> 16, key >> 8 & 255, key & 255], -1)
     pal = palette[1:].astype(np.int32)
-    out = np.empty(len(flat), np.uint8)
-    for at in range(0, len(flat), 8192):
-        part = flat[at:at + 8192]
+    out = np.empty(len(colours), np.uint8)
+    for at in range(0, len(colours), 8192):
+        part = colours[at:at + 8192]
         d = ((part[:, None, :] - pal[None]) ** 2).sum(axis=-1)
         out[at:at + 8192] = d.argmin(axis=1) + 1
-    return out.reshape(rgb.shape[:2])
+    return out[back.ravel()].reshape(rgb.shape[:2])
 
 
 def bgr555(colours):

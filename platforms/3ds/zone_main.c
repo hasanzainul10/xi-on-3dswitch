@@ -66,6 +66,7 @@
 #include "emote.h"
 #include "fish.h"
 #include "logchan.h"
+#include "chatlog.h"
 #include "../../third_party/qrcodegen/qrcodegen.h"
 #include "qrscan.h"
 #include "tabslots.h"
@@ -6845,7 +6846,6 @@ static const struct {
 
 static void way_ready(void);
 static void say_long(const char *line);
-static int g_tab_dirty;
 
 /* the chips show while nothing is typed and none is open */
 static int wf_chips_shown(void)
@@ -8699,88 +8699,7 @@ const char *item_name(u16 id)
 static char g_done[DONE_LINES][41];
 static u32 g_ndone, g_actions_seen;
 
-/*
- * Each log's lines whole, for the pages that wrap them to their width
- * (ui.pak): the Main tab's log, then the Chat, Party and LS tabs'
- */
-#define HIST 40
-#define LOG_COLOUR 0xE8E8F0FFu
-/*
- * The compact log's marks on a line (compact_line): an icon before it,
- * the line a later one with the same key takes the place of (a spell's
- * start, its end), and how many times the same line came in a row
- */
-enum { LOG_NONE, LOG_ELEMENT, LOG_ITEM, LOG_STATUS, LOG_BADGE };
-/* LOG_BADGE's: g_badge's letters and colours */
-enum {
-	BADGE_ATTACK = 1,
-	BADGE_MISS,
-	BADGE_CRIT,
-	BADGE_JA,
-	BADGE_WS,
-	BADGE_KO,
-	BADGE_XP,
-	BADGE_SKILL,
-	BADGE_RANGED,
-};
-struct log_mark {
-	u8 icon;
-	u16 id;
-	u32 key;
-};
-static struct {
-	char text[160];
-	u32 colour;
-	struct log_mark mark;
-	u16 count;
-} g_hist[4][HIST];
-static u32 g_nhist[4];
-static int g_tab_dirty; /* a tab's page to be made again */
 static u32 g_bags_shown; /* the bag changes the Items page shows */
-/* the next Main log line's mark, taken by hist_add */
-static struct log_mark g_mark;
-/* lines back a key's line is looked for, to take its place */
-#define KEY_REACH 8
-
-/*
- * an action's second result on: a line of its own, not the one its
- * first result took over (its "casting..." line)
- */
-static int g_later_line;
-
-static void hist_add(int which, const char *line, u32 colour)
-{
-	struct log_mark mark = which ? (struct log_mark){ 0 } : g_mark;
-	u32 n = g_nhist[which], k;
-
-	if (g_later_line)
-		mark.key = 0;
-	if (!which)
-		memset(&g_mark, 0, sizeof(g_mark));
-	g_tab_dirty = 1;
-	for (u32 back = 0; mark.key && back < KEY_REACH && back < n; ++back) {
-		k = (n - 1 - back) % HIST;
-		if (g_hist[which][k].mark.key != mark.key)
-			continue;
-		snprintf(g_hist[which][k].text, sizeof(g_hist[which][k].text),
-			 "%s", line);
-		g_hist[which][k].colour = colour;
-		g_hist[which][k].mark = mark;
-		return;
-	}
-	k = (n - 1) % HIST;
-	if (n && !strcmp(g_hist[which][k].text, line) &&
-	    g_hist[which][k].mark.icon == mark.icon) {
-		++g_hist[which][k].count;
-		return;
-	}
-	k = g_nhist[which]++ % HIST;
-	snprintf(g_hist[which][k].text, sizeof(g_hist[which][k].text), "%s",
-		 line);
-	g_hist[which][k].colour = colour;
-	g_hist[which][k].mark = mark;
-	g_hist[which][k].count = 1;
-}
 static u32 g_foe; /* the last we hit or were hit by */
 
 /*
@@ -10248,18 +10167,6 @@ static void add_log(int which, const char *line, u32 colour)
 	show_log(which);
 }
 
-/* the game's colours of chat by its kind: say, shout, tell... */
-static u32 chat_colour(u8 kind)
-{
-	return kind == 1  ? 0xFFA868FFu :
-	       kind == 3  ? 0xFF98D8FFu :
-	       kind == 4  ? 0x78E0FFFFu :
-	       kind == 5  ? 0x98FF98FFu :
-	       kind == 27 ? 0x98FFC8FFu :
-	       kind == 26 ? 0xFFD848FFu :
-			    UI_WHITE;
-}
-
 /* a line said, on the Main tab's log and the chat tabs it belongs to */
 void chat_line(u8 kind, const char *line)
 {
@@ -10284,30 +10191,12 @@ void chat_line(u8 kind, const char *line)
 /* the lines of chat come, with who said them and how */
 static void npc_chat(const struct xi_chat *c);
 
-#define SAID_BY 24 /* a speaker's name over the world, with its end */
-
-/* the game's chat kinds that show no speaker (msg.lua's NS_ ones) */
-static int no_speaker(u8 kind)
+/* our own name, as the server sends it, or NULL before it is known */
+static const char *self_name(void)
 {
-	return (kind >= 13 && kind <= 16) || kind == 28;
-}
-
-/*
- * A server script's NPC line sent to us alone comes in our own name, as
- * "Name : words". 1 for one, with where its words start in *words.
- */
-static int script_line(const struct xi_chat *c, const char **words)
-{
-	const char *sep = strstr(c->text, " : ");
-
-	if (g_zone.self_index >= XI_ENTITIES || !sep ||
-	    sep - c->text >= SAID_BY ||
-	    strncmp(c->name, g_zone.entity[g_zone.self_index].name,
-		    sizeof(c->name)))
-		return 0;
-	if (words)
-		*words = sep + 3;
-	return 1;
+	return g_zone.self_index < XI_ENTITIES ?
+		       g_zone.entity[g_zone.self_index].name :
+		       NULL;
 }
 
 /*
@@ -10355,13 +10244,6 @@ static void chats(void)
 		seen = g_zone.nchats - XI_CHATS;
 	for (; seen < g_zone.nchats; ++seen) {
 		const struct xi_chat *c = &g_zone.chat[seen % XI_CHATS];
-		const char *how = c->kind == 1	? "(shout) " :
-				  c->kind == 3	? "(tell) " :
-				  c->kind == 4	? "(party) " :
-				  c->kind == 5	? "(ls) " :
-				  c->kind == 27 ? "(ls2) " :
-				  c->kind == 26 ? "(yell) " :
-						  "";
 		char line[200];
 
 		/* the game shows nothing a blacklisted player says */
@@ -10375,12 +10257,7 @@ static void chats(void)
 			continue;
 		if (help_line(c))
 			continue;
-		/* a script's line, in our name or none shown: its text alone */
-		if (no_speaker(c->kind) || script_line(c, NULL))
-			snprintf(line, sizeof(line), "%s", c->text);
-		else
-			snprintf(line, sizeof(line), "%s%s: %s", how, c->name,
-				 c->text);
+		chat_text(c, self_name(), line, sizeof(line));
 		logchan_set(logchan_of_kind(c->kind));
 		chat_line(c->kind, line);
 		logchan_set(LOG_SYSTEM);
@@ -10489,7 +10366,7 @@ static void npc_chat(const struct xi_chat *c)
 	const char *words;
 	int npc = 0;
 
-	if (script_line(c, &words)) {
+	if (script_line(c, self_name(), &words)) {
 		snprintf(s->text, sizeof(s->text), "%s", words);
 		snprintf(s->by, sizeof(s->by), "%.*s",
 			 (int)(words - 3 - c->text), c->text);
@@ -12208,38 +12085,6 @@ static void ask_zone(void)
 static int g_kb_full;
 static int tab_page(int tab);
 
-/* a tell's player, set by the target menu's Chat till it is sent */
-static char g_tell_to[16];
-
-/*
- * Where R's line goes, chosen on the Chat tab (chat_mode_next): the
- * game's chat kinds, a tell going to g_tell_name
- */
-static const u8 g_chat_modes[] = { 0, 1, 26, 4, 5, 27, 3 };
-#define CHAT_MODES ((int)sizeof(g_chat_modes))
-static int g_chat_mode;
-static char g_tell_name[16];
-
-static int say_kind(void)
-{
-	int kind = g_chat_modes[g_chat_mode];
-
-	if (g_tell_to[0])
-		return 3;
-	return kind == 3 && !g_tell_name[0] ? 0 : kind;
-}
-
-static const char *say_name(int kind)
-{
-	return kind == 3  ? (g_tell_to[0] ? g_tell_to : g_tell_name) :
-	       kind == 1  ? "shout" :
-	       kind == 26 ? "yell" :
-	       kind == 4  ? "party" :
-	       kind == 5  ? "linkshell" :
-	       kind == 27 ? "linkshell 2" :
-			    "say";
-}
-
 static u32 macro_line(const char *text);
 
 static void say_to(int kind, const char *text)
@@ -12264,14 +12109,7 @@ static void say_to(int kind, const char *text)
 	}
 	xi_zone_say(&g_zone, kind, text);
 	/* the server does not send our own lines back */
-	snprintf(line, sizeof(line), "%s%s: %s",
-		 kind == 1  ? "(shout) " :
-		 kind == 26 ? "(yell) " :
-		 kind == 4  ? "(party) " :
-		 kind == 5  ? "(ls) " :
-		 kind == 27 ? "(ls2) " :
-			      "",
-		 name_of(g_login.character), text);
+	own_line(kind, name_of(g_login.character), text, line, sizeof(line));
 	chat_line((u8)kind, line);
 }
 

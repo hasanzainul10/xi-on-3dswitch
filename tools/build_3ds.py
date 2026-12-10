@@ -205,6 +205,7 @@ def zone(pack=None, chars=None, char=None):
                             ('platforms/3ds/progress.c', flags),
                             ('platforms/3ds/menus.c', flags),
                             ('platforms/3ds/listmove.c', flags),
+                            ('platforms/3ds/chatlog.c', flags),
                             ('platforms/3ds/walk.c', flags),
                             ('platforms/3ds/emote.c', net_flags),
                             ('platforms/3ds/fish.c', flags),

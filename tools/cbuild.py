@@ -28,20 +28,25 @@ def load(name):
     source = os.path.join(HERE, name + '.c')
     built = built_path(name)
     lib = None
+    cc = os.environ.get('CC') or shutil.which('gcc') or shutil.which('cc')
+    if cc and (not os.path.exists(built) or
+               os.path.getmtime(built) < os.path.getmtime(source)):
+        os.makedirs(os.path.dirname(built), exist_ok=True)
+        # built beside it and moved in, as a running tool can hold the
+        # old one open; no fused multiply-adds, so sums round as numpy's
+        fresh = f'{built}.{os.getpid()}'
+        try:
+            subprocess.run([cc, '-O2', '-ffp-contract=off', '-shared',
+                            '-fPIC', '-o', fresh, source], check=True,
+                           capture_output=True)
+            os.replace(fresh, built)
+        except (OSError, subprocess.CalledProcessError):
+            if os.path.exists(fresh):
+                os.remove(fresh)
     try:
-        if (not os.path.exists(built) or
-                os.path.getmtime(built) < os.path.getmtime(source)):
-            cc = (os.environ.get('CC') or shutil.which('gcc') or
-                  shutil.which('cc'))
-            if cc:
-                os.makedirs(os.path.dirname(built), exist_ok=True)
-                # no fused multiply-adds: the sums must round as numpy's
-                subprocess.run([cc, '-O2', '-ffp-contract=off', '-shared',
-                                '-fPIC', '-o', built, source], check=True,
-                               capture_output=True)
         if os.path.exists(built):
             lib = ctypes.CDLL(os.path.abspath(built))
-    except (OSError, subprocess.CalledProcessError):
+    except OSError:
         lib = None
     _LOADED[name] = lib
     return lib

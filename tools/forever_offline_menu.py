@@ -26,6 +26,11 @@ While a character is away, the service looks in on its visit every 20
 seconds, as the launcher does. A friend's invite code holds that
 world's secret, so the 3DS is told only the friends' world names.
 
+With the launcher's character folder on (CO-OP page, "play on another
+PC"), a character back from a trip goes to that folder at once, and
+each character on a trip leaves a <name>.away.json there, so the other
+PCs know their copy is not the one in play.
+
 Hosting (friends visiting this world) runs the kit's own Host, here, for
 the world's own account only: the one the launcher plays with. Its
 first setup, a backup and the Windows Firewall rule, stays with the
@@ -37,6 +42,7 @@ import hashlib
 import importlib
 import json
 import os
+import secrets
 import socketserver
 import sys
 import threading
@@ -52,6 +58,11 @@ MAX_LINE = 4096
 KEEP_SECONDS = 20
 WORLD_SECONDS = 60  # how often the open worlds are asked how they are
 WORLDS_SENT = 8  # the open worlds the 3DS lists
+# In the launcher's character folder (CO-OP page, "play on another PC"):
+# one per character on a trip from this PC, so the other PCs know their
+# copy is not the one being played.
+AWAY_EXT = '.away.json'
+PC_ID = '3ds_pc_id.txt'  # this kit's name in its markers, nothing more
 
 
 class Refused(Exception):
@@ -407,6 +418,7 @@ def do_visit_start(kit, conn, charid, req):
                 (charid,))[0][0]
     host = coop.start_visit(kit.cfg, kit.dir, invite, charid, **words)
     coop.remember_friend(kit.dir, code, host['world'].get('name', ''))
+    mark_trips(kit.cfg, kit.dir, coop.away(kit.cfg))
     row = {'charid': charid, 'name': name, 'host': host}
     return {'visit': visit_row(kit, row)}
 
@@ -417,33 +429,170 @@ def do_visit(kit, conn, accid, what, req):
     if what == 'visit_home':
         done = coop.come_home(kit.cfg, kit.dir, charid,
                               force=bool(req.get('force')))
-        return {'name': done['name'], 'notes': done.get('notes', [])}
-    if what == 'visit_take_back':
+        out = {'name': done['name'], 'notes': done.get('notes', [])}
+    elif what == 'visit_take_back':
         can, why = coop.can_take_back(row['host'])
         if not can:
             raise Refused(why)
-        return {'name': coop.take_back(kit.cfg, kit.dir, charid)['name']}
-    return {'name': coop.cancel_visit(kit.cfg, kit.dir, charid)['name']}
+        out = {'name': coop.take_back(kit.cfg, kit.dir, charid)['name']}
+    else:
+        out = {'name': coop.cancel_visit(kit.cfg, kit.dir, charid)['name']}
+    back_home(kit, charid)
+    return out
+
+
+def sync_folder(cfg):
+    """The launcher's character folder, when its sync is on."""
+    if not cfg.get('char_sync'):
+        return ''
+    return cfg.get('char_sync_dir') or ''
+
+
+def pc_id(kit_dir, make=True):
+    """This kit's own name in the away markers: random, kept in the
+    kit, and sent nowhere else."""
+    path = os.path.join(kit_dir, PC_ID)
+    try:
+        with open(path, encoding='utf-8') as f:
+            found = f.read().strip()
+        if found:
+            return found
+    except OSError:
+        pass
+    if not make:
+        return ''
+    made = secrets.token_hex(8)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(made)
+    return made
+
+
+def read_marker(path):
+    try:
+        with open(path, encoding='utf-8') as f:
+            marker = json.load(f)
+        return marker if isinstance(marker, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def mark_trips(cfg, kit_dir, away):
+    """A marker in the character folder for each of this PC's
+    characters on a trip (away: launcher_coop.away's rows), and none
+    for those back home. The kit's own sync leaves away characters out,
+    so without it another PC's copy looks like the one in play."""
+    folder = sync_folder(cfg)
+    if not folder or not os.path.isdir(folder):
+        return
+    me = pc_id(kit_dir)
+    going = set()
+    for row in away:
+        name = row['name']
+        going.add(name.lower())
+        marker = {'name': name, 'pc': me, 'since': str(row.get('since', '')),
+                  'world': str(((row.get('host') or {}).get('world') or {})
+                               .get('name', ''))}
+        path = os.path.join(folder, name + AWAY_EXT)
+        if read_marker(path) == marker:
+            continue
+        with open(path + '.part', 'w', encoding='utf-8') as f:
+            json.dump(marker, f)
+        os.replace(path + '.part', path)
+    for entry in os.listdir(folder):
+        if not entry.endswith(AWAY_EXT):
+            continue
+        marker = read_marker(os.path.join(folder, entry))
+        if marker and marker.get('pc') == me and \
+                str(marker.get('name', '')).lower() not in going:
+            os.remove(os.path.join(folder, entry))
+
+
+def trips_elsewhere(cfg, kit_dir):
+    """The other PCs' markers: [(name, world)]. Only reads the folder."""
+    folder = sync_folder(cfg)
+    if not folder or not os.path.isdir(folder):
+        return []
+    entries = [e for e in os.listdir(folder) if e.endswith(AWAY_EXT)]
+    if not entries:
+        return []
+    me = pc_id(kit_dir, make=False)
+    found = []
+    for entry in sorted(entries):
+        marker = read_marker(os.path.join(folder, entry))
+        if marker and marker.get('pc') != me:
+            found.append((str(marker.get('name', '')),
+                          str(marker.get('world', '')) or 'another world'))
+    return found
+
+
+def carry_home(kit, charid):
+    """A character just back from a trip goes to the character folder
+    at once, as the launcher's own sync would write it when the world
+    stops. A character whose last file from another PC was refused waits
+    for that sync, which keeps the refused file safe first."""
+    # pylint: disable=protected-access
+    folder = sync_folder(kit.cfg)
+    if not folder:
+        return
+    pp = kit.pp
+    conn = pp.connect(kit.cfg)
+    try:
+        name = rows(conn, 'SELECT charname FROM chars WHERE charid = ?',
+                    (charid,))[0][0]
+        state = pp._sync_state(kit.dir)
+        if state.get(name, {}).get('refused'):
+            return
+        data = pp.save_carry(conn, charid)
+    finally:
+        conn.close()
+    passport = pp.unpack(data)
+    content = pp._fingerprint(
+        json.dumps([passport['tables'], passport.get('squad')],
+                   sort_keys=True).encode('utf-8'))
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name + pp.CARRY_EXT)
+    with open(path + '.part', 'wb') as f:
+        f.write(data)
+    os.replace(path + '.part', path)
+    state[name] = {'mark': pp._fingerprint(data),
+                   'made': int(passport.get('made', 0)), 'content': content}
+    pp._write_sync_state(kit.dir, state)
+    print(f'{name}: saved to the character folder.', flush=True)
+
+
+def back_home(kit, charid):
+    """After a trip ends here: the character to the folder, the markers
+    brought up to date. A failure is only reported: the launcher's own
+    sync writes the character when the world stops."""
+    try:
+        carry_home(kit, charid)
+        mark_trips(kit.cfg, kit.dir, kit.coop.away(kit.cfg))
+    except Exception as e:  # pylint: disable=broad-except
+        print(f'character folder: {type(e).__name__}: {e}', flush=True)
 
 
 def keep_visits(kit):
     """The launcher's look at each visit, for as long as the service
     runs: fresh copies of the character, and its return when the host
     sent it home. A host that stopped taking visitors closes once the
-    last of them fetched its character."""
+    last of them fetched its character. The first look is at once, so a
+    PC that was off gets a fresh copy of a trip played meanwhile."""
     while True:
-        time.sleep(KEEP_SECONDS)
         try:
             with kit.lock:
                 for row in kit.coop.away(kit.cfg):
-                    kit.coop.keep_visit(kit.cfg, kit.dir, row,
-                                        log=lambda s: print(s, flush=True))
+                    done = kit.coop.keep_visit(
+                        kit.cfg, kit.dir, row,
+                        log=lambda s: print(s, flush=True))
+                    if done == 'home':
+                        back_home(kit, row['charid'])
                 host = kit.host
                 if host and host.closing and not host.waiting():
                     host.stop()
                     kit.host = None
         except Exception as e:  # pylint: disable=broad-except
             print(f'keep_visit: {type(e).__name__}: {e}', flush=True)
+        time.sleep(KEEP_SECONDS)
 
 
 def world_cards(kit):

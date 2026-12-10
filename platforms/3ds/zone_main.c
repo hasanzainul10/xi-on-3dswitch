@@ -28547,9 +28547,19 @@ static void title_sign_in(void)
 	}
 	audio_music(xifo_game() ? XIFO_THEME : 0);
 	title_open_menu();
-	if (g_xifo_old)
+	if (g_xifo_old) {
 		snprintf(g_title_said, sizeof(g_title_said), "%s",
 			 "Forever Offline's menus need a newer 3DS app.");
+	} else if (g_xifo_away) {
+		/*
+		 * The home PC keeps the character's home copy locked until
+		 * Come home, which only the home PC can do.
+		 */
+		snprintf(
+			g_title_said, sizeof(g_title_said), "%s",
+			"Progress stays here until you come home with your PC on.");
+		g_title_good = 1;
+	}
 }
 
 /* the profiles page: 0 to play offline, -1 to go on */

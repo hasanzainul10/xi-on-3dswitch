@@ -2298,6 +2298,29 @@ the visit in Visit a world makes it again.
 The friend's world must be one the 3DS can reach: on the same network,
 or at an address the friend opens. The 3DS has no Tailscale.
 
+#### Playing a visit with the PC off
+
+A visit's profile signs in to the friend's world, or The Hub, without
+the home PC. The character is safe there. While it is away, that world
+holds the only live copy, and the home world keeps its own copy locked
+until it comes home. The title screen says so after signing in.
+
+Once the PC is on again, the service looks in on the visit at once and
+keeps a fresh copy. Come home, from the home profile, then brings the
+character's progress back. Coming home needs the PC on.
+
+With the launcher's character folder on (its CO-OP page, "play on
+another PC"), the service also:
+
+- saves the character to the folder as soon as it comes home, as the
+  launcher's own sync would when the world stops;
+- leaves a `<name>.away.json` in the folder while it is away. The other
+  PCs' launchers then say, on PLAY and on their 3DS page, that the
+  character is on a trip from another PC, so nobody plays a stale copy.
+
+The PC's launcher does the same on PLAY with "Let the 3DS play on this
+world" on. With that switch off, the launcher does none of this.
+
 ### Hosting friends
 
 The Forever Offline page's **Co-op** button hosts friends from the 3DS.

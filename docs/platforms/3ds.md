@@ -2145,6 +2145,58 @@ the zone's own music takes over in the game. The song is made again
 only when the MP3 is newer. Like the game's data, it stays on this PC
 and the card.
 
+### From the kit, and over Wi-Fi
+
+`--kit <Forever Offline folder>` fills in the rest of the command from
+the kit:
+
+- the game folder (`ffxi_client_dir`)
+- the client version, from the server's `settings/login.lua`
+- the loader `3.0.0`. The 3DS takes the server's own number when it
+  wants another.
+- the PC's LAN address as the server
+- the kit's song as the theme
+
+When the main set was made from another game build, the kit's data
+goes in set `xifo`. The card's `profiles.txt` gets a profile named
+"XI Forever Offline" for the PC's address.
+
+```
+py -3.12 tools/setup_3ds.py --kit "D:\Games\XI Forever Offline" --sd E:\
+```
+
+`--sd` can be any folder, not only the card. On the same drive as
+`build\3ds` the folder gets hard links, so the 20 GB are not kept twice.
+`tools/card3ds.py` then puts that folder on the 3DS:
+
+```
+py -3.12 tools/card3ds.py drives
+py -3.12 tools/card3ds.py send <folder> --to E:\
+py -3.12 tools/card3ds.py send <folder> --ftp 192.168.1.30
+```
+
+`--ftp` sends to an FTP server on the 3DS, such as ftpd: start it, and
+give the address it shows (port 5000 unless you add another). Both keep a
+list of what they sent in `3ds/xinet/card.json`:
+
+- the next run sends only what changed;
+- a stopped send carries on;
+- a file the folder lost is deleted from the card.
+
+The folder's `profiles.txt` is merged into the card's. Profiles made on
+the 3DS stay, and the kit's profile takes the folder's versions and
+set.
+
+`--json`, on both tools, prints one JSON object a line in place of text,
+for a launcher: steps, notes, progress, and a last `done` or `error`
+event. The top of each tool lists the events. `setup_3ds.py --check
+--json` lists what this PC lacks without building anything.
+
+The service answers `hello` with the oldest 3DS app it serves (`min`).
+When a kit's service is newer than the app, the 3DS still signs in and
+plays, without the Forever Offline pages. Its title page says the menus
+need a newer 3DS app.
+
 ### The Forever Offline pages
 
 `tools/forever_offline_menu.py` gives the 3DS what the kit's launcher

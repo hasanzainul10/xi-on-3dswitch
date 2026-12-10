@@ -45,22 +45,14 @@ import subprocess
 import sys
 import time
 
-DEFAULT_KIT = r'D:\Games\XI Forever Offline'
+from xifo_kit import (DEFAULT_KIT, LOADER, MENU_PORT, client_version,
+                      lan_address, load_kit, sign_in_line)
+
 SERVERS = ['xi_connect', 'xi_world', 'xi_search', 'xi_profile', 'xi_map']
 NO_WINDOW = 0x08000000
 READY_SECONDS = 600
-GAME_VERSION = '30261102_0'
-LOADER = '3.0.0'
-MENU_PORT = 54290
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-
-def load_kit(kit):
-    with open(os.path.join(kit, 'config.json'), encoding='utf-8') as f:
-        cfg = json.load(f)
-    mdb = cfg.get('mariadb_dir') or os.path.join(kit, 'mariadb')
-    port = int(cfg.get('db_port') or 3306)
-    return cfg, mdb, port
 
 
 def answers(port):
@@ -110,13 +102,6 @@ def set_zone_address(cfg, mdb, port, address):
         sys.exit(f'not an address: {address}')
     sql(cfg, mdb, port, f"UPDATE zone_settings SET zoneip = '{address}'")
 
-
-def lan_address():
-    """The address Windows would send from to reach the internet; a UDP
-    socket only picks the route, nothing is sent."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.connect(('192.0.2.1', 9))
-        return s.getsockname()[0]
 
 
 def running(name):
@@ -225,13 +210,6 @@ def stop(procs, *helpers):
         except subprocess.TimeoutExpired:
             p.kill()
 
-
-def sign_in_line(address, user, password, data_set=''):
-    """What the 3DS's Scan QR code reads: the password last, so it may
-    hold a "|". data_set names the card's set of this game build's files
-    (setup_3ds.py --set), empty for the main one."""
-    return '|'.join(('XI3DS2', 'XI Forever Offline', address, GAME_VERSION,
-                     LOADER, data_set, user, password))
 
 
 class Window:
@@ -361,7 +339,8 @@ class Window:
     def ready(self, address):
         self.shown_at = address
         line = sign_in_line(address, self.user.get().strip(),
-                            self.password.get(), self.data_set)
+                            self.password.get(), self.data_set,
+                            client_version(self.cfg))
         self.status['text'] = (f'The world is ready on {address}. On the '
                                '3DS, choose Scan QR code and point the '
                                'camera at this code.')
@@ -457,7 +436,7 @@ def main():
                           '127.0.0.1', logs)
         where = address or 'this PC'
         print(f'\nThe world is ready. Sign in to {where} '
-              f'(client {GAME_VERSION}, loader {LOADER}).')
+              f'(client {client_version(cfg)}, loader {LOADER}).')
         print('Press Enter here to stop the server.')
         input()
         return 0

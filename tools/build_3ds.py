@@ -209,6 +209,8 @@ def zone(pack=None, chars=None, char=None):
                             ('platforms/3ds/target.c', flags),
                             ('platforms/3ds/names.c', flags),
                             ('platforms/3ds/battletext.c', flags),
+                            ('platforms/3ds/commands.c', flags),
+                            ('platforms/3ds/items.c', flags),
                             ('platforms/3ds/walk.c', flags),
                             ('platforms/3ds/emote.c', net_flags),
                             ('platforms/3ds/fish.c', flags),

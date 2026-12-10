@@ -68,6 +68,8 @@
 #include "logchan.h"
 #include "chatlog.h"
 #include "target.h"
+#include "commands.h"
+#include "items.h"
 #include "names.h"
 #include "battletext.h"
 #include "../../third_party/qrcodegen/qrcodegen.h"
@@ -2777,13 +2779,6 @@ static struct rfx_play {
 	float from[3], at[3], t;
 } g_rfx_play[RFX_PLAYS];
 static u32 g_rfx_tick;
-static const u8 *spell_row(u16 id);
-static u16 spell_targets(u16 id);
-static u16 ability_targets(u16 id);
-static const u8 *ability_row(u16 id);
-/* who a spell may target (spellinfo.bin): us, and an enemy */
-#define TARGETS_US 0x01
-#define TARGETS_ENEMY 0x20
 
 static void rfx_forget(struct rfx_spell *r)
 {
@@ -10523,84 +10518,7 @@ static int melee_spark(const struct xi_action *a)
 
 static u64 g_cast_from;
 static u32 g_cast_ms;
-/*
- * When each of our spells can be cast again (osGetTime()): its recast
- * from when it was cast, as the spell's data gives it. The server does
- * not send spells' recasts, and what shortens them is not counted.
- */
-#define SPELLS_KNOWN 1024
-static u64 g_spell_ready[SPELLS_KNOWN];
-
-/* the milliseconds till spell id can be cast again, 0 when it can */
 static u64 g_recasts_shown;
-
-/*
- * Our job abilities' recasts. 0x119 names its timers by the game's
- * recast ids, not by ability: the timer that starts after an ability is
- * used is taken as that ability's (one more than its id; 0 not known).
- */
-static u8 g_ability_timer[1024];
-static u16 g_ability_used;
-static u64 g_ability_used_at, g_recasts_at;
-static u32 g_recasts_seen;
-static u8 g_timer_was[256];
-
-static void ability_used(u16 id)
-{
-	g_ability_used = id;
-	g_ability_used_at = osGetTime();
-}
-
-/* 0x119 taken: a timer new since the last one is the ability's used */
-static void recasts_came(void)
-{
-	u8 running[256] = { 0 };
-
-	if (g_zone.recasts == g_recasts_seen)
-		return;
-	g_recasts_seen = g_zone.recasts;
-	g_recasts_at = osGetTime();
-	for (int i = 0; i < 31; ++i)
-		if (g_zone.recast_left[i])
-			running[g_zone.recast_id[i]] = 1;
-	if (g_ability_used && g_ability_used < 1024 &&
-	    g_recasts_at - g_ability_used_at < 3000)
-		for (int t = 0; t < 256; ++t)
-			if (running[t] && !g_timer_was[t]) {
-				g_ability_timer[g_ability_used] = (u8)(t + 1);
-				g_ability_used = 0;
-				break;
-			}
-	memcpy(g_timer_was, running, sizeof(running));
-}
-
-/* the milliseconds till job ability id can be used again, as known */
-static u32 ability_wait(u16 id)
-{
-	u64 gone = osGetTime() - g_recasts_at;
-
-	const u8 *row = id < 1024 ? ability_row(id) : NULL;
-	int timer = row				     ? row[4] :
-		    id < 1024 && g_ability_timer[id] ? g_ability_timer[id] - 1 :
-						       -1;
-
-	if (timer < 0)
-		return 0;
-	for (int i = 0; i < 31; ++i)
-		if (g_zone.recast_id[i] == timer &&
-		    g_zone.recast_left[i] * 1000u > gone)
-			return (u32)(g_zone.recast_left[i] * 1000u - gone);
-	return 0;
-}
-
-static u32 spell_wait(u16 id)
-{
-	u64 now = osGetTime();
-
-	return id < SPELLS_KNOWN && g_spell_ready[id] > now ?
-		       (u32)(g_spell_ready[id] - now) :
-		       0;
-}
 
 /* our spell begun (its number the value), or stopped */
 static void cast_begun(const struct xi_action *a)
@@ -10638,10 +10556,8 @@ static int actor_part(const struct xi_action *a, u32 me)
 		cast_begun(a);
 	else if (a->category == 4 && a->actor == me)
 		g_cast_from = 0;
-	if (a->category == 4 && a->actor == me && a->arg < SPELLS_KNOWN &&
-	    spell_row((u16)a->arg))
-		g_spell_ready[a->arg] =
-			osGetTime() + spell_row((u16)a->arg)[5] * 250u;
+	if (a->category == 4 && a->actor == me && a->arg < 0x10000)
+		spell_cast((u16)a->arg);
 	if (a->category == 4 && casting(a->actor, 0) >= 0)
 		played = gear_play(a->actor, GEAR_CAST_END);
 	return played;
@@ -11685,36 +11601,6 @@ static void page_leave(void)
 	g_page_top[g_main] = g_main_top;
 }
 
-static const char *const g_jobs[] = {
-	"",    "WAR", "MNK", "WHM", "BLM", "RDM", "THF", "PLD",
-	"DRK", "BST", "BRD", "RNG", "SAM", "NIN", "DRG", "SMN",
-	"BLU", "COR", "PUP", "DNC", "SCH", "GEO", "RUN",
-};
-
-static const char *job_name(u8 job)
-{
-	return job < ARRAY_SIZE(g_jobs) ? g_jobs[job] : "?";
-}
-
-/* the inventory's slots that hold an item, the first (gil) left out */
-static int inventory(u8 *slots)
-{
-	int n = 0;
-
-	for (int i = 1; i < XI_BAG_SLOTS; ++i)
-		if (g_zone.bag[0][i].id)
-			slots[n++] = (u8)i;
-	return n;
-}
-
-static int worn_slot(int bag, int slot)
-{
-	for (int k = 0; k < 16; ++k)
-		if (g_zone.worn[k].slot && g_zone.worn[k].bag == bag &&
-		    g_zone.worn[k].slot == slot)
-			return 1;
-	return 0;
-}
 
 static void main_status(void)
 {
@@ -11738,7 +11624,7 @@ static void main_status(void)
 static void main_items(void)
 {
 	u8 slots[XI_BAG_SLOTS];
-	int n = inventory(slots);
+	int n = inventory(&g_zone, slots);
 
 	printf("Items %d/80\n\n", n);
 	for (int r = 0; r < MAIN_ROWS && g_main_top + r < n; ++r) {
@@ -11746,18 +11632,13 @@ static void main_items(void)
 			&g_zone.bag[0][slots[g_main_top + r]];
 
 		printf("%c%c%.30s", g_main_top + r == g_main_at ? '>' : ' ',
-		       worn_slot(0, slots[g_main_top + r]) ? '*' : ' ',
+		       worn_slot(&g_zone, 0, slots[g_main_top + r]) ? '*' : ' ',
 		       item_name(it->id));
 		if (it->count > 1)
 			printf(" x%lu", (unsigned long)it->count);
 		printf("\n");
 	}
 }
-
-static const char *const g_slot_name[16] = {
-	"Main", "Sub",	"Range", "Ammo", "Head", "Body", "Hands", "Legs",
-	"Feet", "Neck", "Waist", "Ear",	 "Ear",	 "Ring", "Ring",  "Back",
-};
 
 static void main_worn(void)
 {
@@ -11901,14 +11782,14 @@ static void item_row(int k, struct row *r)
 	u8 slots[XI_BAG_SLOTS];
 	const struct xi_item *it;
 
-	inventory(slots);
+	inventory(&g_zone, slots);
 	it = &g_zone.bag[0][slots[k]];
 	snprintf(r->left, sizeof(r->left), "%s", item_name(it->id));
 	r->icon = it->id;
 	if (it->count > 1)
 		snprintf(r->right, sizeof(r->right), "x%lu",
 			 (unsigned long)it->count);
-	if (worn_slot(0, slots[k]) || it->lock == XI_LOCK_LINKSHELL)
+	if (worn_slot(&g_zone, 0, slots[k]) || it->lock == XI_LOCK_LINKSHELL)
 		r->colour = WORN_COLOUR;
 }
 
@@ -11919,7 +11800,7 @@ static u32 g_drop_count;
 static void page_items(void)
 {
 	u8 slots[XI_BAG_SLOTS];
-	int n = inventory(slots);
+	int n = inventory(&g_zone, slots);
 	char count[16], keys[80];
 
 	snprintf(count, sizeof(count), "%d/%d", n,
@@ -12870,7 +12751,7 @@ static int is_crystal(u16 id)
 static int synth_items(u8 *out)
 {
 	u8 slots[XI_BAG_SLOTS];
-	int n = inventory(slots), k = 0;
+	int n = inventory(&g_zone, slots), k = 0;
 
 	for (int i = 0; i < n; ++i)
 		if (!is_crystal(g_zone.bag[0][slots[i]].id))
@@ -12938,7 +12819,7 @@ static void page_synth(void)
 static void synth_next_crystal(void)
 {
 	u8 slots[XI_BAG_SLOTS];
-	int n = inventory(slots), first = -1, pick = -1;
+	int n = inventory(&g_zone, slots), first = -1, pick = -1;
 
 	for (int i = 0; i < n; ++i) {
 		if (!is_crystal(g_zone.bag[0][slots[i]].id))
@@ -16600,7 +16481,7 @@ static void xifo_tick(void)
 
 static int job_of(const char *name)
 {
-	for (size_t j = 1; j < ARRAY_SIZE(g_jobs); ++j)
+	for (size_t j = 1; j < JOB_NAMES; ++j)
 		if (!strcmp(g_jobs[j], name))
 			return (int)j;
 	return 0;
@@ -17607,21 +17488,10 @@ static void cmd_press(void)
 	}
 }
 
-/* the item at slot on entity t, or on us when t is -1 */
-static void item_on(int slot, int t)
-{
-	int us = t < 0;
-	u32 who = us ? g_login.character : g_zone.entity[t].id;
-	u16 index = us ? g_zone.self_index : (u16)t;
-
-	xi_zone_item(&g_zone, who, index, 0, slot);
-	log_line("item %u on %08lx\n", g_zone.bag[0][slot].id, who);
-}
-
 /* the item at slot, on us, or with on_target on the target if there is one */
 static void item_use(int slot, int on_target)
 {
-	item_on(slot, on_target ? g_target : -1);
+	item_on(&g_zone, slot, on_target ? g_target : -1);
 }
 
 static void main_pad(u32 down)
@@ -17635,7 +17505,7 @@ static void main_pad(u32 down)
 	if (g_main == MAIN_PICK)
 		list_picks();
 	n = g_main == MAIN_TOP		? 3 :
-	    g_main == MAIN_ITEMS	? inventory(slots) :
+	    g_main == MAIN_ITEMS	? inventory(&g_zone, slots) :
 	    g_ui && g_main == MAIN_WORN ? 16 :
 	    g_main == MAIN_PICK		? g_npick :
 	    g_main == MAIN_PARTY	? party_rows() :
@@ -18022,89 +17892,6 @@ static int offered(int slot)
 	return -1;
 }
 
-/*
- * The kinds the Magic list is in, by the spell's skill (spellinfo.bin),
- * or for Blue Magic, Geomancy and Trusts by its number
- */
-enum {
-	MAGIC_ALL,
-	MAGIC_HEALING,
-	MAGIC_ENHANCING,
-	MAGIC_ENFEEBLING,
-	MAGIC_ELEMENTAL,
-	MAGIC_DIVINE,
-	MAGIC_DARK,
-	MAGIC_SUMMONING,
-	MAGIC_NINJUTSU,
-	MAGIC_SONGS,
-	MAGIC_BLUE,
-	MAGIC_GEOMANCY,
-	MAGIC_TRUST,
-	MAGIC_OTHER,
-	MAGIC_KINDS
-};
-static const char *const magic_kind_name[MAGIC_KINDS] = {
-	"All",	      "Healing",  "Enhancing", "Enfeebling", "Elemental",
-	"Divine",     "Dark",	  "Summoning", "Ninjutsu",   "Songs",
-	"Blue Magic", "Geomancy", "Trust",     "Other",
-};
-
-/*
- * Abilities' kinds, as the game's Abilities: each a bit table of 0x0AC's
- * and its names' place in abilities.bin. A pet command is used as job
- * ability 512 and its number; traits are only read.
- */
-enum { ABIL_JOB, ABIL_SKILL, ABIL_PET, ABIL_TRAIT, ABIL_KINDS };
-static const char *const ability_kind_name[ABIL_KINDS] = {
-	"Job Abilities", "Weapon Skills", "Pet Commands", "Job Traits"
-};
-static const u16 ability_names_at[ABIL_KINDS] = { 512, 0, 1024, 1536 };
-
-static const u8 *ability_bits(int kind, int *nbits)
-{
-	*nbits = kind == ABIL_TRAIT ? 256 : 512;
-	return kind == ABIL_JOB	  ? g_zone.job_abilities :
-	       kind == ABIL_SKILL ? g_zone.weapon_skills :
-	       kind == ABIL_PET	  ? g_zone.pet_abilities :
-				    g_zone.traits;
-}
-
-static int magic_kind(u16 id)
-{
-	const u8 *r;
-
-	if (id >= 896)
-		return MAGIC_TRUST;
-	if (id >= 768)
-		return MAGIC_GEOMANCY;
-	if (id >= 512)
-		return MAGIC_BLUE;
-	r = spell_row(id);
-	switch (r ? r[7] : 0) {
-	case 32:
-		return MAGIC_DIVINE;
-	case 33:
-		return MAGIC_HEALING;
-	case 34:
-		return MAGIC_ENHANCING;
-	case 35:
-		return MAGIC_ENFEEBLING;
-	case 36:
-		return MAGIC_ELEMENTAL;
-	case 37:
-		return MAGIC_DARK;
-	case 38:
-		return MAGIC_SUMMONING;
-	case 39:
-		return MAGIC_NINJUTSU;
-	case 40:
-	case 41:
-	case 42:
-		return MAGIC_SONGS;
-	default:
-		return MAGIC_OTHER;
-	}
-}
 
 /*
  * The numbers of what we know of one kind; for a trade, the inventory's
@@ -18121,47 +17908,15 @@ static int known(int what, u16 *ids)
 				ids[n++] = (u16)i;
 		return n;
 	}
-	if (what == DO_ABILITY) {
-		int n = 0, nbits;
+	if (what == DO_ABILITY)
+		return known_abilities(&g_zone, g_magic_kind, ids);
+	if (what == DO_MAGIC)
+		return known_magic(&g_zone, g_magic_kind, ids);
+	int n = 0;
 
-		for (int k = 0; k < ABIL_KINDS; ++k) {
-			const u8 *bits = ability_bits(k, &nbits);
-
-			if (g_magic_kind >= 0 && k != g_magic_kind)
-				continue;
-			for (int i = 1; i < nbits; ++i) {
-				if (!((bits[i / 8] >> (i % 8)) & 1))
-					continue;
-				/* while a kind is chosen: the kinds held */
-				if (g_magic_kind < 0) {
-					ids[n++] = (u16)k;
-					break;
-				}
-				ids[n++] = (u16)i;
-			}
-		}
-		return n;
-	}
-	const u8 *bits = what == DO_MAGIC ? g_zone.spells :
-					    g_zone.weapon_skills;
-	int nbits = what == DO_MAGIC ? 1024 : 512, n = 0;
-
-	for (int i = 1; i < nbits; ++i)
-		if ((bits[i / 8] >> (i % 8)) & 1 &&
-		    (what != DO_MAGIC || g_magic_kind <= MAGIC_ALL ||
-		     magic_kind((u16)i) == g_magic_kind))
+	for (int i = 1; i < 512; ++i)
+		if (bit_of(g_zone.weapon_skills, 512, i))
 			ids[n++] = (u16)i;
-	if (what == DO_MAGIC && g_magic_kind < 0) {
-		u8 have[MAGIC_KINDS] = { 0 };
-
-		for (int k = 0; k < n; ++k)
-			have[magic_kind(ids[k])] = 1;
-		have[MAGIC_ALL] = n > 0;
-		n = 0;
-		for (int k = 0; k < MAGIC_KINDS; ++k)
-			if (have[k])
-				ids[n++] = (u16)k;
-	}
 	return n;
 }
 
@@ -18186,15 +17941,11 @@ static const char *known_name(int what, u16 id)
 {
 	if (what == DO_TRADE)
 		return id == 0 ? "Gil" : item_name(g_zone.bag[0][id].id);
-	if (what == DO_MAGIC && g_magic_kind < 0)
-		return id < MAGIC_KINDS ? magic_kind_name[id] : "";
-	if (what == DO_ABILITY && g_magic_kind < 0)
-		return id < ABIL_KINDS ? ability_kind_name[id] : "";
+	if (what == DO_MAGIC)
+		return magic_name(g_magic_kind, id);
 	if (what == DO_ABILITY)
-		return name_in(&g_ability_names,
-			       ability_names_at[g_magic_kind] + id);
-	return what == DO_MAGIC ? name_in(&g_spell_names, id) :
-				  name_in(&g_ability_names, id);
+		return ability_name(g_magic_kind, id);
+	return name_in(&g_ability_names, id);
 }
 
 static int choosing_kind(void);
@@ -18229,8 +17980,9 @@ static void menu_row(int k, struct row *r)
 							     0xB4783CFFu;
 		}
 		if (g_menu_list == DO_ABILITY && !choosing_kind()) {
+			u16 id = g_menu_ids[k];
 			u32 wait = g_magic_kind == ABIL_JOB ?
-					   ability_wait(g_menu_ids[k]) :
+					   ability_wait(&g_zone, id) :
 					   0;
 
 			if (wait)
@@ -18445,17 +18197,7 @@ static void open_menu(void)
  */
 static void use_on(int action, u16 id, int t, int on_us)
 {
-	int us = on_us || t < 0 ||
-		 (action == XI_MAGIC && magic_kind(id) == MAGIC_TRUST);
-
-	if (!us && action != XI_WEAPON_SKILL) {
-		u16 can = action == XI_MAGIC ? spell_targets(id) :
-					       ability_targets(id);
-		int fits = monster(t) ? can & TARGETS_ENEMY :
-					can & ~TARGETS_US & ~TARGETS_ENEMY;
-
-		us = can && !fits && (can & TARGETS_US);
-	}
+	int us = use_on_us(&g_zone, action, id, t, on_us);
 	u32 who = us ? g_login.character : g_zone.entity[t].id;
 	u16 index = us ? g_zone.self_index : (u16)t;
 
@@ -18502,11 +18244,6 @@ static void hotbar_save(void)
 {
 	if (!hb_save(&g_hb, HOTBAR_FILE))
 		log_line("hotbar: %s not written\n", HOTBAR_FILE);
-}
-
-static int bit_of(const u8 *bits, int nbits, int id)
-{
-	return id > 0 && id < nbits && (bits[id / 8] >> (id % 8)) & 1;
 }
 
 /* the first inventory slot that holds item id, or -1 */
@@ -18558,10 +18295,10 @@ static int slot_ready(const struct hb_slot *s, u32 *wait)
 		return bit_of(g_zone.spells, 1024, s->id) && !*wait &&
 		       mp <= g_zone.mp;
 	case HB_ABILITY:
-		*wait = ability_wait(s->id);
+		*wait = ability_wait(&g_zone, s->id);
 		return bit_of(g_zone.job_abilities, 512, s->id) && !*wait;
 	case HB_PET:
-		*wait = ability_wait(s->id + 512);
+		*wait = ability_wait(&g_zone, s->id + 512);
 		return bit_of(g_zone.pet_abilities, 512, s->id) && !*wait;
 	case HB_SKILL:
 		return bit_of(g_zone.weapon_skills, 512, s->id) &&
@@ -18602,7 +18339,8 @@ static void slot_use(const struct hb_slot *s, int t, int on_us)
 	case HB_ITEM:
 		slot = item_slot(s->id);
 		if (slot >= 0) {
-			item_on(slot, !on_us && t >= 0 && in_party(t) ? t : -1);
+			item_on(&g_zone, slot,
+				!on_us && t >= 0 && in_party(t) ? t : -1);
 		} else {
 			snprintf(line, sizeof(line), "You have no %s.",
 				 item_name(s->id));
@@ -18956,7 +18694,7 @@ static void macro_act(const struct hb_cmd *c, int t)
 	if (c->verb == HB_USE) {
 		id = item_named(c->what);
 		if (id >= 0)
-			item_on(id, t);
+			item_on(&g_zone, id, t);
 	} else {
 		while (how[k].verb != c->verb)
 			++k;
@@ -19031,13 +18769,13 @@ static void macro_recast(const char *name)
 		id = known_named(g_zone.job_abilities, 512, &g_ability_names,
 				 512, name);
 		if (id >= 0)
-			wait = ability_wait((u16)id);
+			wait = ability_wait(&g_zone, (u16)id);
 	}
 	if (id < 0) {
 		id = known_named(g_zone.pet_abilities, 512, &g_ability_names,
 				 1024, name);
 		if (id >= 0)
-			wait = ability_wait((u16)(id + 512));
+			wait = ability_wait(&g_zone, (u16)(id + 512));
 	}
 	if (id < 0) {
 		macro_bad("Macro: you have no \"%s\".", name);
@@ -19369,7 +19107,7 @@ static struct hb_slot bind_source(void)
 	struct hb_slot s = menu_slot();
 	u8 slots[XI_BAG_SLOTS];
 
-	if (g_main == MAIN_ITEMS && g_main_at < inventory(slots)) {
+	if (g_main == MAIN_ITEMS && g_main_at < inventory(&g_zone, slots)) {
 		s.kind = HB_ITEM;
 		s.id = g_zone.bag[0][slots[g_main_at]].id;
 	} else if (g_main == MAIN_HOTBAR && g_hb_tab == HB_TAB_MACROS &&
@@ -20030,8 +19768,8 @@ static void presets_pad(u32 down)
 		return;
 	}
 	if (dir) {
-		p->job = (u8)((p->job + ARRAY_SIZE(g_jobs) + dir) %
-			      ARRAY_SIZE(g_jobs));
+		p->job = (u8)((p->job + JOB_NAMES + dir) %
+			      JOB_NAMES);
 		hotbar_save();
 	} else if (down & KEY_Y) {
 		hb_preset_delete(&g_hb, g_main_at);
@@ -21540,7 +21278,7 @@ static int mog_count(void)
 	case DBOX_LIST:
 		return XI_DBOX;
 	case DBOX_PICK:
-		return inventory(g_dbox_inv);
+		return inventory(&g_zone, g_dbox_inv);
 	case LAYOUT_LIST:
 		return furn_list(0);
 	case LAYOUT_PLACE:
@@ -22727,7 +22465,7 @@ static int bazaar_rows(void)
 {
 	u8 slots[XI_BAG_SLOTS];
 
-	return inventory(slots);
+	return inventory(&g_zone, slots);
 }
 
 static void bazaar_row(int k, struct row *r)
@@ -22735,7 +22473,7 @@ static void bazaar_row(int k, struct row *r)
 	u8 slots[XI_BAG_SLOTS];
 	const struct xi_item *it;
 
-	if (k >= inventory(slots))
+	if (k >= inventory(&g_zone, slots))
 		return;
 	it = &g_zone.bag[0][slots[k]];
 	snprintf(r->left, sizeof(r->left), "%s", item_name(it->id));
@@ -22757,7 +22495,7 @@ static void page_bazaar(void)
 static void bazaar_pad(u32 down)
 {
 	u8 slots[XI_BAG_SLOTS];
-	int n = inventory(slots), priced = 0;
+	int n = inventory(&g_zone, slots), priced = 0;
 	SwkbdState kb;
 	char text[16] = "";
 
@@ -25142,7 +24880,8 @@ static void ui_touch(int px, int py)
 	} else if (g_main == MAIN_ITEMS || g_main == MAIN_WORN ||
 		   g_main == MAIN_PICK || g_main >= MAIN_QUESTS) {
 		k = page_row_at(px, py,
-				g_main == MAIN_ITEMS	? inventory(slots) :
+				g_main == MAIN_ITEMS ?
+					inventory(&g_zone, slots) :
 				g_main == MAIN_WORN	? 16 :
 				g_main == MAIN_PICK	? g_npick :
 				g_main == MAIN_PARTY	? party_rows() :
@@ -25773,7 +25512,7 @@ static u16 detail_item(void)
 	    g_menu_ids[g_menu_at])
 		return g_zone.bag[0][g_menu_ids[g_menu_at]].id;
 	if (g_main == MAIN_ITEMS) {
-		n = inventory(slots);
+		n = inventory(&g_zone, slots);
 		return g_main_at < n ? g_zone.bag[0][slots[g_main_at]].id : 0;
 	}
 	if (g_main == MAIN_WORN && g_main_at < 16) {
@@ -25794,53 +25533,8 @@ static u16 detail_item(void)
  * An item's name, what gear it is (its level and jobs) and its
  * description (tools/items3ds.py's descs.bin), where the talk shows
  */
-/*
- * What each spell costs and who learns it (tools/skills3ds.py's
- * spellinfo.bin): records by number, its number and MP (16 bits each),
- * casting time and recast in quarter seconds, element and skill (a byte
- * each), then each job's level (0xFF: never); in "XS3S0002" then who it
- * may target (16 bits), "XS3S0001" not
- */
+/* spellinfo.bin's levels: one for each job */
 #define SPELL_JOBS 24
-static u8 *g_spell_info;
-static size_t g_spell_info_size;
-
-/* a record's bytes: 0 when the file is not one of ours */
-static size_t spell_row_size(void)
-{
-	if (!g_spell_info || g_spell_info_size < 12)
-		return 0;
-	return !memcmp(g_spell_info, "XS3S0002", 8) ? 34 :
-	       !memcmp(g_spell_info, "XS3S0001", 8) ? 32 :
-						      0;
-}
-
-static const u8 *spell_row(u16 id)
-{
-	u32 n, lo = 0, hi;
-	size_t row = spell_row_size();
-
-	if (!row)
-		return NULL;
-	memcpy(&n, g_spell_info + 8, 4);
-	if (12 + (size_t)n * row > g_spell_info_size)
-		return NULL;
-	hi = n;
-	while (lo < hi) {
-		u32 mid = (lo + hi) / 2;
-		const u8 *r = g_spell_info + 12 + row * mid;
-		u16 number;
-
-		memcpy(&number, r, 2);
-		if (number == id)
-			return r;
-		if (number < id)
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	return NULL;
-}
 
 /* 1 when we know spell id, our job or support job has it, and MP enough */
 static int may_cast(u16 id)
@@ -25855,62 +25549,6 @@ static int may_cast(u16 id)
 	return mp <= s->mp_max &&
 	       ((s->job < SPELL_JOBS && r[8 + s->job] <= s->level) ||
 		(s->sub_job < SPELL_JOBS && r[8 + s->sub_job] <= s->sub_level));
-}
-
-/* who spell id may target (TARGETS_ bits), 0 when it is not known */
-static u16 spell_targets(u16 id)
-{
-	const u8 *r = spell_row_size() == 34 ? spell_row(id) : NULL;
-	u16 t = 0;
-
-	if (r)
-		memcpy(&t, r + 32, 2);
-	return t;
-}
-
-/*
- * Each job ability's and pet command's targets and recast timer
- * (tools/skills3ds.py's abilityinfo.bin, "XA3I0001"): records of 6 bytes
- * by the number we use it by, its targets (16 bits), its timer (a byte)
- */
-static u8 *g_ability_info;
-static size_t g_ability_info_size;
-
-static const u8 *ability_row(u16 id)
-{
-	u32 n, lo = 0, hi;
-
-	if (!g_ability_info || g_ability_info_size < 12 ||
-	    memcmp(g_ability_info, "XA3I0001", 8))
-		return NULL;
-	memcpy(&n, g_ability_info + 8, 4);
-	if (12 + (size_t)n * 6 > g_ability_info_size)
-		return NULL;
-	hi = n;
-	while (lo < hi) {
-		u32 mid = (lo + hi) / 2;
-		const u8 *r = g_ability_info + 12 + 6 * mid;
-		u16 number;
-
-		memcpy(&number, r, 2);
-		if (number == id)
-			return r;
-		if (number < id)
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	return NULL;
-}
-
-static u16 ability_targets(u16 id)
-{
-	const u8 *r = ability_row(id);
-	u16 t = 0;
-
-	if (r)
-		memcpy(&t, r + 2, 2);
-	return t;
 }
 
 /* the spell under the Magic list's cursor, or 0 */
@@ -29358,7 +28996,7 @@ int main(void)
 			g_status_shown = g_zone.status_changes;
 			show_main();
 		}
-		recasts_came();
+		recasts_came(&g_zone);
 		macro_tick();
 		hotbar_job();
 		/* the lists' recasts, each second they count down */

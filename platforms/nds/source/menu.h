@@ -10,8 +10,14 @@
 #include <stdint.h>
 
 bool menu_open(void);
-/* X opens it; the D-pad, A, B and touches work it while it is open */
-void menu_input(uint32_t down, int touch_x, int touch_y);
+struct xi_zone;
+
+/*
+ * X opens it; the D-pad, A, B, Y and touches work it while it is open.
+ * z is NULL before we are in a zone. Returns down without the buttons
+ * it took.
+ */
+uint32_t menu_input(struct xi_zone *z, uint32_t down, int touch_y);
 void menu_draw(void);
 
 #endif

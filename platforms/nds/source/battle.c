@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <nds.h>
 
 #include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
+#include "../../3ds/commands.h"
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "battle.h"
@@ -45,6 +47,32 @@ static void table(struct names *t, const char *name)
 		log_line("%s: not read\n", path);
 }
 
+/* a file of the data folder read whole into the heap, or NULL */
+static u8 *whole(const char *name, size_t *size)
+{
+	char path[64];
+	u8 *bin = NULL;
+	FILE *f;
+	long n;
+
+	snprintf(path, sizeof(path), "%s/%s", data_dir(), name);
+	f = fopen(path, "rb");
+	if (f && !fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0 &&
+	    !fseek(f, 0, SEEK_SET)) {
+		bin = malloc(n);
+		if (bin && fread(bin, 1, n, f) != (size_t)n) {
+			free(bin);
+			bin = NULL;
+		}
+		*size = bin ? (size_t)n : 0;
+	}
+	if (f)
+		fclose(f);
+	if (!bin)
+		log_line("%s: not read\n", path);
+	return bin;
+}
+
 void battle_init(void)
 {
 	char path[64];
@@ -60,6 +88,8 @@ void battle_init(void)
 	table(&g_jp_names, "jobpoints.bin");
 	snprintf(path, sizeof(path), "%s/items.bin", data_dir());
 	open_far_names(&item_names, path);
+	g_spell_info = whole("spellinfo.bin", &g_spell_info_size);
+	g_ability_info = whole("abilityinfo.bin", &g_ability_info_size);
 }
 
 const char *item_name(u16 id)
@@ -220,6 +250,9 @@ static void actions(struct xi_zone *z)
 
 		if (a->category == 1 && !a->later)
 			swing(a->actor);
+		if (a->category == 4 && a->actor == self_id() &&
+		    a->arg < 0x10000)
+			spell_cast((u16)a->arg);
 		if (a->category == 12 && !a->message) {
 			/* a shot begun says nothing: its result (2) does */
 		} else if (action_message(a, &b, line, sizeof(line))) {
@@ -270,6 +303,7 @@ void battle_poll(struct xi_zone *z)
 		face_target(z);
 	basics(z);
 	actions(z);
+	recasts_came(z);
 }
 
 int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,

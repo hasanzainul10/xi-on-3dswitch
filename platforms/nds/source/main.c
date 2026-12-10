@@ -518,11 +518,12 @@ int main(void)
 		if (down & KEY_TOUCH)
 			touchRead(&touch);
 		tabs_input(down, touch.px, touch.py);
-		chat_input(z, down);
 		if (!chat_typing())
-			menu_input(down, touch.px, touch.py);
+			down = menu_input(z && z->logged_in ? z : NULL, down,
+					  touch.py);
+		chat_input(z, down);
 		layer = 0;
-		if (!chat_typing() && !menu_open())
+		if (!chat_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
 		if (menu_open())
@@ -574,7 +575,7 @@ int main(void)
 		hud_draw();
 
 		frames++;
-		if (down || g_tab_dirty || !(frames & 15)) {
+		if (keysDown() || g_tab_dirty || !(frames & 15)) {
 			g_tab_dirty = 0;
 			near = npc_near(cx, cy, 24);
 			draw_tab(z, fps, (int)walk_ms, cx, cy, room, near);

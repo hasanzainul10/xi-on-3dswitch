@@ -87,7 +87,14 @@ void main() {
 
 @functools.lru_cache(maxsize=1)
 def context():
-    ctx = moderngl.create_standalone_context(require=330)
+    """The one OpenGL context of the process, and the character
+    program. It is 4.3 where the driver has it, for compute shaders
+    (tools/gpu_map.py), else 3.3: the tools share it, as moderngl
+    draws in the context used last."""
+    try:
+        ctx = moderngl.create_standalone_context(require=430)
+    except Exception:  # pylint: disable=broad-except
+        ctx = moderngl.create_standalone_context(require=330)
     program = ctx.program(vertex_shader=VERTEX, fragment_shader=FRAGMENT)
     return ctx, program
 

@@ -67,6 +67,8 @@ import scipy.spatial
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gpu_map  # noqa: E402  pylint: disable=wrong-import-position
+import gpu_raster  # noqa: E402  pylint: disable=wrong-import-position
 import map_nds  # noqa: E402  pylint: disable=wrong-import-position
 
 # the game's y grows downward: up is -y
@@ -185,25 +187,48 @@ def middle(floors, row, col):
     return (floors.x0 + col + 0.5, floors.z0 + row + 0.5)
 
 
-def look(floors, walls, cells):
-    """Which cells are covered, and which enclosed."""
+def covered_of(floors, walls, cells, gpu):
+    """Which cells are covered: on the GPU, all at once, when gpu."""
+    if gpu:
+        grid = gpu_map.covered(walls.tris, floors.levels,
+                               (floors.x0, floors.z0), COVER_LOW,
+                               COVER_HIGH)
+        rows, cols, ks = (cells[:, i].astype(int) for i in range(3))
+        return grid[rows, cols, ks]
     covered = np.zeros(len(cells), bool)
+    for i, (row, col, _, h) in enumerate(cells):
+        x, z = middle(floors, row, col)
+        covered[i] = hits(walls.near(x, z, 0),
+                          np.array([[x, h - COVER_LOW, z]]),
+                          np.array([[x, h - COVER_HIGH, z]]))[0]
+    return covered
+
+
+def look(floors, walls, cells, segments=None):
+    """Which cells are covered, and which enclosed. segments
+    (gpu_map.Segments) tests on the GPU, None on the CPU.
+    """
+    covered = covered_of(floors, walls, cells, segments is not None)
     enclosed = np.zeros(len(cells), bool)
     half = np.sqrt(0.5)
     dirs = np.array([(1, 0), (0, 1), (-1, 0), (0, -1),
                      (half, half), (-half, half), (-half, -half),
                      (half, -half)])
-    for i, (row, col, _, h) in enumerate(cells):
-        x, z = middle(floors, row, col)
-        up = hits(walls.near(x, z, 0), np.array([[x, h - COVER_LOW, z]]),
-                  np.array([[x, h - COVER_HIGH, z]]))
-        covered[i] = up[0]
-        if not covered[i]:
-            continue
-        tris = walls.near(x, z, WALLS_REACH)
-        a = np.tile([x, h - CHEST, z], (8, 1))
-        b = a + np.c_[dirs[:, 0], np.zeros(8), dirs[:, 1]] * WALLS_REACH
-        enclosed[i] = hits(tris, a, b).sum() >= WALLS_AROUND
+    ways = np.c_[dirs[:, 0], np.zeros(8), dirs[:, 1]] * WALLS_REACH
+    inside = np.nonzero(covered)[0]
+    starts = np.c_[floors.x0 + cells[inside, 1] + 0.5,
+                   cells[inside, 3] - CHEST,
+                   floors.z0 + cells[inside, 0] + 0.5]
+    if segments is not None:
+        a = np.repeat(starts, 8, axis=0)
+        b = a + np.tile(ways, (len(inside), 1))
+        count = segments.hits(a, b).reshape(-1, 8).sum(axis=1)
+        enclosed[inside] = count >= WALLS_AROUND
+        return covered, enclosed
+    for i, a in zip(inside, starts):
+        tris = walls.near(a[0], a[2], WALLS_REACH)
+        a = np.tile(a, (8, 1))
+        enclosed[i] = hits(tris, a, a + ways).sum() >= WALLS_AROUND
     return covered, enclosed
 
 
@@ -224,13 +249,13 @@ def passable(floors, walls, cells, i, j):
     return False
 
 
-def links_of(floors, walls, cells, covered):
+def links_of(floors, walls, cells, covered, segments=None):
     """The ways (i, j) from each covered cell to its neighbours on one
-    level, covered or not.
+    level, covered or not. segments as look()'s.
     """
     index = {(int(r), int(c), int(k)): i
              for i, (r, c, k, _) in enumerate(cells)}
-    links = []
+    pairs = []
     for i in np.nonzero(covered)[0]:
         r, c = int(cells[i, 0]), int(cells[i, 1])
         for dr, dc in ((1, 0), (0, 1), (-1, 0), (0, -1)):
@@ -238,13 +263,25 @@ def links_of(floors, walls, cells, covered):
                 j = index.get((r + dr, c + dc, k))
                 if (j is not None and
                         abs(cells[j, 3] - cells[i, 3]) <
-                        map_nds.SAME_LEVEL and
-                        passable(floors, walls, cells, i, j)):
-                    links.append((i, j))
-    return np.array(links, np.int64).reshape(-1, 2)
+                        map_nds.SAME_LEVEL):
+                    pairs.append((i, j))
+    pairs = np.array(pairs, np.int64).reshape(-1, 2)
+    if segments is None:
+        keep = [passable(floors, walls, cells, i, j) for i, j in pairs]
+        return pairs[np.array(keep, bool)] if len(pairs) else pairs
+    i, j = pairs[:, 0], pairs[:, 1]
+    # a wall at both heights blocks the way
+    blocked = np.ones(len(pairs), bool)
+    for up in (KNEE, HEAD):
+        a = np.c_[floors.x0 + cells[i, 1] + 0.5, cells[i, 3] - up,
+                  floors.z0 + cells[i, 0] + 0.5]
+        b = np.c_[floors.x0 + cells[j, 1] + 0.5, cells[j, 3] - up,
+                  floors.z0 + cells[j, 0] + 0.5]
+        blocked &= segments.hits(a, b)
+    return pairs[~blocked]
 
 
-def join(floors, walls, cells, covered, enclosed):
+def join(floors, walls, cells, covered, enclosed, segments=None):
     """Groups the cells that are covered and enclosed into rooms:
     neighbours on one level with no wall between them. Each room then
     grows GROW steps into covered cells it opens onto: a nook, or the
@@ -252,7 +289,7 @@ def join(floors, walls, cells, covered, enclosed):
     room, -1 for none, and the links.
     """
     inside = covered & enclosed
-    links = links_of(floors, walls, cells, covered)
+    links = links_of(floors, walls, cells, covered, segments)
     n = len(cells)
     both = inside[links[:, 0]] & inside[links[:, 1]]
     graph = scipy.sparse.coo_matrix(
@@ -309,15 +346,16 @@ def grow(room, links):
     return room
 
 
-def find_rooms(tris, floors):
+def find_rooms(tris, floors, gpu=False):
     """The zone's rooms: a list of dicts with each room's level (the
     game's y, its median), squares [(x, z)...] and box [x0, z0, x1, z1]
     in whole yalms.
     """
     walls = Walls(tris)
     cells = cells_of(floors)
-    covered, enclosed = look(floors, walls, cells)
-    room, links = join(floors, walls, cells, covered, enclosed)
+    segments = gpu_map.Segments(tris, BUCKET) if gpu else None
+    covered, enclosed = look(floors, walls, cells, segments)
+    room, links = join(floors, walls, cells, covered, enclosed, segments)
     way = links[room[links[:, 1]] != room[links[:, 0]]]
     rooms = []
     for n in range(room.max() + 1 if len(room) else 0):
@@ -438,6 +476,8 @@ class Footprint:
     square's floor height (outside the room, the nearest square's).
     """
 
+    cval = -RING - 2
+
     def __init__(self, room, floors):
         sq = np.array(room['squares'])
         self.x0, self.z0 = sq.min(axis=0) - RING - 2
@@ -474,7 +514,7 @@ class Footprint:
         """
         return scipy.ndimage.map_coordinates(
             self.field, [z - self.z0 - 0.5, x - self.x0 - 0.5], order=1,
-            mode='constant', cval=-RING - 2)
+            mode='constant', cval=self.cval)
 
 
 class RoomScene(map_nds.Scene):
@@ -506,6 +546,7 @@ class RoomScene(map_nds.Scene):
         self.foot = Footprint(room, floors)
         self.hide = room.get('hide', [])
         doors = np.array(room.get('doors', []), float).reshape(-1, 2)
+        self.door_points = doors
         self.doors = scipy.spatial.cKDTree(doors) if len(doors) else None
 
     def triangle(self, t, x, y, layers):
@@ -540,8 +581,9 @@ class RoomScene(map_nds.Scene):
         return keep, keep & (above > top - CAP)
 
 
-def draw_room(zone, floors, info, room, supersample):
-    """Draws a room. Returns its picture (RGBA), depths (as
+def draw_room(zone, floors, info, room, supersample, gpu=None):
+    """Draws a room, on the GPU when gpu is a dict for gpu_map's shared
+    state. Returns its picture (RGBA), depths (as
     tools/map_nds.py's chunks), its place on the map and its near depth.
     """
     view = argparse.Namespace(scale=info['scale'], pitch=info['pitch'],
@@ -561,7 +603,7 @@ def draw_room(zone, floors, info, room, supersample):
     sy = -(box @ up) * info['scale']
     left, top = int(np.floor(sx.min())), int(np.floor(sy.min()))
     w, h = int(np.ceil(sx.max())) - left, int(np.ceil(sy.max())) - top
-    colour, depth, cap = fine(scene, left, top, w, h, supersample)
+    colour, depth, cap = fine(scene, left, top, w, h, supersample, gpu)
     seen = np.isfinite(depth)
     # pieces cut loose from the room go
     pieces, count = scipy.ndimage.label(seen)
@@ -598,16 +640,26 @@ def draw_room(zone, floors, info, room, supersample):
     return rgba, steps, at, near_depth
 
 
-def fine(scene, left, top, w, h, k):
+def fine(scene, left, top, w, h, k, gpu=None):
     """Draws k times as fine and shrinks, a pixel taking the colour of
     the fine pixels drawn in it, not the sky's. A pixel is drawn where
     half its fine ones are, and is a cap where half its drawn ones are.
     Returns colours (h, w, 3), depths (inf where nothing is) and caps.
     """
-    scene.sx, scene.sy = scene.sx * k, scene.sy * k
-    (colour, depth), (_, cap_depth) = scene.draw(left * k, top * k,
-                                                 w * k, h * k, 1)
-    scene.sx, scene.sy = scene.sx / k, scene.sy / k
+    if gpu is not None and (~scene.unlit).any():
+        drawn = gpu_map.MapScene(scene, k, (
+            map_nds.ALPHA_TEST, map_nds.BLENDED, map_nds.ALPHA_REF,
+            map_nds.SKY, RoomScene.LAYERS), gpu)
+        drawn.room(scene.foot, (scene.cut, scene.rim, CAP, WALLS_OUT,
+                                OUTSIDE_BELOW, BELOW, scene.hide,
+                                scene.door_points, DOOR, SPAN))
+        (colour, depth), (_, cap_depth) = drawn.draw_fine(left, top, w, h)
+        drawn.release()
+    else:
+        scene.sx, scene.sy = scene.sx * k, scene.sy * k
+        (colour, depth), (_, cap_depth) = scene.draw(left * k, top * k,
+                                                     w * k, h * k, 1)
+        scene.sx, scene.sy = scene.sx / k, scene.sy / k
     seen = np.isfinite(depth)
     cap = seen & (cap_depth <= depth + 1e-6)
 
@@ -628,6 +680,7 @@ def draw_rooms(args, rooms, floors):
     with open(os.path.join(args.map, 'map.json'), encoding='utf-8') as f:
         info = json.load(f)
     zone = map_nds.read_dump(args.dump)
+    gpu = {} if not args.cpu and gpu_raster.available() else None
     folder = os.path.join(args.out, 'rooms')
     os.makedirs(folder, exist_ok=True)
     pictures = []
@@ -635,7 +688,7 @@ def draw_rooms(args, rooms, floors):
         if args.room and n + 1 != args.room:
             continue
         rgba, steps, at, near = draw_room(zone, floors, info, room,
-                                          args.supersample)
+                                          args.supersample, gpu)
         Image.fromarray(rgba, 'RGBA').save(os.path.join(folder,
                                                         f'{n + 1}.png'))
         Image.fromarray(steps).save(os.path.join(folder,
@@ -681,6 +734,8 @@ def parse_args(argv=None):
                    'them')
     p.add_argument('--room', type=int, help='draw only room N')
     p.add_argument('--supersample', type=int, default=2)
+    p.add_argument('--cpu', action='store_true',
+                   help='find and draw rooms on the CPU even when the GPU can')
     return p.parse_args(argv)
 
 
@@ -696,7 +751,9 @@ def main():
             rooms = json.load(f)
     else:
         tris, _, _, _, mats, _ = map_nds.read_dump(args.dump)
-        rooms = find_rooms(tris[mats != map_nds.BLENDED], floors)
+        rooms = find_rooms(tris[mats != map_nds.BLENDED], floors,
+                           not args.cpu and gpu_raster.available() and
+                           gpu_map.computes())
         os.makedirs(args.out, exist_ok=True)
         with open(found, 'w', encoding='utf-8') as f:
             json.dump(rooms, f)

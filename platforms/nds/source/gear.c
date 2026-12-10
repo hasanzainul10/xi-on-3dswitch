@@ -9,8 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "data.h"
 #include "gear.h"
 #include "lz11.h"
+#include "motion.h"
 
 #define SLOTS 6
 #define CACHED 48
@@ -18,6 +20,8 @@
 #define SIZE 64
 /* where a file's motions, then its views' places, start */
 #define MOTIONS_AT 40
+/* a motion's entry: its name, frames, a pad byte and its cycle (ms) */
+#define ENTRY 8
 #define PIECE_HEAD 10
 #define PIECES 64
 /* an outline's shade: its neighbour's colour times this, over 256 */
@@ -37,14 +41,8 @@ struct piece {
 	int depth, slot;
 };
 
-static char folder[64];
 static struct file cache[CACHED];
 static unsigned int ticks;
-
-void gear_open(const char *dir)
-{
-	snprintf(folder, sizeof(folder), "%s", dir);
-}
 
 static int u16_at(const uint8_t *p)
 {
@@ -61,16 +59,16 @@ static bool sane(const uint8_t *d, long len)
 {
 	int motions, views = 0, i;
 
-	if (len < MOTIONS_AT || memcmp(d, "XNG1", 4))
+	if (len < MOTIONS_AT || memcmp(d, "XNG2", 4))
 		return false;
 	motions = d[4];
-	if (len < MOTIONS_AT + 4 * motions)
+	if (len < MOTIONS_AT + ENTRY * motions)
 		return false;
 	for (i = 0; i < motions; i++)
-		views += d[MOTIONS_AT + 4 * i] * DRAWN;
-	if (len < MOTIONS_AT + 4 * motions + 4 * (views + 1))
+		views += d[MOTIONS_AT + ENTRY * i + 4] * DRAWN;
+	if (len < MOTIONS_AT + ENTRY * motions + 4 * (views + 1))
 		return false;
-	return u32_at(d + MOTIONS_AT + 4 * motions + 4 * views) <=
+	return u32_at(d + MOTIONS_AT + ENTRY * motions + 4 * views) <=
 	       (uint32_t)len;
 }
 
@@ -79,7 +77,7 @@ static void load(struct file *f)
 	char path[96];
 	FILE *in;
 
-	snprintf(path, sizeof(path), "%s/g/%d/%d/%d.bin", folder, f->race,
+	snprintf(path, sizeof(path), "%s/g/%d/%d/%d.bin", data_dir(), f->race,
 		 f->slot, f->model);
 	in = fopen(path, "rb");
 	if (!in)
@@ -140,9 +138,22 @@ bool gear_ready(const struct gear_look *look)
 	return true;
 }
 
+/* A motion's place in a file's table, -1 when the file lacks it. */
+static int entry_of(const struct file *f, int motion)
+{
+	return motion_find(f->data + MOTIONS_AT, f->data[4], ENTRY, motion);
+}
+
+static int frames_at(const struct file *f, int entry)
+{
+	return f->data[MOTIONS_AT + ENTRY * entry + 4];
+}
+
 static int frames_in(const struct file *f, int motion)
 {
-	return motion < f->data[4] ? f->data[MOTIONS_AT + 4 * motion] : 0;
+	int e = entry_of(f, motion);
+
+	return e < 0 ? 0 : frames_at(f, e);
 }
 
 int gear_frames(const struct gear_look *look, int motion)
@@ -152,18 +163,28 @@ int gear_frames(const struct gear_look *look, int motion)
 	return f ? frames_in(f, motion) : 0;
 }
 
+int gear_cycle_ms(const struct gear_look *look, int motion)
+{
+	const struct file *f = file_of(look->race, 0, look->face);
+	int e = f ? entry_of(f, motion) : -1;
+
+	if (e < 0 || !frames_at(f, e))
+		return 0;
+	return u16_at(f->data + MOTIONS_AT + ENTRY * e + 6);
+}
+
 /* A view's first byte (how many pieces), or NULL when it is not there. */
 static const uint8_t *view(const struct file *f, int motion, int frame,
 			   int facing, const uint8_t **end)
 {
-	const uint8_t *places = f->data + MOTIONS_AT + 4 * f->data[4];
+	const uint8_t *places = f->data + MOTIONS_AT + ENTRY * f->data[4];
 	uint32_t at, stop;
-	int k = 0, i;
+	int e = entry_of(f, motion), k = 0, i;
 
-	if (frame >= frames_in(f, motion))
+	if (e < 0 || frame >= frames_at(f, e))
 		return NULL;
-	for (i = 0; i < motion; i++)
-		k += frames_in(f, i) * DRAWN;
+	for (i = 0; i < e; i++)
+		k += frames_at(f, i) * DRAWN;
 	k += frame * DRAWN + facing;
 	at = u32_at(places + 4 * k);
 	stop = u32_at(places + 4 * k + 4);

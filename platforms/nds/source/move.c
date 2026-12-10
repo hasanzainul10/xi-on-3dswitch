@@ -6,8 +6,10 @@
  * must not go up or down a cliff. Doors are not handled yet.
  */
 #include <math.h>
+#include <stdio.h>
 
 #include "../../3ds/collide.h"
+#include "data.h"
 #include "move.h"
 
 /* FFXI's up is -y. */
@@ -24,7 +26,10 @@
 
 bool move_open(int zone)
 {
-	return col_zone(zone, UP);
+	char path[64];
+
+	snprintf(path, sizeof(path), "%s/zones/%d.col", data_dir(), zone);
+	return col_file(path, UP);
 }
 
 /* Ground h at x, z, heading dx, dz, that is the top or foot of a cliff. */

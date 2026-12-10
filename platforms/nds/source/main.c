@@ -5,7 +5,9 @@
  * the screen marks the middle.
  *
  * With a login file (net.h) it plays on the server instead: the view
- * follows our character, the D-pad walks, and other players show.
+ * follows our character, the D-pad walks, and the players, NPCs and
+ * monsters the server tells of show. Each zone the server moves us to
+ * is opened from the data folder (data.h).
  */
 #include <math.h>
 #include <stdio.h>
@@ -14,14 +16,16 @@
 #include <nds.h>
 
 #include "../../3ds/walk.h"
+#include "data.h"
 #include "gear.h"
+#include "lines.h"
 #include "map.h"
 #include "move.h"
 #include "net.h"
 #include "npc.h"
 
-#define ZONE_ID 235
-#define ZONE "nitro:/maps/235"
+/* the zone the viewer shows offline */
+#define OFFLINE_ZONE 235
 /* the zoom (256 for 1) in a room: 512 is twice as close */
 #define INDOOR_ZOOM 256
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
@@ -120,21 +124,43 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
 	return hypotf(z->pos[0] - x, z->pos[2] - w);
 }
 
+/* The motion a character holds while it stands, by its status. */
+static int standing(int status)
+{
+	switch (status) {
+	case 1:
+		return MOTION_BATTLE;
+	case 2:
+	case 3:
+		return MOTION_DEAD;
+	case 33:
+		return MOTION_REST;
+	default:
+		return MOTION_IDLE;
+	}
+}
+
 /*
  * A character's motion for going pace yalms a second, and its phase
- * (0 to 1) moved on by dt seconds. base is its motion speed base.
+ * (0 to 1) moved on by dt seconds. base is its motion speed base, and
+ * still the motion it holds while it stands. The motion's length comes
+ * from its layers (look) when they are there, else from its sprite.
  */
-static int gait(float pace, int base, int sprite, float dt, float *phase)
+static int gait(float pace, int base, int still, int sprite,
+		const struct gear_look *look, float dt, float *phase)
 {
-	float rate;
+	float rate = 1;
 	int motion, ms;
 
-	if (pace < 0.05f) {
-		*phase = 0;
-		return NPC_IDLE;
-	}
-	motion = walk_walks(pace, base, &rate) ? NPC_WALK : NPC_RUN;
-	ms = npc_cycle_ms(sprite, motion);
+	if (pace < 0.05f)
+		motion = still;
+	else if (walk_walks(pace, base, &rate))
+		motion = MOTION_WALK;
+	else
+		motion = MOTION_RUN;
+	ms = look && gear_ready(look) ? gear_cycle_ms(look, motion) : 0;
+	if (!ms)
+		ms = npc_cycle_ms(sprite, motion);
 	if (ms)
 		*phase = fmodf(*phase + dt * 1000 * rate / ms, 1.0f);
 	return motion;
@@ -147,15 +173,15 @@ static void to_fixed(const float pos[3], int32_t out[3])
 }
 
 /*
- * A player's race, face and armour, or NULL. NPCs have whole sprites of
- * their own, drawn for their Look.
+ * The race, face and armour of a player or an NPC dressed as one, or
+ * NULL.
  */
 static const struct gear_look *look_of(const struct xi_entity *e,
 				       struct gear_look *look)
 {
 	int i;
 
-	if (!e->seen || e->kind != XI_PLAYER)
+	if (!e->seen || (e->kind != XI_PLAYER && e->kind != XI_DRESSED))
 		return NULL;
 	look->race = e->race;
 	look->face = e->look[0];
@@ -165,43 +191,57 @@ static const struct gear_look *look_of(const struct xi_entity *e,
 }
 
 /*
+ * The sprite of a character the server tells of, for when the layers
+ * of its Look are not all there; -1 for none.
+ */
+static int sprite_of(const struct xi_entity *e)
+{
+	if (e->kind == XI_MODEL)
+		return npc_model_sprite(e->model);
+	return npc_sprite(e->race, e->kind == XI_DRESSED ? e->look : NULL);
+}
+
+/*
  * Puts us and the characters the server tells of among the sprites: its
- * players, and NPCs dressed as players. pace is how fast we went this
- * frame, in yalms a second. The others are drawn between the places the
- * server gives (walk.c).
+ * players, NPCs dressed as players, and NPCs and monsters of a model.
+ * pace is how fast we went this frame, in yalms a second. The others
+ * are drawn between the places the server gives (walk.c).
  */
 static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float phases[XI_ENTITIES], our_phase;
 	struct gear_look look;
+	const struct gear_look *dress = NULL;
 	int32_t at[3];
 	int i, motion, sprite;
 
 	to_fixed(z->pos, at);
 	sprite = npc_sprite(net_race(), NULL);
-	motion = gait(pace, z->speed_base, sprite, dt, &our_phase);
-	npc_add(z->login->character, at, z->yaw, sprite,
-		z->self_index < XI_ENTITIES ?
-			look_of(&z->entity[z->self_index], &look) :
-			NULL,
-		motion, (uint16_t)(our_phase * 65535), NULL);
+	if (z->self_index < XI_ENTITIES)
+		dress = look_of(&z->entity[z->self_index], &look);
+	motion = gait(pace, z->speed_base, standing(z->status), sprite, dress,
+		      dt, &our_phase);
+	npc_add(z->login->character, at, z->yaw, sprite, dress, motion,
+		(uint16_t)(our_phase * 65535), NULL);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
 		float place[3], their_pace;
 
-		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED) ||
+		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED &&
+		     e->kind != XI_MODEL) ||
 		    !e->seen || e->hidden || e->id == z->login->character)
 			continue;
-		/* the sprite, for when the Look's layers are not all there */
-		sprite = npc_sprite(e->race,
-				    e->kind == XI_DRESSED ? e->look : NULL);
+		sprite = sprite_of(e);
+		dress = look_of(e, &look);
+		if (sprite < 0 && !dress)
+			continue;
 		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
 		place[2] = place[1];
 		place[1] = e->pos[1];
 		to_fixed(place, at);
-		motion =
-			gait(their_pace, e->speed_base, sprite, dt, &phases[i]);
-		npc_add(e->id, at, e->yaw, sprite, look_of(e, &look), motion,
+		motion = gait(their_pace, e->speed_base, standing(e->status),
+			      sprite, dress, dt, &phases[i]);
+		npc_add(e->id, at, e->yaw, sprite, dress, motion,
 			(uint16_t)(phases[i] * 65535), e->name);
 	}
 }
@@ -241,6 +281,24 @@ static void shade_vblank(void)
 	REG_BLDY = BLDY_EVY(dark);
 }
 
+/*
+ * Opens a zone's map, NPCs and collision from the data folder, in
+ * place of the zone's open.
+ */
+static void open_zone(int zone)
+{
+	char dir[64];
+
+	snprintf(dir, sizeof(dir), "%s/maps/%d", data_dir(), zone);
+	if (map_open(dir))
+		printf("no map for zone %d\n", zone);
+	if (npc_open(dir))
+		printf("no NPCs in zone %d\n", zone);
+	if (!move_open(zone))
+		printf("no collision for zone %d\n", zone);
+	lines_open(zone);
+}
+
 /* A step of the zoom toward its mark, a sixth of the way each frame. */
 static int zoom_toward(int zoom, int mark)
 {
@@ -255,7 +313,7 @@ int main(void)
 {
 	struct xi_zone *z = NULL;
 	int x, y, cx, cy, depth, frames = 0, fps = 0, shown = 0, room = 0;
-	int zoom = 256;
+	int zoom = 256, zone = 0;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
 
@@ -263,19 +321,16 @@ int main(void)
 	printf("XI DS\n");
 	if (!nitroFSInit(NULL))
 		stop("NitroFS did not start");
-	if (map_open(ZONE))
-		stop("no map in " ZONE);
-	gear_open("nitro:");
-	if (npc_open(ZONE))
-		printf("no NPCs in " ZONE "\n");
-	if (!move_open(ZONE_ID))
-		printf("no collision in zones/%d.col\n", ZONE_ID);
+	printf("data in %s\n", data_dir());
 	if (net_configured()) {
 		z = net_start();
 		if (!z)
 			stop("Could not play online");
 		npc_show_listed(false);
 		npc_ghost(z->login->character);
+	} else {
+		zone = OFFLINE_ZONE;
+		open_zone(zone);
 	}
 	map_project(start, &cx, &cy, &depth);
 
@@ -306,11 +361,16 @@ int main(void)
 				xi_zone_logout(z);
 			if (!net_poll())
 				stop("The zone ended");
+			if (z->zone && z->zone != zone) {
+				zone = z->zone;
+				open_zone(zone);
+			}
 			if (z->logged_in) {
 				uint64_t t = xi_ms();
 
 				went = walk(z, held, dt);
 				walk_ms = xi_ms() - t;
+				lines_check(z);
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);

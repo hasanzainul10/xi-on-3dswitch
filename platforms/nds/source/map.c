@@ -103,6 +103,45 @@ static int32_t s32_at(const uint8_t *p)
 	return (int32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
 }
 
+/* Lets go of the zone's map and rooms: a map with no chunks is left. */
+static void close_map(void)
+{
+	int i;
+
+	for (i = 0; i < nrooms; i++)
+		free(rooms[i].squares);
+	free(rooms);
+	rooms = NULL;
+	nrooms = 0;
+	free(room_data);
+	room_data = NULL;
+	shown = 0;
+	free(present);
+	present = NULL;
+	cols = rows = 0;
+	for (i = 0; i < 4; i++) {
+		slots[i].col = slots[i].row = INT32_MIN;
+		slots[i].loaded = false;
+	}
+}
+
+/* Sets up the two layers, once: a zone change keeps them. */
+static void open_layers(void)
+{
+	static bool done;
+
+	if (done)
+		return;
+	done = true;
+	bg_map = bgInit(2, BgType_Bmp8, BgSize_B8_512x512, 0, 0);
+	bg_roof = bgInit(3, BgType_Bmp8, BgSize_B8_512x512, 16, 0);
+	bgWrapOn(bg_map);
+	bgWrapOn(bg_roof);
+	next.step = 256;
+	bgSetPriority(bg_map, 3);
+	bgSetPriority(bg_roof, 2);
+}
+
 int map_open(const char *dir)
 {
 	char path[96];
@@ -110,11 +149,15 @@ int map_open(const char *dir)
 	uint8_t *data;
 	int i, cells;
 
+	open_layers();
+	close_map();
 	snprintf(folder, sizeof(folder), "%s", dir);
 	snprintf(path, sizeof(path), "%s/map.bin", dir);
 	data = read_file(path, &len);
-	if (!data || len < 554 || memcmp(data, "XNM1", 4))
+	if (!data || len < 554 || memcmp(data, "XNM1", 4)) {
+		free(data);
 		return -1;
+	}
 	scale = u16_at(data + 4);
 	for (i = 0; i < 9; i++)
 		axes[i] = (int16_t)u16_at(data + 6 + 2 * i);
@@ -125,24 +168,22 @@ int map_open(const char *dir)
 	cols = (int16_t)u16_at(data + 36);
 	rows = (int16_t)u16_at(data + 38);
 	cells = cols * rows;
-	if (len < 554 + (size_t)cells)
+	if (len < 554 + (size_t)cells) {
+		free(data);
+		cols = rows = 0;
 		return -1;
+	}
 	for (i = 0; i < 256; i++)
 		BG_PALETTE[i] = u16_at(data + 42 + 2 * i);
 	BG_PALETTE[0] = 0;
 	present = malloc(cells);
+	if (!present) {
+		free(data);
+		cols = rows = 0;
+		return -1;
+	}
 	memcpy(present, data + 554, cells);
 	free(data);
-
-	bg_map = bgInit(2, BgType_Bmp8, BgSize_B8_512x512, 0, 0);
-	bg_roof = bgInit(3, BgType_Bmp8, BgSize_B8_512x512, 16, 0);
-	bgWrapOn(bg_map);
-	bgWrapOn(bg_roof);
-	next.step = 256;
-	bgSetPriority(bg_map, 3);
-	bgSetPriority(bg_roof, 2);
-	for (i = 0; i < 4; i++)
-		slots[i].col = slots[i].row = INT32_MIN;
 	open_rooms();
 	return 0;
 }

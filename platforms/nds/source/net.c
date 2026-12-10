@@ -2,7 +2,7 @@
 /*
  * Playing on a server: DSWiFi's connection, then the 3DS client's xinet
  * for the sign-in and the zone. The zone's Huffman table, compress.dat,
- * comes from NitroFS like the maps.
+ * comes from the data folder (data.h) like the maps.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +12,7 @@
 #include <dswifi9.h>
 #include <nds.h>
 
+#include "data.h"
 #include "net.h"
 
 #define VERSION "30251227_0"
@@ -62,9 +63,12 @@ bool net_configured(void)
 static bool load_huffman(void)
 {
 	static uint8_t table[2048];
-	FILE *f = fopen("nitro:/compress.dat", "rb");
+	char path[64];
+	FILE *f;
 	bool ok;
 
+	snprintf(path, sizeof(path), "%s/compress.dat", data_dir());
+	f = fopen(path, "rb");
 	if (!f)
 		return false;
 	ok = fread(table, 1, sizeof(table), f) == sizeof(table);
@@ -79,7 +83,7 @@ struct xi_zone *net_start(void)
 	uint32_t ip;
 
 	if (!load_huffman()) {
-		printf("No compress.dat in NitroFS\n");
+		printf("No compress.dat in %s\n", data_dir());
 		return NULL;
 	}
 	printf("Wi-Fi...\n");

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: MIT
+#include <string.h>
+
+#include "motion.h"
+
+/* each motion's name in the files: a held pose plays its middle part */
+static const char names[MOTIONS][4] = {
+	"idl", "wlk", "run", "btl", "ded", "cor", "ma1", "si1",
+};
+
+int motion_find(const uint8_t *table, int count, int stride, int motion)
+{
+	int i;
+
+	if (motion < 0 || motion >= MOTIONS)
+		return -1;
+	for (i = 0; i < count; i++) {
+		if (!memcmp(table + i * stride, names[motion], 4))
+			return i;
+	}
+	return -1;
+}

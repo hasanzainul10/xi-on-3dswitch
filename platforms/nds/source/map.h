@@ -9,8 +9,9 @@
 #define MAP_FAR INT32_MAX
 
 /*
- * Loads a zone's map.bin from tools/mappack_nds.py and sets up the two
- * background layers: BG2 for the map, BG3 for its roofs. 0 on success.
+ * Loads a zone's map.bin from tools/mappack_nds.py in place of the map
+ * open, on two background layers: BG2 for the map, BG3 for its roofs.
+ * 0 on success. On failure the layers stay empty.
  */
 int map_open(const char *dir);
 

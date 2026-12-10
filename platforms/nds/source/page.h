@@ -13,6 +13,12 @@
 
 #include "../../3ds/page.h"
 
+/*
+ * The sub screen's VRAM, banks H and I (48 KB): the console's font and
+ * its lit copy from 0, the keyboard's tiles from 16 KB (chat.c), the
+ * console's map at 32 KB and the keyboard's from 34 KB.
+ */
+#define PAGE_MAP_BASE 16
 #define PAGE_COLS 32
 #define TAB_ROWS 21
 
@@ -31,6 +37,8 @@ void page_text(int row, int col, const char *text, uint32_t colour,
  * and R for the 3DS's ZL and ZR. page_list() shows its keys there.
  */
 void page_keys(const char *keys);
+/* the console's layer, as bgInitSub() names it */
+int page_bg(void);
 /*
  * a character of the console's font: an 8 x 8 tile at 4 bits a pixel,
  * 1 where it is drawn and 0 elsewhere

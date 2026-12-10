@@ -15,8 +15,10 @@
 #include <filesystem.h>
 #include <nds.h>
 
+#include "../../3ds/chatlog.h"
 #include "../../3ds/walk.h"
 #include "data.h"
+#include "chat.h"
 #include "gear.h"
 #include "hud.h"
 #include "lines.h"
@@ -47,7 +49,9 @@ static void setup_video(void)
 	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
 	videoSetModeSub(MODE_0_2D);
 	vramSetBankH(VRAM_H_SUB_BG);
+	vramSetBankI(VRAM_I_SUB_BG_0x06208000);
 	page_init();
+	chat_init();
 }
 
 static void stop(const char *why)
@@ -341,13 +345,12 @@ static void no_row(int k, struct row *r)
 static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 		     int room, const char *near)
 {
-	const char *hint = "X menu  SELECT tab";
+	const char *hint = "Y chat  X menu  SELECT tab";
 
 	page_clear(0, TAB_ROWS);
 	switch (tab_shown()) {
 	case TAB_LOG:
-		page_list("Log", NULL, 0, 0, 0, no_row, "No messages yet.",
-			  NULL);
+		chat_draw();
 		break;
 	case TAB_MENU:
 		menu_draw();
@@ -364,7 +367,10 @@ static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 		draw_info(z, fps, walk_ms, cx, cy, room, near);
 		break;
 	}
-	tabs_draw(hint);
+	if (chat_typing())
+		page_clear(chat_rows(), 24);
+	else
+		tabs_draw(hint);
 }
 
 static const char *our_name(const struct xi_zone *z)
@@ -384,12 +390,11 @@ static void hud_sample(uint32_t held, int frames)
 					      "Berserk" };
 	static const bool ready[4] = { true, true, false, true };
 	static const char *const said[] = {
-		"Testone : Hello, Bastok!",
-		"Brunhilde : Welcome to my shop.",
-		"You obtain a Bronze Sword.",
+		"Testone: Hello, Bastok!",
+		"(party) Brunhilde: Welcome to my shop.",
+		"(ls) Cid: The airship is ready.",
 	};
-	static const uint32_t said_colour[] = { 0xFFFFFFFFu, 0x8CE296FFu,
-						0xFFD870FFu };
+	static const u8 kinds[] = { 0, 4, 5 };
 
 	hud_me("Testone", 1234, 80, 456, 50, 1500);
 	hud_target("Brunhilde", 100, 0x88D8FFFFu);
@@ -397,7 +402,7 @@ static void hud_sample(uint32_t held, int frames)
 	hud_label("Brunhilde", SCREEN_WIDTH / 2, 70);
 	hud_slots(held & (KEY_L | KEY_R) ? slots : NULL, ready);
 	if (frames % 180 == 1)
-		hud_log(said[frames / 180 % 3], said_colour[frames / 180 % 3]);
+		chat_line(kinds[frames / 180 % 3], said[frames / 180 % 3]);
 }
 
 /* A step of the zoom toward its mark, a sixth of the way each frame. */
@@ -461,13 +466,15 @@ int main(void)
 		if (down & KEY_TOUCH)
 			touchRead(&touch);
 		tabs_input(down, touch.px, touch.py);
-		menu_input(down, touch.px, touch.py);
+		chat_input(z, down);
+		if (!chat_typing())
+			menu_input(down, touch.px, touch.py);
 		if (menu_open())
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		if (z) {
 			int32_t at[3];
 
-			if (down & KEY_START)
+			if (down & KEY_START && !chat_typing())
 				xi_zone_logout(z);
 			if (!net_poll())
 				stop("The zone ended");
@@ -481,6 +488,7 @@ int main(void)
 				went = walk(z, held, dt);
 				walk_ms = xi_ms() - t;
 				lines_check(z);
+				chat_poll(z);
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
@@ -509,7 +517,8 @@ int main(void)
 		hud_draw();
 
 		frames++;
-		if (down || !(frames & 15)) {
+		if (down || g_tab_dirty || !(frames & 15)) {
+			g_tab_dirty = 0;
 			near = npc_near(cx, cy, 24);
 			draw_tab(z, fps, (int)walk_ms, cx, cy, room, near);
 		}

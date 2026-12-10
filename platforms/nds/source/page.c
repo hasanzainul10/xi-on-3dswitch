@@ -4,10 +4,10 @@
  * the libnds console. A row takes two lines: its left text, then its
  * right text at the end of the second, so eight rows fill the tab.
  *
- * Colours are 0xRRGGBBAA as on the 3DS. Each of the console's 16
- * palettes holds one text colour (entry 1) and the lit row's colour
- * (entry 2). The font is copied once with its empty pixels lit, and a
- * lit row is drawn in that copy.
+ * Colours are 0xRRGGBBAA as on the 3DS. Palettes 1 to 15 each hold one
+ * text colour (entry 1) and the lit row's colour (entry 2). Palette 0
+ * is the keyboard's (chat.c). The font is copied once with its empty
+ * pixels lit, and a lit row is drawn in that copy.
  */
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +28,7 @@
 
 static PrintConsole *con;
 static u16 *map, first, lit_first;
+/* the colour of each palette, from palette 1 */
 static u16 shown_rgb[16];
 static int colours;
 
@@ -55,14 +56,14 @@ static void lit_font(void)
 
 void page_init(void)
 {
-	con = consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 15, 0,
-			  false, true);
+	con = consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256,
+			  PAGE_MAP_BASE, 0, false, true);
 	map = con->fontBgMap;
 	lit_font();
-	shown_rgb[0] = RGB15(31, 31, 31);
-	colours = 1;
-	BG_PALETTE_SUB[1] = shown_rgb[0];
-	BG_PALETTE_SUB[2] = LIT_RGB;
+	shown_rgb[1] = RGB15(31, 31, 31);
+	colours = 2;
+	BG_PALETTE_SUB[16 + 1] = shown_rgb[1];
+	BG_PALETTE_SUB[16 + 2] = LIT_RGB;
 }
 
 static u16 to_rgb15(uint32_t c)
@@ -88,9 +89,9 @@ static int distance(u16 a, u16 b)
 static int palette(uint32_t colour)
 {
 	u16 c = to_rgb15(colour);
-	int i, best = 0;
+	int i, best = 1;
 
-	for (i = 0; i < colours; i++)
+	for (i = 1; i < colours; i++)
 		if (shown_rgb[i] == c)
 			return i;
 	if (colours < 16) {
@@ -99,7 +100,7 @@ static int palette(uint32_t colour)
 		BG_PALETTE_SUB[colours * 16 + 2] = LIT_RGB;
 		return colours++;
 	}
-	for (i = 1; i < 16; i++)
+	for (i = 2; i < 16; i++)
 		if (distance(shown_rgb[i], c) < distance(shown_rgb[best], c))
 			best = i;
 	return best;
@@ -116,6 +117,11 @@ static u16 cell(char ch, int pal, bool lit)
 	return (u16)((lit ? lit_first : first) + c) | (u16)(pal << 12);
 }
 
+int page_bg(void)
+{
+	return con->bgId;
+}
+
 const u16 *page_glyph(char ch)
 {
 	return con->fontBgGfx + (cell(ch, 0, false) & 0x3FF) * 16;
@@ -123,7 +129,7 @@ const u16 *page_glyph(char ch)
 
 void page_clear(int from, int to)
 {
-	u16 blank = cell(' ', 0, false);
+	u16 blank = cell(' ', 1, false);
 	int i;
 
 	for (i = from * 32; i < to * 32; i++)

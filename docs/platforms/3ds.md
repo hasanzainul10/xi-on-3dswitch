@@ -2327,6 +2327,31 @@ started and the 3DS's service running. There are two ways:
   profile on the card, signed in to once.
 - X on the visit in the home profile's Visit a world.
 
+Come home from the visit's profile:
+
+```
+3DS (on "<char> @ The Hub")      home PC's service (54290)      The Hub
+---------------------------      -------------------------      -------
+A on Come home
+| the home profile on the card
+| (its server = this one's home)
+|   none: "This visit's home profile is not on this 3DS."
+|-- hello ----------------------> answers?
+|   no answer: "Your PC isn't answering: turn it on and press
+|   PLAY." The trip stays as it is.
+|-- visits (home sign-in) ------> this account's trips
+|   the one with this profile's guest login
+|   none: "Your PC has no visit for this profile."
+|-- visit_home -----------------> come_home --- go_home ------> last copy
+|                                 merged at home <-------------
+|                                 folder on: <name>.xichar saved,
+|                                 <name>.away.json removed
+|   things held there: "A again: without them"
+|<- ok -------------------------
+the visit's profile forgotten, signed in at home:
+"<name> is home."
+```
+
 In the game, the Forever Offline page's Co-op says to log out and use
 Come home on the title menu.
 

@@ -99,7 +99,8 @@ class Views:
     def __init__(self, args, look, frames, only=None):
         self.ch = sprite_nds.Character(
             args.game, args.image, args.race, look, args.motion,
-            sprite_nds.profile_of(args.proportions, args.race))
+            sprite_nds.profile_of(args.proportions, args.race),
+            getattr(args, 'kind', None))
         if only is not None:
             keep_tris(self.ch, (self.ch.slot == only) | (self.ch.cls == 0))
         self.full = sprite_nds.render_full(self.ch, args, frames)

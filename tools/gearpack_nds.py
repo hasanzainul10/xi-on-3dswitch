@@ -1,32 +1,40 @@
 """Packs gear layers for the NDS client, which puts players together
 from them.
 
-  py -3.12 tools/gearpack_nds.py <game folder> <looks file> <out folder>
-      [--image <FFXiMain>] [--jobs N]
+  py -3.12 tools/gearpack_nds.py <game folder> <parts file> <out folder>
+      [--image <FFXiMain>] [--jobs N] [--battle]
 
-<looks file> has a line a character: its race, face, and head, body,
-hands, legs and feet models (the low 12 bits of each Look word), as
-numbers with spaces between. Lines starting with # are left out. Each
-race, slot and model the lines name is drawn once, by
-tools/gearsprites_nds.py's rule: the slot's model on a race with every
-other armour slot empty, keeping the pixels where the model is in
-front, split by material class. Weapons show only in battle, which the
-client does not draw yet, so they are left out.
+<parts file> has a line a part: its race, slot (0 the face to 8 the
+ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
+its Look word), as numbers with spaces between. A line of seven numbers
+is a character instead: its race, face, and head, body, hands, legs and
+feet models. Lines starting with # are left out. Each part is drawn
+once, by tools/gearsprites_nds.py's rule: the slot's model on a race
+with every other armour slot empty, keeping the pixels where the model
+is in front, split by material class.
 
-<out>/g/<race>/<slot>/<model>.bin, little-endian, a slot 0 (the face)
-to 5 (the feet):
-  "XNG1", how many motions (u8, a pad byte), the classes this model hides
+A part's motions come in files of their own, so the client loads only
+what it plays:
+
+  <out>/g/<race>/<slot>/<model>.bin  STILL, every motion out of battle
+      (not for weapons, which show only in battle)
+  <out>/g/<race>/<slot>/<model>.k<kind>.bin  BATTLE, as a main hand of
+      that battle kind (tools/gear3ds.py battle_kind) holds them: with
+      --battle, for every kind a part of armour, a weapon for its own
+
+A file, little-endian:
+  "XNG2", how many motions (u8, a pad byte), the classes this model hides
   on the others (u16, a bit each), 16 colours (BGR555; 0 is unused),
-  then for each of tools/npcpack_nds.py's MOTIONS: its frames (u8, a
-  pad byte) and how long one cycle takes (u16, ms). Then where each
-  view starts (u32 from the file's start), motion by motion, frame by
-  frame, facing by facing (the five of sprite_nds.DRAWN), and where the
-  last ends. A view is how many pieces it has (u8), then each piece:
-  its class (u8), its box on the 64 x 64 canvas (x, y, w, h: u8 each),
-  a pad byte, its depth (s16, 1/256 yalm, larger is farther), its
-  pixels' length (u16), and its pixels: LZ11 of 4-bit colour indexes,
-  row by row, each row a whole number of bytes, the left pixel low.
-  The feet are at (32, 56), as in the NPC sprites.
+  then each motion: its name (4 bytes, NUL padded), its frames (u8, 0
+  when the part has none, a pad byte) and how long one cycle takes (u16,
+  ms). Then where each view starts (u32 from the file's start), motion by
+  motion, frame by frame, facing by facing (the five of
+  sprite_nds.DRAWN), and where the last ends. A view is how many pieces
+  it has (u8), then each piece: its class (u8), its box on the 64 x 64
+  canvas (x, y, w, h: u8 each), a pad byte, its depth (s16, 1/256 yalm,
+  larger is farther), its pixels' length (u16), and its pixels: LZ11 of
+  4-bit colour indexes, row by row, each row a whole number of bytes,
+  the left pixel low. The feet are at (32, 56), as in the NPC sprites.
 
 Layers are made from your own game files. Keep them on your own device.
 """
@@ -39,25 +47,39 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
 import gearsprites_nds  # noqa: E402  pylint: disable=wrong-import-position
 import lz11  # noqa: E402  pylint: disable=wrong-import-position
 import npcpack_nds  # noqa: E402  pylint: disable=wrong-import-position
 import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 
-SLOTS = range(6)
+ARMOUR = range(6)
+WEAPONS = range(6, 9)
 FACE = 0
+# the motions out of battle and in it, and how many frames each is cut
+# into: a held pose 1, a short move 2 to 4, a walk or run 8
+STILL = (('idl', 1), ('wlk', 8), ('run', 8), ('ded', 4), ('cor', 1),
+         ('ma0', 2), ('ma1', 4), ('ma2', 2), ('si0', 3), ('si1', 1),
+         ('si2', 3), ('lo0', 3), ('lo1', 1), ('lo2', 3))
+BATTLE = (('btl', 2), ('at0', 4), ('at1', 4), ('at2', 4), ('in', 3),
+          ('ot', 3), ('brn', 8))
+KINDS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 127)
 
 
 def needed(path):
-    """The (race, slot, model) the looks file names, sorted."""
+    """The (race, slot, model) the parts file names, sorted."""
     out = set()
     with open(path, encoding='utf-8') as f:
         for line in f:
             if not line.strip() or line.lstrip().startswith('#'):
                 continue
-            race, *models = (int(w, 0) for w in line.split())
-            for slot, model in zip(SLOTS, models):
+            words = [int(w, 0) for w in line.split()]
+            if len(words) == 3:
+                out.add((words[0], words[1], words[2] & 0xfff))
+                continue
+            race, *models = words
+            for slot, model in zip(ARMOUR, models):
                 out.add((race, slot, model & 0xfff))
     return sorted(out)
 
@@ -69,7 +91,8 @@ def views_of(args, race, slot, model, motion, count):
     look = gearsprites_nds.reference_of([1] + [0] * 8)
     look[slot] = model if slot == FACE else slot << 12 | model
     args.motion = motion
-    ch = sprite_nds.Character(args.game, args.image, race, look, motion)
+    ch = sprite_nds.Character(args.game, args.image, race, look, motion,
+                              kind=args.kind)
     count = max(1, min(count, ch.frames))
     frames = [round(i * ch.frames / count) for i in range(count)]
     views = gearsprites_nds.Views(args, look, frames, slot)
@@ -95,19 +118,27 @@ def piece_bytes(cls, img, at, depth, colours):
 
 
 def draw(job):
-    """A (race, slot, model)'s file bytes."""
-    game, image, race, slot, model = job
+    """A (race, slot, model)'s file bytes for its motions, as a main
+    hand of battle kind holds them; None for a part the game lacks."""
+    game, image, race, slot, model, motions, kind = job
     args = sprite_nds.parse_args([game, '--race', str(race), '--look',
                                   '1,0,0,0,0,0,0,0,0', '--image', image])
+    args.kind = kind
     parts, heads, hides = [], [], 0
-    for name, count in npcpack_nds.MOTIONS:
-        views, frames, ms = views_of(args, race, slot, model, name, count)
+    for name, count in motions:
+        try:
+            views, frames, ms = views_of(args, race, slot, model, name,
+                                         count)
+        except SystemExit:
+            parts.append(({}, [], 0))
+            heads.append((name, 0, 0))
+            continue
         layers = gearsprites_nds.slot_layers(views, slot)
         eyes = []
         if slot == FACE:
             eyes = sprite_nds.eye_spots(views.ch, args, frames, views.full)
         parts.append((layers, eyes, len(frames)))
-        heads.append((len(frames), ms))
+        heads.append((name, len(frames), ms))
         for h in views.ch.hides.get(xifiles.SLOTS[slot], []):
             for c in gearsprites_nds.char3ds.HIDES.get(h, ()):
                 hides |= 1 << c
@@ -146,8 +177,11 @@ def draw(job):
     pal = [0] * 16
     for (r, g, b), i in colours.items():
         pal[i] = r | g << 5 | b << 10
-    out = b'XNG1' + struct.pack('<BxH16H', len(heads), hides, *pal)
-    for count, ms in heads:
+    if not any(count for _, count, _ in heads):
+        return job, None
+    out = b'XNG2' + struct.pack('<BxH16H', len(heads), hides, *pal)
+    for name, count, ms in heads:
+        out += name.encode('ascii').ljust(4, b'\0')
         out += struct.pack('<BxH', count, ms)
     at = len(out) + 4 * (len(views_out) + 1)
     for v in views_out:
@@ -165,21 +199,50 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--image', default=xifiles.IMAGE)
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
+    ap.add_argument('--battle', action='store_true',
+                    help='draw the battle motions, a file a weapon kind')
     args = ap.parse_args()
-    jobs = [(args.game, args.image, race, slot, model)
-            for race, slot, model in needed(args.looks)
-            if not os.path.exists(os.path.join(
-                args.out, 'g', str(race), str(slot), f'{model}.bin'))]
+    todo = []
+    kinds_of = {}
+    for race, slot, model in needed(args.looks):
+        if not args.battle:
+            if slot not in WEAPONS:
+                todo.append((race, slot, model, STILL, None, ''))
+            continue
+        if slot in WEAPONS:
+            if race not in kinds_of:
+                kinds_of[race] = gear3ds.battle_kinds(
+                    xifiles.Files(args.game), xifiles.Client(args.image),
+                    race)
+            kinds = kinds_of[race]
+            own = [kinds[model]] if model < len(kinds) else []
+        else:
+            own = KINDS
+        todo += [(race, slot, model, BATTLE, k, f'.k{k}') for k in own]
+    jobs = [(args.game, args.image, race, slot, model, motions, kind)
+            for race, slot, model, motions, kind, tail in todo
+            if not os.path.exists(path_of(args.out, race, slot, model,
+                                          tail))]
+    tails = {(r, s, m, k): t for r, s, m, _, k, t in todo}
+    made = 0
     with multiprocessing.Pool(args.jobs) as pool:
         for n, (job, data) in enumerate(pool.imap_unordered(draw, jobs)):
-            _, _, race, slot, model = job
-            folder = os.path.join(args.out, 'g', str(race), str(slot))
-            os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, f'{model}.bin'), 'wb') as f:
-                f.write(data)
+            _, _, race, slot, model, _, kind = job
+            path = path_of(args.out, race, slot, model,
+                           tails[(race, slot, model, kind)])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            # an empty file says the part is not in the game
+            with open(path, 'wb') as f:
+                f.write(data or b'')
+            made += bool(data)
             print(f'{n + 1}/{len(jobs)}: race {race} slot {slot} '
-                  f'model {model}, {len(data)} bytes', flush=True)
-    print(f'{args.out}: {len(jobs)} layers drawn')
+                  f'model {model} kind {kind}, '
+                  f'{len(data) if data else 0} bytes', flush=True)
+    print(f'{args.out}: {made} of {len(jobs)} layers drawn')
+
+
+def path_of(out, race, slot, model, tail):
+    return os.path.join(out, 'g', str(race), str(slot), f'{model}{tail}.bin')
 
 
 if __name__ == '__main__':

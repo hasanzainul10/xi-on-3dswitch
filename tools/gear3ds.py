@@ -443,15 +443,12 @@ def job_emote(files, base_number, job):
             for k in range(3)]
 
 
-def extra_file(files, client, race):
-    """A race's extra motions (EXTRA), which the console reads one at a
-    time when one first plays: EXTRA_MAGIC, the count, then each
-    motion's name (3 letters and a 0), where it starts and its bytes,
-    then the motions as race_file's, in LAYERS from their names' digit
-    (0 the legs, 1 the body, 2 the arms when armed)."""
+def extra_motions(files, client, race):
+    """A race's extra motions (EXTRA) by name, each its layers from
+    their names' digit (0 the legs, 1 the body, 2 the arms when armed),
+    in the order extra_file() writes them."""
     base_number = client.race_files[race]
-    skel = skeleton_of(read(files.path(base_number)))
-    names, blobs = [], []
+    out = {}
     for k in EXTRA:
         path = files.path(base_number + k)
         if not path or not os.path.exists(path):
@@ -460,13 +457,11 @@ def extra_file(files, client, race):
         found = sorted({n[:3] for _, n, typ, _ in xidat.chunks(data)
                         if typ == 0x2b and len(n) == 4})
         for name in found:
-            if name in names or name.startswith(EXTRA_SKIP):
+            if name in out or name.startswith(EXTRA_SKIP):
                 continue
             layers = [_motion(data, f'{name}{layer}') for layer in (0, 1, 2)]
-            if not any(layers):
-                continue
-            names.append(name)
-            blobs.append(motion_blob(skel, layers + [None]))
+            if any(layers):
+                out[name] = layers
     first = read(files.path(base_number))
     rod = read(files.path(rod_number(race)))
     more = [('rx2', [_motion(first, f'rx2{layer}') for layer in (0, 1, 2)])]
@@ -484,8 +479,45 @@ def extra_file(files, client, race):
              for k in range(1, RIDE_SETS + 1) for m in RIDE_MOTIONS]
     for name, layers in more:
         if layers and any(layers):
-            names.append(name)
-            blobs.append(motion_blob(skel, layers + [None]))
+            out[name] = layers
+    return out
+
+
+def own_motions(files, client, race):
+    """Every motion of a race's own files, as race_file() and
+    extra_motions() find them, by name, each its layers (legs, body,
+    arms): dying and dead, casting, resting, logging out (lo0 to lo2),
+    synthesis, then the extras. The battle files' motions are not here.
+    """
+    base_number = client.race_files[race]
+    base = read(files.path(base_number))
+    datas = [base] + [read(files.path(base_number + k))
+                      for _, k in LAYERS[1:]]
+    out = {}
+    for name in LAST + CAST + REST:
+        layers = [_motion(d, f'{name}{layer}') or
+                  _motion(base, f'{name}{layer}')
+                  for d, (layer, _) in zip(datas, LAYERS)]
+        if any(layers):
+            out[name] = layers
+    for k, layers in enumerate(logout_motions(files, base_number)):
+        out[f'lo{k}'] = layers
+    for name in CRAFT:
+        out[name] = [_motion(base, f'{name}{layer}') for layer in (0, 1)]
+    out.update(extra_motions(files, client, race))
+    return out
+
+
+def extra_file(files, client, race):
+    """A race's extra motions (EXTRA), which the console reads one at a
+    time when one first plays: EXTRA_MAGIC, the count, then each
+    motion's name (3 letters and a 0), where it starts and its bytes,
+    then the motions as race_file's, in LAYERS from their names' digit
+    (0 the legs, 1 the body, 2 the arms when armed)."""
+    skel = skeleton_of(read(files.path(client.race_files[race])))
+    motions = extra_motions(files, client, race)
+    names = list(motions)
+    blobs = [motion_blob(skel, motions[n] + [None]) for n in names]
     at = len(EXTRA_MAGIC) + 4 + 12 * len(names)
     out = bytearray(EXTRA_MAGIC + struct.pack('<I', len(names)))
     for name, blob in zip(names, blobs):

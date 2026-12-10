@@ -50,6 +50,7 @@ Out, in the --out folder:
 Sprites are made from your own game files. Keep them on your own device.
 """
 import argparse
+import functools
 import json
 import math
 import os
@@ -62,6 +63,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chars3ds  # noqa: E402  pylint: disable=wrong-import-position
 import char3ds  # noqa: E402  pylint: disable=wrong-import-position
 import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
+import gpu_raster  # noqa: E402  pylint: disable=wrong-import-position
 import xidat  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
@@ -79,8 +81,13 @@ SCREEN = {'s': (0, -1), 'se': (1, -1), 'e': (1, 0), 'ne': (1, 1),
 LAYERS = ((0, 0), (1, 1))
 ARMED, UNARMED = 3, 4
 # the battle motions, which come from the main hand's battle files
-# (tools/gear3ds.py battle_file)
-BATTLE = ('btl', 'at0', 'at1', 'at2')
+# (tools/gear3ds.py battle_file): the stance, three attacks, drawing and
+# sheathing the weapon (in and ot, the first of their kind in the file)
+# and the battle run, which a sprite calls brn
+BATTLE = ('btl', 'at0', 'at1', 'at2', 'in', 'ot', 'brn')
+# the motions every character has; the rest are the race's own
+# (tools/gear3ds.py own_motions)
+MOVING = ('idl', 'wlk', 'run')
 PROPORTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            'nds_proportions.json')
 # the light's steps, times the texture (2 is the game's brightest)
@@ -228,17 +235,29 @@ def motion_in(data, name):
     return None
 
 
-def battle_layers(client, race, data_of, race_files, gear, motion):
+def battle_layers(client, race, data_of, race_files, gear, motion,
+                  kind=None):
     """A battle motion's three layers: 0 and 1 from the battle file of
-    the main hand's kind, 2 from the one 256 after, each from the race's
-    own files where the battle file lacks it.
+    the main hand's kind (or of kind), 2 from the one 256 after, each
+    from the race's own files where the battle file lacks it.
     """
     hand = gear[xifiles.SLOTS.index('main')]
-    kind = gear3ds.battle_kind(data_of(hand)) if hand else gear3ds.UNARMED
+    if kind is None:
+        kind = (gear3ds.battle_kind(data_of(hand)) if hand else
+                gear3ds.UNARMED)
     ranged = client.gear[race - 1][xifiles.SLOTS.index('ranged')][0]
     first = ranged[0] + ranged[1]
     a, b = data_of(first + kind), data_of(first + 256 + kind)
     own = [data_of(race_files[k]) for k in (0, 1, ARMED)]
+    if motion == 'brn':
+        motion = 'run'
+    elif motion in ('in', 'ot'):
+        names = sorted({n[:3] for d in (a, b)
+                        for _, n, typ, _ in xidat.chunks(d)
+                        if typ == 0x2b and n.startswith(motion)})
+        if not names:
+            raise SystemExit(f'no motion {motion} for this weapon')
+        motion = motion + '0' if motion + '0' in names else names[0]
     layers = []
     for layer, data in enumerate((a, a, b)):
         found = (motion_in(data, f'{motion}{layer}') or
@@ -249,10 +268,51 @@ def battle_layers(client, race, data_of, race_files, gear, motion):
     return layers
 
 
+@functools.lru_cache(maxsize=2)
+def own_motions(game, image, race):
+    """The race's own motions (tools/gear3ds.py own_motions), read once
+    a process."""
+    return gear3ds.own_motions(xifiles.Files(game), xifiles.Client(image),
+                               race)
+
+
+def held(layers):
+    """The layers that are there, each held at its last frame to the
+    longest one's length, so they merge."""
+    layers = [m for m in layers if m]
+    frames = max(m['frames'] for m in layers)
+    out = []
+    for m in layers:
+        pad = frames - m['frames']
+        out.append({'frames': frames, 'speed': m['speed'],
+                     'bones': {b: tuple([c + [c[-1]] * pad for c in chs]
+                                        for chs in v)
+                               for b, v in m['bones'].items()}})
+    return out
+
+
+def own_layers(game, image, race, motion, armed):
+    """A motion of the race's own files as legs, body and arms layers,
+    the arms armed or not; None if the race lacks it."""
+    layers = own_motions(game, image, race).get(motion)
+    if not layers or not any(layers):
+        return None
+    if len(layers) == 4:
+        layers = layers[:2] + [layers[2] if armed else layers[3]]
+    return held(layers)
+
+
+def has_motion(game, image, race, motion):
+    """Whether a race can play a motion."""
+    return (motion in MOVING or motion in BATTLE or
+            own_layers(game, image, race, motion, False) is not None)
+
+
 class Character:
     """A race and Look, posed by one motion."""
 
-    def __init__(self, game, image, race, look, motion, profile=None):
+    def __init__(self, game, image, race, look, motion, profile=None,
+                 kind=None):
         files = xifiles.Files(game)
         client = xifiles.Client(image)
         race_files, gear = xifiles.character(client, race, look)
@@ -281,7 +341,11 @@ class Character:
         armed = look[xifiles.SLOTS.index('main')] & 0xfff
         if motion in BATTLE:
             layers = battle_layers(client, race, data_of, race_files, gear,
-                                   motion)
+                                   motion, kind)
+        elif motion not in MOVING:
+            layers = own_layers(game, image, race, motion, armed)
+            if layers is None:
+                raise SystemExit(f'no motion {motion} for race {race}')
         else:
             layers = [char3ds.motion_named(data_of(race_files[k]),
                                            f'{motion}{digit}', base)
@@ -527,8 +591,14 @@ def render_full(ch, args, frames):
             # widened across the screen, about the feet
             across = (tris @ basis[0])[..., None] * basis[0]
             tris = tris + across * (ch.width - 1.0)
-            out.append(rasterize(ch, (tris, normals), (w * k, h * k),
-                                 origin, args.scale * k, basis, args.light))
+            if getattr(args, 'cpu', False) or not gpu_raster.available():
+                out.append(rasterize(ch, (tris, normals), (w * k, h * k),
+                                     origin, args.scale * k, basis,
+                                     args.light))
+            else:
+                out.append(gpu_raster.rasterize(
+                    ch, (tris, normals), (w * k, h * k), origin,
+                    args.scale * k, basis, args.light, STEPS))
     return out
 
 
@@ -705,6 +775,8 @@ def parse_args(argv=None):
     ap.add_argument('--image', default=xifiles.IMAGE,
                     help='the unpacked FFXiMain.dll')
     ap.add_argument('--name')
+    ap.add_argument('--cpu', action='store_true',
+                    help='draw on the CPU even when the GPU can')
     ap.add_argument('--out', default='nds_sprites')
     return ap.parse_args(argv)
 

@@ -2187,6 +2187,15 @@ The folder's `profiles.txt` is merged into the card's. Profiles made on
 the 3DS stay, and the kit's profile takes the folder's versions and
 set.
 
+`card3ds.py send <folder> --to <folder> --link` is for an emulator's
+card on the same drive, such as Azahar's: the files are hard links, so
+nothing is copied. The files right in `3ds/xinet/` are copied all the
+same, since the app writes there. The Forever Offline launcher's 3DS
+page uses it for Play in Azahar, which downloads Azahar into the kit,
+runs it portable (its settings and card in `azahar/user/`) and starts
+the app. Azahar has no sound for the app without `3ds/dspfirm.cdc` on
+its card, which only a real 3DS can dump.
+
 `--json`, on both tools, prints one JSON object a line in place of text,
 for a launcher: steps, notes, progress, and a last `done` or `error`
 event. The top of each tool lists the events. `setup_3ds.py --check

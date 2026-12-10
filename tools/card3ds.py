@@ -1,7 +1,7 @@
 """Copy a 3DS card folder to the SD card, or send it to the 3DS over Wi-Fi.
 
   py -3.12 tools/card3ds.py drives [--json]
-  py -3.12 tools/card3ds.py send <folder> --to <card root> [--json]
+  py -3.12 tools/card3ds.py send <folder> --to <card root> [--link] [--json]
   py -3.12 tools/card3ds.py send <folder> --ftp <3DS address>[:port] [--json]
 
 <folder> is what setup_3ds.py --sd made: a copy of the card's 3ds/ and
@@ -10,6 +10,12 @@ look like a 3DS card first.
 
 --ftp sends to an FTP server on the 3DS, such as ftpd (port 5000 by
 default). It signs in as anonymous.
+
+--link is for an emulator's card on the folder's own drive, such as
+Azahar's: the files are hard links to the folder's, so nothing is
+copied and no room is taken. The files right in 3ds/xinet/ are copied
+all the same, since the 3DS app writes there (profiles, sign-ins,
+settings) and would change the folder's copy through a link.
 
 The 3DS adds and edits profiles itself, so the folder's profiles.txt is
 merged into the card's: a profile for the same server takes the
@@ -32,6 +38,7 @@ from pathlib import Path
 
 MANIFEST = '3ds/xinet/card.json'
 PROFILES = '3ds/xinet/profiles.txt'
+WRITTEN = '3ds/xinet'  # where the 3DS app writes its own files
 FTP_PORT = 5000
 # card.json is written again after this many bytes, so a stopped send
 # loses little
@@ -123,10 +130,11 @@ def merge_profiles(card_text, ours):
 
 
 class Drive:
-    """A card mounted on this PC."""
+    """A card mounted on this PC, or an emulator's card folder."""
 
-    def __init__(self, root):
+    def __init__(self, root, link=False):
         self.root = Path(root)
+        self.link = link
         if not self.root.is_dir():
             raise Failure(f'No card at {root}.')
 
@@ -154,6 +162,13 @@ class Drive:
     def put(self, src, rel):
         dst = self.root / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
+        if self.link and posixpath.dirname(rel) != WRITTEN:
+            dst.unlink(missing_ok=True)
+            try:
+                os.link(src, dst)
+                return
+            except OSError:
+                pass  # another drive: a copy after all
         shutil.copy2(src, dst)
 
     def delete(self, rel):
@@ -282,6 +297,8 @@ def main():
     ap.add_argument('--to', help="the card's root, as E:\\")
     ap.add_argument('--ftp', metavar='ADDRESS[:PORT]',
                     help="the 3DS's FTP server")
+    ap.add_argument('--link', action='store_true',
+                    help='with --to: hard links, for an emulator\'s card')
     ap.add_argument('--json', action='store_true',
                     help='JSON events a line, for a launcher')
     a = ap.parse_args()
@@ -299,7 +316,7 @@ def main():
         raise Failure('Give the folder setup_3ds.py made.')
     if bool(a.to) == bool(a.ftp):
         raise Failure('Give --to <card> or --ftp <3DS address>.')
-    card = Drive(a.to) if a.to else Ftp(a.ftp)
+    card = Drive(a.to, a.link) if a.to else Ftp(a.ftp)
     try:
         n = send(Path(a.folder), card)
     finally:

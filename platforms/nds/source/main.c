@@ -400,7 +400,8 @@ static void hud_sample(uint32_t held, int frames)
 	hud_target("Brunhilde", 100, 0x88D8FFFFu);
 	hud_cast("Cure II", frames % 120 * 100 / 120);
 	hud_label("Brunhilde", SCREEN_WIDTH / 2, 70);
-	hud_slots(held & (KEY_L | KEY_R) ? slots : NULL, ready);
+	hud_slots(held & (KEY_L | KEY_R) ? slots : NULL, ready,
+		  held & KEY_R);
 	if (frames % 180 == 1)
 		chat_line(kinds[frames / 180 % 3], said[frames / 180 % 3]);
 }

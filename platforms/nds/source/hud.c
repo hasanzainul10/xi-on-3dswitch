@@ -94,10 +94,11 @@ static const struct {
 	[TARGET] = { 128, 2, 128, 16 },
 	[CAST] = { 64, 128, 128, 8 },
 	[LOG] = { 0, SCREEN_HEIGHT - 8 * LOGS - 1, 256, 8 * LOGS },
-	[SLOT_UP] = { 160, 92, 64, 8 },
-	[SLOT_LEFT] = { 126, 106, 64, 8 },
-	[SLOT_RIGHT] = { 194, 106, 64, 8 },
-	[SLOT_DOWN] = { 160, 120, 64, 8 },
+	/* L's cross bar, under the cast bar at the left; R's is to the right */
+	[SLOT_UP] = { 36, 138, 64, 8 },
+	[SLOT_LEFT] = { 2, 147, 64, 8 },
+	[SLOT_RIGHT] = { 70, 147, 64, 8 },
+	[SLOT_DOWN] = { 36, 156, 64, 8 },
 	[LABEL] = { 0, 0, 128, 8 },
 };
 
@@ -302,7 +303,7 @@ static void log_fade(void)
 	b->shown = any;
 }
 
-void hud_slots(const char *const names[4], const bool ready[4])
+void hud_slots(const char *const names[4], const bool ready[4], bool right)
 {
 	int i;
 
@@ -312,6 +313,7 @@ void hud_slots(const char *const names[4], const bool ready[4])
 		b->shown = names;
 		if (!names)
 			continue;
+		b->x = places[SLOT_UP + i].x + (right ? SCREEN_WIDTH / 2 : 0);
 		box_clear(b);
 		box_text(b, 0, 0, names[i] ? names[i] : "-",
 			 ready[i] ? WHITE : GREY);

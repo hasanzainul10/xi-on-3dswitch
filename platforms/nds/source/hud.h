@@ -22,10 +22,11 @@ void hud_cast(const char *what, int percent);
 /* a line at the bottom of the log, the older moving up; they fade */
 void hud_log(const char *line, uint32_t colour);
 /*
- * the cross bar's slots, up, left, right and down; names NULL hides
- * them. A slot not ready is grey.
+ * the cross bar's slots, up, left, right and down, under the cast bar:
+ * at the left for L's, at the right (right true) for R's. names NULL
+ * hides them. A slot not ready is grey.
  */
-void hud_slots(const char *const names[4], const bool ready[4]);
+void hud_slots(const char *const names[4], const bool ready[4], bool right);
 /* a name with its middle at screen pixel x, y; name NULL hides it */
 void hud_label(const char *name, int x, int y);
 /* the HUD's OAM entries, once a frame after npc_draw() */

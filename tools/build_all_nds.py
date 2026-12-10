@@ -1,4 +1,4 @@
-"""Builds every zone's NDS map, rooms and collision in one run.
+"""Builds every zone's NDS map, rooms, NPCs and collision in one run.
 
   py -3.12 tools/build_all_nds.py <game folder> --dumps <folder>
       --navs <folder> --tables <folder> --npcs <npc_list.sql>
@@ -12,6 +12,8 @@ For each zone it runs, as the zone's own steps would be run by hand:
   2. tools/rooms_nds.py    its rooms, tuned by tools/rooms/<zone>.json
                            when there is one
   3. tools/mappack_nds.py  the pack the DS reads
+  4. tools/npcpack_nds.py  its NPCs (npcs.bin in the pack), with their
+                           sprites shared by every zone in npc/
 
 and once for all of them, tools/collision3ds.py's collision files.
 
@@ -76,6 +78,11 @@ def steps_of(args, zone, nav, work, pack):
         ('pack', tool('mappack_nds.py', mapped, pack, '--rooms', rooms,
                       '--jobs', args.inner),
          os.path.join(pack, 'map.bin')),
+        ('npcs', tool('npcpack_nds.py', args.game, args.npcs, zone, mapped,
+                      pack, '--image', args.image, '--shared',
+                      os.path.join(args.out, 'sd', 'xinds', 'npc'),
+                      '--jobs', args.inner),
+         os.path.join(pack, 'npcs.bin')),
     ]
 
 

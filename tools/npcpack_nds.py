@@ -1,7 +1,7 @@
 """Packs a zone's NPCs and their sprites for the NDS client.
 
   py -3.12 tools/npcpack_nds.py <game folder> <npc_list.sql> <zone>
-      <map folder> <out folder> [--image <FFXiMain>]
+      <map folder> <out folder> [--image <FFXiMain>] [--shared <folder>]
 
 Takes each NPC of LandSandBoat's npc_list.sql in the zone whose Look is
 a character's (it starts 01 00: face, race, then eight 16-bit slots) and
@@ -19,6 +19,11 @@ finds the sprite of each NPC the server shows by its race and Look.
   (3 x s32, 1/256 yalm), the facing it is drawn with (u8, an index of
   sprite_nds.DIRECTIONS, from its rotation and the map's camera), a pad
   byte, its sprite (u16), its name (24 bytes, NUL padded)
+
+With --shared, the sprites go in that folder for every zone to use, as
+<race>/<face, 2 hex digits><the eight slots, 4 hex digits each>.bin,
+and one already there is not drawn again. The client looks for a
+zone's s<n>.bin first, then the shared one.
 
 <out>/s<n>.bin, a sprite: "XNS2", how many motions (u8, 3 pad bytes),
   16 colours (BGR555; 0 is see-through), then for each of MOTIONS: its
@@ -164,6 +169,33 @@ def draw(job):
     return out + b''.join(pictures)
 
 
+def shared_name(race, look):
+    """A race and Look's file in the shared folder."""
+    return os.path.join(str(race), f'{look[0] & 0xff:02x}' +
+                        ''.join(f'{v:04x}' for v in look[1:]) + '.bin')
+
+
+def write_sprites(args, sprites):
+    """Draws sprites (race, Look) into the zone's folder, or the shared
+    one with --shared, leaving out those already there."""
+    paths = [os.path.join(args.shared, shared_name(race, look))
+             if args.shared else os.path.join(args.out, f's{i}.bin')
+             for i, (race, look) in enumerate(sprites)]
+    todo = [i for i, path in enumerate(paths)
+            if not args.shared or not os.path.exists(path)]
+    jobs = [(args.game, args.image, *sprites[i], MOVING) for i in todo]
+    with multiprocessing.Pool(args.jobs) as pool:
+        for n, data in enumerate(pool.imap(draw, jobs)):
+            path = paths[todo[n]]
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            # another zone's build may write the same sprite
+            part = f'{path}.{os.getpid()}'
+            with open(part, 'wb') as f:
+                f.write(data)
+            os.replace(part, path)
+            print(f'sprite {n + 1}/{len(jobs)}', flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__.split('\n', maxsplit=1)[0])
@@ -174,6 +206,7 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--image', default=xifiles.IMAGE)
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
+    ap.add_argument('--shared')
     args = ap.parse_args()
     with open(os.path.join(args.map, 'map.json'), encoding='utf-8') as f:
         info = json.load(f)
@@ -181,14 +214,8 @@ def main():
     kinds = sorted({(race, look) for _, _, _, race, look in npcs})
     os.makedirs(args.out, exist_ok=True)
     players = [(race, PLAYER_LOOK) for race in range(1, xifiles.RACES + 1)]
-    jobs = [(args.game, args.image, race, look, MOVING)
-            for race, look in kinds + players]
-    with multiprocessing.Pool(args.jobs) as pool:
-        for i, data in enumerate(pool.imap(draw, jobs)):
-            with open(os.path.join(args.out, f's{i}.bin'), 'wb') as f:
-                f.write(data)
-            print(f'sprite {i + 1}/{len(jobs)}', flush=True)
-    out = b'XNN2' + struct.pack('<2H', len(npcs), len(jobs))
+    write_sprites(args, kinds + players)
+    out = b'XNN2' + struct.pack('<2H', len(npcs), len(kinds + players))
     for race, look in kinds + players:
         out += struct.pack('<Bx9H', race, *look)
     for name, rotation, place, race, look in npcs:

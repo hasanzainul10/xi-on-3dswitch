@@ -281,6 +281,22 @@ static int entry_of(const struct cached *c, int motion)
  * A sprite's file, loaded if it is not cached. A file that is not there
  * is cached as missing, so the card is not asked again each frame.
  */
+/*
+ * A race and Look's sprite among every zone's:
+ * npc/<race>/<face, 2 hex digits><the eight slots, 4 each>.bin.
+ */
+static void shared_path(char *path, size_t size, const struct kind *k)
+{
+	int n = snprintf(path, size, "%s/npc/%d/%02x", data_dir(), k->race,
+			 k->look[0] & 0xff);
+	int i;
+
+	for (i = 1; i < 9 && n > 0 && (size_t)n < size; i++)
+		n += snprintf(path + n, size - n, "%04x", k->look[i]);
+	if (n > 0 && (size_t)n < size)
+		snprintf(path + n, size - n, ".bin");
+}
+
 static const struct cached *sprite_file(int sprite)
 {
 	struct cached *c = &cache[0];
@@ -306,6 +322,10 @@ static const struct cached *sprite_file(int sprite)
 	else
 		snprintf(path, sizeof(path), "%s/s%d.bin", folder, sprite);
 	f = fopen(path, "rb");
+	if (!f && sprite < nkinds) {
+		shared_path(path, sizeof(path), &kinds[sprite]);
+		f = fopen(path, "rb");
+	}
 	if (!f)
 		return NULL;
 	fseek(f, 0, SEEK_END);

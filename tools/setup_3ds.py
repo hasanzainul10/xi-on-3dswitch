@@ -46,9 +46,9 @@ sends it over Wi-Fi.
 
 --kit fills in what an XI: Forever Offline kit already knows: its game
 folder, its server's client version, this PC's LAN address, and its
-title song. When the main set was made from another game build, this
-game's data goes in set xifo. The card's profiles.txt gets a profile for
-the kit's server.
+title song (left out when this PC has no ffmpeg). When the main set
+was made from another game build, this game's data goes in set xifo.
+The card's profiles.txt gets a profile for the kit's server.
 
 --json prints one JSON object a line instead of text, for a launcher:
   {"t": "step", "n": 2, "of": 7, "name": ...}
@@ -731,6 +731,11 @@ def make_theme(a):
     newer."""
     if not a.theme:
         return
+    if (getattr(a, 'theme_optional', False) and not a.ffmpeg and
+            not shutil.which('ffmpeg')):
+        note("no ffmpeg on this PC, so the kit's song is left out (the 3DS "
+             'plays without it; --ffmpeg adds it)')
+        return
     song = Path(a.theme)
     out = DATA / 'music' / f'{THEME_NUMBER}.bgw'
     if not song.is_file():
@@ -905,7 +910,9 @@ def from_kit(a):
     a.game = a.game or cfg.get('ffxi_client_dir')
     a.version = a.version or xifo_kit.client_version(cfg)
     a.loader = a.loader or xifo_kit.LOADER
-    a.theme = a.theme or xifo_kit.theme_song(a.kit)
+    if not a.theme:
+        a.theme = xifo_kit.theme_song(a.kit)
+        a.theme_optional = True
     if a.server is None:
         try:
             a.server = xifo_kit.lan_address()

@@ -1,7 +1,8 @@
 """Draws a zone as a 2D map for the NDS port, from the sprites' camera.
 
   py -3.12 tools/map_nds.py <zone dump.xizd> <navmesh.nav> --out <folder>
-      [--npcs <npc_list.sql> --zone N] [--scale 16] [--cut 2.5]
+      [--npcs <npc_list.sql>] [--places <spawns>] [--zone N]
+      [--scale 16] [--cut 2.5]
       [--around X,Z --size W H] [--preview 4]
 
 The map is the zone's own geometry (a dump made by tools/zonedump3ds.py)
@@ -206,9 +207,35 @@ def npc_places(sql, zone):
     return np.array(out)
 
 
+def spawn_places(path, zone):
+    """Where the zone's monsters appear (n, 3), from a file of lines:
+    zone, x, y, z, split by tabs.
+    """
+    out = []
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            row = line.split()
+            if len(row) == 4 and int(row[0]) == zone:
+                p = [float(v) for v in row[1:]]
+                # LandSandBoat keeps unused spawns at (1, 1, 1)
+                if p != [1.0, 1.0, 1.0]:
+                    out.append(p)
+    return np.array(out).reshape(-1, 3)
+
+
+def places_of(args):
+    """The places someone stands, from --npcs and --places."""
+    out = [np.zeros((0, 3))]
+    if args.npcs:
+        out.append(npc_places(args.npcs, args.zone).reshape(-1, 3))
+    if args.places:
+        out.append(spawn_places(args.places, args.zone))
+    return np.concatenate(out)
+
+
 def reached(nav, places):
     """The navmesh's pieces that someone stands on. Triangles that share
-    a corner are one piece.
+    a corner are one piece. With no one, the largest piece.
     """
     corners = np.round(nav.reshape(-1, 3), 1)
     _, ids = np.unique(corners, axis=0, return_inverse=True)
@@ -219,6 +246,8 @@ def reached(nav, places):
         touch @ touch.T, directed=False)
     middles = nav.mean(axis=1)
     keep = set()
+    if not len(places):
+        keep.add(int(np.bincount(piece).argmax()))
     for p in places:
         near = (np.abs(middles - p) < NPC_REACH).all(axis=1)
         keep.update(piece[near].tolist())
@@ -502,7 +531,10 @@ def parse_args(argv=None):
     ap.add_argument('nav')
     ap.add_argument('--npcs', help="LandSandBoat's npc_list.sql: keep the "
                     'navmesh pieces an NPC stands on')
-    ap.add_argument('--zone', type=int, help='the zone number, for --npcs')
+    ap.add_argument('--places', help='a file of monster spawns (zone, x, '
+                    'y, z a line): keep the pieces they stand on too')
+    ap.add_argument('--zone', type=int,
+                    help='the zone number, for --npcs and --places')
     ap.add_argument('--out', required=True)
     ap.add_argument('--scale', type=float, default=16.0,
                     help='pixels a yalm, as the sprites')
@@ -539,8 +571,8 @@ WORKER = {}
 
 def floors_of(args):
     nav = read_nav(args.nav)
-    if args.npcs:
-        nav = reached(nav, npc_places(args.npcs, args.zone))
+    if args.npcs or args.places:
+        nav = reached(nav, places_of(args))
     return Floors(nav)
 
 

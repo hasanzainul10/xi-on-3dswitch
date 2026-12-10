@@ -672,6 +672,7 @@ def parse_args(argv=None):
     p.add_argument('dump')
     p.add_argument('nav')
     p.add_argument('--npcs')
+    p.add_argument('--places')
     p.add_argument('--zone', type=int)
     p.add_argument('--map', help='a map folder from tools/map_nds.py')
     p.add_argument('--out', required=True)
@@ -686,8 +687,8 @@ def parse_args(argv=None):
 def main():
     args = parse_args()
     nav = map_nds.read_nav(args.nav)
-    if args.npcs:
-        nav = map_nds.reached(nav, map_nds.npc_places(args.npcs, args.zone))
+    if args.npcs or args.places:
+        nav = map_nds.reached(nav, map_nds.places_of(args))
     floors = map_nds.Floors(nav)
     found = os.path.join(args.out, 'rooms_found.json')
     if args.again:

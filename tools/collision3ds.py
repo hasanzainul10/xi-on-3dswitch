@@ -1,6 +1,7 @@
 """Each zone's collision mesh, for the 3DS client to walk on.
 
   py -3.12 tools/collision3ds.py <game folder> --out <folder> [--zones N...]
+      [--image <FFXiMain>]
 
 The game does not walk on the zone's drawn model. Its zone file (100 +
 the zone, or 83800 + zone - 256) has a ZoneDef chunk (type 0x1C) holding
@@ -215,9 +216,11 @@ def main():
     ap.add_argument('game')
     ap.add_argument('--out', required=True)
     ap.add_argument('--zones', nargs='*', type=int, default=[])
+    ap.add_argument('--image', default=xifiles.IMAGE,
+                    help='the unpacked FFXiMain, for the key table')
     args = ap.parse_args()
     files = xifiles.Files(args.game)
-    with open(xifiles.IMAGE, 'rb') as f:
+    with open(args.image, 'rb') as f:
         keys = key_table(f.read())
     out = os.path.join(args.out, 'zones')
     os.makedirs(out, exist_ok=True)

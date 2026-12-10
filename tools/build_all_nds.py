@@ -1,0 +1,226 @@
+"""Builds every zone's NDS map, rooms and collision in one run.
+
+  py -3.12 tools/build_all_nds.py <game folder> --dumps <folder>
+      --navs <folder> --tables <folder> --npcs <npc_list.sql>
+      --image <FFXiMain> --out <folder> [--zone N ...] [--jobs N]
+      [--again]
+
+For each zone it runs, as the zone's own steps would be run by hand:
+
+  1. tools/map_nds.py      the map, from the zone's dump (z<N>.xizd in
+                           --dumps) and navmesh (<name>.nav in --navs)
+  2. tools/rooms_nds.py    its rooms, tuned by tools/rooms/<zone>.json
+                           when there is one
+  3. tools/mappack_nds.py  the pack the DS reads
+
+and once for all of them, tools/collision3ds.py's collision files.
+
+--tables holds files taken from a LandSandBoat database:
+
+  zones.tsv   a line a zone: its number, name and type
+  places.tsv  a line a monster spawn: its zone, x, y and z
+
+The navmesh's pieces kept are those an NPC or a monster stands on.
+
+A zone whose steps all ran is left alone, so a stopped run goes on where
+it was. --again runs the zones named by --zone again. Each zone's output
+is in <out>/work/<zone> (its log is log.txt there), and the DS's files
+are in <out>/sd/xinds, ready to copy to the card. <out>/report.html shows
+each zone's map with its rooms, sizes, times and what failed.
+
+Made from your own game files. Keep the output on your own machine.
+"""
+import argparse
+import concurrent.futures
+import html
+import os
+import subprocess
+import sys
+import time
+
+from PIL import Image
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PREVIEW_WIDTH = 360
+
+
+def zone_names(path):
+    """Each zone's name, by its number."""
+    out = {}
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            row = line.rstrip('\n').split('\t')
+            if len(row) >= 2:
+                out[int(row[0])] = row[1]
+    return out
+
+
+def tool(name, *argv):
+    return [sys.executable, os.path.join(HERE, name), *map(str, argv)]
+
+
+def steps_of(args, zone, nav, work, pack):
+    """The zone's steps: a name, a command and the file it makes."""
+    dump = os.path.join(args.dumps, f'z{zone}.xizd')
+    where = ['--npcs', args.npcs, '--places',
+             os.path.join(args.tables, 'places.tsv'), '--zone', zone]
+    mapped = os.path.join(work, 'map')
+    rooms = os.path.join(work, 'rooms')
+    return [
+        ('map', tool('map_nds.py', dump, nav, '--out', mapped, *where,
+                     '--jobs', args.inner),
+         os.path.join(mapped, 'map.json')),
+        ('rooms', tool('rooms_nds.py', dump, nav, *where, '--map', mapped,
+                       '--out', rooms),
+         os.path.join(rooms, 'rooms.json')),
+        ('pack', tool('mappack_nds.py', mapped, pack, '--rooms', rooms,
+                      '--jobs', args.inner),
+         os.path.join(pack, 'map.bin')),
+    ]
+
+
+def build_zone(args, zone, name):
+    """Runs a zone's steps that have not run. Returns its report row."""
+    work = os.path.join(args.out, 'work', str(zone))
+    pack = os.path.join(args.out, 'sd', 'xinds', 'maps', str(zone))
+    nav = os.path.join(args.navs, f'{name}.nav')
+    row = {'zone': zone, 'name': name, 'failed': None, 'seconds': 0.0}
+    if not os.path.exists(os.path.join(args.dumps, f'z{zone}.xizd')):
+        row['failed'] = 'no dump'
+        return row
+    if not os.path.exists(nav):
+        row['failed'] = 'no navmesh'
+        return row
+    os.makedirs(work, exist_ok=True)
+    again = args.again and zone in args.zone
+    with open(os.path.join(work, 'log.txt'), 'a', encoding='utf-8') as log:
+        for step, argv, made in steps_of(args, zone, nav, work, pack):
+            if os.path.exists(made) and not again:
+                continue
+            log.write(f'== {step}: {" ".join(argv)}\n')
+            log.flush()
+            start = time.time()
+            done = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT,
+                                  check=False)
+            row['seconds'] += time.time() - start
+            if done.returncode or not os.path.exists(made):
+                row['failed'] = step
+                break
+    return row
+
+
+def collision(args):
+    """The collision files of every zone, made once."""
+    folder = os.path.join(args.out, 'sd', 'xinds')
+    if os.path.isdir(os.path.join(folder, 'zones')) and not args.again:
+        return None
+    log = os.path.join(args.out, 'collision.txt')
+    with open(log, 'w', encoding='utf-8') as f:
+        done = subprocess.run(tool('collision3ds.py', args.game, '--image',
+                                   args.image, '--out', folder), stdout=f,
+                              stderr=subprocess.STDOUT, check=False)
+    return None if done.returncode == 0 else log
+
+
+def size_of(folder):
+    total = 0
+    for top, _, files in os.walk(folder):
+        total += sum(os.path.getsize(os.path.join(top, f)) for f in files)
+    return total
+
+
+def preview(args, zone):
+    """A small copy of the zone's rooms.png, for the report."""
+    src = os.path.join(args.out, 'work', str(zone), 'rooms', 'rooms.png')
+    if not os.path.exists(src):
+        return None
+    folder = os.path.join(args.out, 'previews')
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, f'{zone}.png')
+    if not os.path.exists(out) or (os.path.getmtime(out) <
+                                   os.path.getmtime(src)):
+        img = Image.open(src)
+        img.thumbnail((PREVIEW_WIDTH, PREVIEW_WIDTH * 4))
+        img.save(out)
+    return f'previews/{zone}.png'
+
+
+def count_rooms(args, zone):
+    path = os.path.join(args.out, 'work', str(zone), 'rooms', 'rooms.json')
+    if not os.path.exists(path):
+        return 0
+    with open(path, encoding='utf-8') as f:
+        return f.read().count('"squares"')
+
+
+def report(args, rows):
+    """<out>/report.html: a row a zone."""
+    lines = ['<!DOCTYPE html><meta charset="utf-8"><title>NDS zones'
+             '</title><style>body{font:14px sans-serif;background:#222;'
+             'color:#ddd}td{padding:4px 10px;vertical-align:top}'
+             '.bad{color:#f88}img{display:block}</style>',
+             f'<p>{len(rows)} zones, '
+             f'{sum(1 for r in rows if r["failed"])} failed</p><table>']
+    for r in sorted(rows, key=lambda r: r['zone']):
+        pack = os.path.join(args.out, 'sd', 'xinds', 'maps', str(r['zone']))
+        size = size_of(pack) / 1e6 if os.path.isdir(pack) else 0
+        pic = preview(args, r['zone'])
+        img = f'<img src="{pic}" loading="lazy">' if pic else ''
+        state = (f'<span class="bad">failed: {html.escape(r["failed"])}'
+                 '</span>' if r['failed'] else 'ok')
+        lines.append(
+            f'<tr><td>{r["zone"]}<br>{html.escape(r["name"])}<br>{state}'
+            f'<br>{count_rooms(args, r["zone"])} rooms<br>{size:.1f} MB'
+            f'<br>{r["seconds"]:.0f} s</td><td>{img}</td></tr>')
+    lines.append('</table>')
+    path = os.path.join(args.out, 'report.html')
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write('\n'.join(lines))
+    return path
+
+
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    p.add_argument('game')
+    p.add_argument('--dumps', required=True)
+    p.add_argument('--navs', required=True)
+    p.add_argument('--tables', required=True)
+    p.add_argument('--npcs', required=True)
+    p.add_argument('--image', required=True,
+                   help='the unpacked FFXiMain, for the collision key')
+    p.add_argument('--out', required=True)
+    p.add_argument('--zone', type=int, action='append', default=[])
+    # a big field's map takes several GB a worker: one zone at a time,
+    # half the cores, keeps it in memory
+    p.add_argument('--jobs', type=int, default=1,
+                   help='zones built at once')
+    p.add_argument('--again', action='store_true')
+    args = p.parse_args(argv)
+    args.inner = max(1, (os.cpu_count() or 2) // 2 // args.jobs)
+    return args
+
+
+def main():
+    args = parse_args()
+    names = zone_names(os.path.join(args.tables, 'zones.tsv'))
+    zones = args.zone or sorted(z for z in names if z)
+    os.makedirs(args.out, exist_ok=True)
+    failed_collision = collision(args)
+    rows = []
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        todo = {pool.submit(build_zone, args, z, names.get(z, str(z))): z
+                for z in zones}
+        for job in concurrent.futures.as_completed(todo):
+            row = job.result()
+            rows.append(row)
+            state = f'failed: {row["failed"]}' if row['failed'] else 'ok'
+            print(f'{len(rows)}/{len(zones)} zone {row["zone"]} '
+                  f'{row["name"]}: {state}, {row["seconds"]:.0f} s',
+                  flush=True)
+    if failed_collision:
+        print(f'collision failed: see {failed_collision}')
+    print(report(args, rows))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

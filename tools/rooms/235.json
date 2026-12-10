@@ -1,6 +1,7 @@
 {
   "-367,-187": {"drop": true, "why": "a door front at the zone's edge"},
-  "-36,-75": {"drop": true, "why": "the passage between two shops"},
+  "-36,-76": {"join": ["-28,-84", "-45,-67"],
+              "why": "a hall and its two wings"},
   "-149,-30": {"drop": true, "why": "a short passage"},
   "-149,30": {"drop": true, "why": "a short passage"}
 }

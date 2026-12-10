@@ -35,8 +35,9 @@ shape and the way through it stays open.
 
 Rooms are tuned by hand in tools/rooms/<zone>.json, keyed by a room's
 middle square "x,z" (the mean of its squares, rounded; within 3 squares
-counts): "drop": true leaves a room out, and "cut" and "rim" (yalms)
-change its heights.
+counts): "drop": true leaves a room out, "cut" and "rim" (yalms)
+change its heights, and "join": ["x,z", ...] makes the rooms there part
+of it (a hall and its wings).
 
 In <out>:
 
@@ -343,18 +344,49 @@ def tune(rooms, path):
         return rooms
     with open(path, encoding='utf-8') as f:
         wanted = json.load(f)
-    kept = []
-    for room in rooms:
-        mid = middle_of(room)
-        for key, change in wanted.items():
-            at = np.array([int(v) for v in key.split(',')])
-            if np.abs(at - mid).max() <= 3:
-                room.update({k: v for k, v in change.items()
-                             if k in ('drop', 'cut', 'rim')})
-        if not room.get('drop'):
-            kept.append(room)
-    print(f'{path}: {len(rooms) - len(kept)} rooms dropped')
+
+    def room_at(key):
+        at = np.array([int(v) for v in key.split(',')])
+        for room in rooms:
+            if np.abs(at - middle_of(room)).max() <= 3:
+                return room
+        return None
+
+    for key, change in wanted.items():
+        room = room_at(key)
+        if room is None:
+            print(f'{path}: no room at {key}')
+            continue
+        room.update({k: v for k, v in change.items()
+                     if k in ('drop', 'cut', 'rim')})
+        for other in map(room_at, change.get('join', [])):
+            if other is not None and other is not room:
+                merge(room, other)
+    kept = [r for r in rooms if not r.get('drop')]
+    print(f'{path}: {len(rooms) - len(kept)} rooms left out')
     return kept
+
+
+def merge(room, other):
+    """Makes other part of room. Doors between the two go."""
+    squares = room['squares'] + other['squares']
+    mine = set(map(tuple, squares))
+
+    def between(door):
+        x, z = door
+        sides = [(int(np.floor(x + dx)), int(np.floor(z + dz)))
+                 for dx, dz in ((-0.5, 0), (0.5, 0), (0, -0.5), (0, 0.5))
+                 if (x + dx) % 1 and (z + dz) % 1]
+        return all(side in mine for side in sides)
+
+    doors = [d for d in room.get('doors', []) + other.get('doors', [])
+             if not between(d)]
+    room.update(squares=squares, doors=list(map(list, {tuple(d)
+                                                      for d in doors})))
+    xs, zs = np.array(squares).T
+    room['box'] = [int(xs.min()), int(zs.min()), int(xs.max()) + 1,
+                   int(zs.max()) + 1]
+    other['drop'] = True
 
 
 def preview(rooms, folder, path):

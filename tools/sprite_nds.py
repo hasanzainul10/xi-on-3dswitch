@@ -120,7 +120,7 @@ def texture_rgba(entry):
     fmt, w, h, data = entry
     if not data:
         return np.full((8, 8, 4), 200, np.uint8)
-    return np.array(zone3ds.decode_dxt(fmt, w, h, data), np.uint8)
+    return zone3ds.dxt_array(fmt, w, h, data)
 
 
 def slot_tris(slots):

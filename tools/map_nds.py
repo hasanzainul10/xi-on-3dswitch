@@ -399,7 +399,7 @@ class Textures:
         fmt, w, h, data = self.raw[i]
         if fmt in (zone3ds.DXT1, zone3ds.DXT2, zone3ds.DXT3, zone3ds.DXT4,
                    zone3ds.DXT5):
-            px = zone3ds.decode_dxt(fmt, w, h, data)
+            px = zone3ds.dxt_array(fmt, w, h, data)
         else:
             px = zone3ds.decode_plain(fmt, w, h, data)
         if px is None:

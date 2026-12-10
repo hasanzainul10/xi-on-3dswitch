@@ -53,6 +53,8 @@ import os
 import struct
 import sys
 
+import numpy as np
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 DXT1, DXT2, DXT3, DXT4, DXT5 = (struct.unpack('<I', s)[0] for s in (
@@ -109,33 +111,67 @@ def dxt5_alphas(a0, a1):
 
 def decode_dxt(fmt, w, h, data):
     """RGBA rows, top first."""
-    px = [[(0, 0, 0, 255)] * w for _ in range(h)]
+    return [[tuple(p) for p in row] for row in dxt_array(fmt, w, h,
+                                                         data).tolist()]
+
+
+def expand565(c):
+    """rgb565() on an array: (..., 3) channels."""
+    r, g, b = (c >> 11) & 31, (c >> 5) & 63, c & 31
+    return np.stack([(r * 255 + 15) // 31, (g * 255 + 31) // 63,
+                     (b * 255 + 15) // 31], -1)
+
+
+def dxt_array(fmt, w, h, data):
+    """decode_dxt's pixels as an (h, w, 4) uint8 array, all blocks at
+    once. Blocks the data stops short of stay opaque black."""
     bw, bh = max(1, (w + 3) // 4), max(1, (h + 3) // 4)
     size = 8 if fmt == DXT1 else 16
-    for by in range(bh):
-        for bx in range(bw):
-            at = (by * bw + bx) * size
-            blk = data[at:at + size]
-            if len(blk) < size:
-                continue
-            alpha = None
-            if fmt in (DXT2, DXT3):
-                bits = int.from_bytes(blk[:8], 'little')
-                alpha = [((bits >> (4 * i)) & 15) * 17 for i in range(16)]
-            elif fmt in (DXT4, DXT5):
-                table = dxt5_alphas(blk[0], blk[1])
-                bits = int.from_bytes(blk[2:8], 'little')
-                alpha = [table[(bits >> (3 * i)) & 7] for i in range(16)]
-            c0, c1, idx = struct.unpack('<HHI', blk[-8:])
-            pal = dxt_colors(c0, c1, fmt != DXT1)
-            for i in range(16):
-                x, y = bx * 4 + (i & 3), by * 4 + (i >> 2)
-                if x < w and y < h:
-                    p = pal[(idx >> (2 * i)) & 3]
-                    if alpha is not None:
-                        p = p[:3] + (alpha[i],)
-                    px[y][x] = p
-    return px
+    count = bw * bh
+    have = min(len(data) // size, count)
+    blk = np.zeros((count, size), np.uint8)
+    blk[:have] = np.frombuffer(bytes(data[:have * size]),
+                               np.uint8).reshape(-1, size)
+    tail = blk[:, -8:].copy()
+    c0 = tail[:, 0:2].view('<u2')[:, 0].astype(np.int64)
+    c1 = tail[:, 2:4].view('<u2')[:, 0].astype(np.int64)
+    idx = tail[:, 4:8].view('<u4')[:, 0].astype(np.int64)
+    a, b = expand565(c0), expand565(c1)
+    four = (c0 > c1) | (fmt != DXT1)
+    pal = np.zeros((count, 4, 4), np.int64)
+    pal[:, 0, :3], pal[:, 1, :3] = a, b
+    pal[:, :2, 3] = 255
+    pal[:, 2, :3] = np.where(four[:, None], (2 * a + b) // 3, (a + b) // 2)
+    pal[:, 3, :3] = np.where(four[:, None], (a + 2 * b) // 3, 0)
+    pal[:, 2, 3] = 255
+    pal[:, 3, 3] = np.where(four, 255, 0)
+    shift = 2 * np.arange(16)
+    pick = (idx[:, None] >> shift) & 3
+    px = np.take_along_axis(pal, pick[..., None], axis=1)
+    if fmt in (DXT2, DXT3, DXT4, DXT5):
+        head = np.zeros((count, 8), np.uint8)
+        head[:, :8] = blk[:, :8]
+        bits = head.view('<u8')[:, 0].astype(np.uint64)
+        if fmt in (DXT2, DXT3):
+            alpha = ((bits[:, None] >> (4 * np.arange(16, dtype=np.uint64)))
+                     & np.uint64(15)).astype(np.int64) * 17
+        else:
+            a0 = blk[:, 0].astype(np.int64)[:, None]
+            a1 = blk[:, 1].astype(np.int64)[:, None]
+            i = np.arange(1, 7)
+            seven = np.concatenate([a0, a1, ((7 - i) * a0 + i * a1) // 7], 1)
+            i = np.arange(1, 5)
+            five = np.concatenate([a0, a1, ((5 - i) * a0 + i * a1) // 5,
+                                   np.zeros_like(a0), np.full_like(a0, 255)],
+                                  1)
+            table = np.where(a0 > a1, seven, five)
+            code = ((bits >> np.uint64(16))[:, None] >>
+                    (3 * np.arange(16, dtype=np.uint64))) & np.uint64(7)
+            alpha = np.take_along_axis(table, code.astype(np.int64), axis=1)
+        px[..., 3] = alpha
+    px[have:] = (0, 0, 0, 255)
+    out = px.reshape(bh, bw, 4, 4, 4).transpose(0, 2, 1, 3, 4)
+    return out.reshape(bh * 4, bw * 4, 4)[:h, :w].astype(np.uint8)
 
 
 def decode_plain(fmt, w, h, data):

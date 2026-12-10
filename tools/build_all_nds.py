@@ -1,11 +1,12 @@
-"""Builds every zone's NDS map, rooms, NPCs and collision in one run.
+"""Builds every zone's NDS data in one run.
 
   py -3.12 tools/build_all_nds.py <game folder> --dumps <folder>
       --navs <folder> --tables <folder> --npcs <npc_list.sql>
       --image <FFXiMain> --out <folder> [--zone N ...] [--jobs N]
       [--again]
 
-For each zone it runs, as the zone's own steps would be run by hand:
+Maps, rooms, NPCs, collision and zone lines. For each zone it runs, as
+the zone's own steps would be run by hand:
 
   1. tools/map_nds.py      the map, from the zone's dump (z<N>.xizd in
                            --dumps) and navmesh (<name>.nav in --navs)
@@ -15,7 +16,8 @@ For each zone it runs, as the zone's own steps would be run by hand:
   4. tools/npcpack_nds.py  its NPCs (npcs.bin in the pack), with their
                            sprites shared by every zone in npc/
 
-and once for all of them, tools/collision3ds.py's collision files.
+and once for all of them, tools/collision3ds.py's collision files and
+tools/lines3ds.py's zone lines (zones/lines.bin).
 
 --tables holds files taken from a LandSandBoat database:
 
@@ -116,19 +118,35 @@ def build_zone(args, zone, name):
     return row
 
 
-def collision(args):
-    """The collision files of every zone, made once."""
-    folder = os.path.join(args.out, 'sd', 'xinds')
-    # --again with --zone redraws those zones' maps, not every collision
+def once(args, name, argv, made):
+    """Runs a step made once for every zone, unless it has made made.
+    Returns its log when it failed, else None."""
+    # --again with --zone redraws those zones' maps, not these
     again = args.again and not args.zone
-    if os.path.isdir(os.path.join(folder, 'zones')) and not again:
+    if made() and not again:
         return None
-    log = os.path.join(args.out, 'collision.txt')
+    log = os.path.join(args.out, f'{name}.txt')
     with open(log, 'w', encoding='utf-8') as f:
-        done = subprocess.run(tool('collision3ds.py', args.game, '--image',
-                                   args.image, '--out', folder), stdout=f,
-                              stderr=subprocess.STDOUT, check=False)
-    return None if done.returncode == 0 else log
+        done = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT,
+                              check=False)
+    return None if done.returncode == 0 and made() else log
+
+
+def shared(args):
+    """Collision and zone lines, for every zone at once. Returns the
+    logs of those that failed."""
+    zones = os.path.join(args.out, 'sd', 'xinds', 'zones')
+    lines = os.path.join(zones, 'lines.bin')
+    steps = [
+        ('collision', tool('collision3ds.py', args.game, '--image',
+                           args.image, '--out', os.path.dirname(zones)),
+         lambda: os.path.isdir(zones) and any(
+             f.endswith('.col') for f in os.listdir(zones))),
+        ('lines', tool('lines3ds.py', args.game, '--out', zones),
+         lambda: os.path.exists(lines)),
+    ]
+    failed = [once(args, *step) for step in steps]
+    return [log for log in failed if log]
 
 
 def size_of(folder):
@@ -214,7 +232,7 @@ def main():
     names = zone_names(os.path.join(args.tables, 'zones.tsv'))
     zones = args.zone or sorted(z for z in names if z)
     os.makedirs(args.out, exist_ok=True)
-    failed_collision = collision(args)
+    failed_shared = shared(args)
     rows = []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         todo = {pool.submit(build_zone, args, z, names.get(z, str(z))): z
@@ -226,8 +244,8 @@ def main():
             print(f'{len(rows)}/{len(zones)} zone {row["zone"]} '
                   f'{row["name"]}: {state}, {row["seconds"]:.0f} s',
                   flush=True)
-    if failed_collision:
-        print(f'collision failed: see {failed_collision}')
+    for log in failed_shared:
+        print(f'failed: see {log}')
     print(report(args, rows))
 
 

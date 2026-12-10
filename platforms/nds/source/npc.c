@@ -524,13 +524,13 @@ static void place(int j, int k, int gfx, const struct npc *n, int x, int y,
 	int mx = n->x - FEET_X + SIZE / 2, my = n->y - n->feet + SIZE / 2;
 
 	if (zoom == 256) {
-		oamSet(&oamMain, j, mx - SIZE / 2 - x, my - SIZE / 2 - y, 0, k,
+		oamSet(&oamMain, j, mx - SIZE / 2 - x, my - SIZE / 2 - y, 1, k,
 		       SpriteSize_64x64, format, SLOT_GFX(gfx), -1, false,
 		       false, flip, false, false);
 		return;
 	}
 	oamSet(&oamMain, j, ((mx - x) * zoom >> 8) - SIZE,
-	       ((my - y) * zoom >> 8) - SIZE, 0, k, SpriteSize_64x64, format,
+	       ((my - y) * zoom >> 8) - SIZE, 1, k, SpriteSize_64x64, format,
 	       SLOT_GFX(gfx), flip, true, false, false, false, false);
 }
 
@@ -666,7 +666,7 @@ void npc_draw(int x, int y, int zoom, bool remask)
 	}
 	oamRotateScale(&oamMain, 0, 0, (1 << 16) / zoom, (1 << 16) / zoom);
 	oamRotateScale(&oamMain, 1, 0, -(1 << 16) / zoom, (1 << 16) / zoom);
-	for (j = nseen; j < GHOST_OAM; j++)
+	for (j = nseen; j < SHOWN; j++)
 		oamClearSprite(&oamMain, j);
 	if (ghost_n && ghost_any) {
 		place(GHOST_OAM, ghost_k, GHOST_SLOT, ghost_n, x, y, zoom);

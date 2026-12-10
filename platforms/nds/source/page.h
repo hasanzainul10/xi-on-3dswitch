@@ -31,6 +31,11 @@ void page_text(int row, int col, const char *text, uint32_t colour,
  * and R for the 3DS's ZL and ZR. page_list() shows its keys there.
  */
 void page_keys(const char *keys);
+/*
+ * a character of the console's font: an 8 x 8 tile at 4 bits a pixel,
+ * 1 where it is drawn and 0 elsewhere
+ */
+const u16 *page_glyph(char ch);
 /* the row of page_list()'s under a touch at pixel y, or -1 */
 int page_row_at(int py, int n, int top);
 

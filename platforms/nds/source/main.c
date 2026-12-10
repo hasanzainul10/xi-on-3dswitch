@@ -18,6 +18,7 @@
 #include "../../3ds/walk.h"
 #include "data.h"
 #include "gear.h"
+#include "hud.h"
 #include "lines.h"
 #include "map.h"
 #include "move.h"
@@ -366,6 +367,39 @@ static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 	tabs_draw(hint);
 }
 
+static const char *our_name(const struct xi_zone *z)
+{
+	int i;
+
+	for (i = 0; i < z->login->ncharacters; i++)
+		if (z->login->characters[i].id == z->login->character)
+			return z->login->characters[i].name;
+	return "";
+}
+
+/* the HUD with made-up values, to see it in the offline viewer */
+static void hud_sample(uint32_t held, int frames)
+{
+	static const char *const slots[4] = { "Cure", "Fire", "Provoke",
+					      "Berserk" };
+	static const bool ready[4] = { true, true, false, true };
+	static const char *const said[] = {
+		"Testone : Hello, Bastok!",
+		"Brunhilde : Welcome to my shop.",
+		"You obtain a Bronze Sword.",
+	};
+	static const uint32_t said_colour[] = { 0xFFFFFFFFu, 0x8CE296FFu,
+						0xFFD870FFu };
+
+	hud_me("Testone", 1234, 80, 456, 50, 1500);
+	hud_target("Brunhilde", 100, 0x88D8FFFFu);
+	hud_cast("Cure II", frames % 120 * 100 / 120);
+	hud_label("Brunhilde", SCREEN_WIDTH / 2, 70);
+	hud_slots(held & (KEY_L | KEY_R) ? slots : NULL, ready);
+	if (frames % 180 == 1)
+		hud_log(said[frames / 180 % 3], said_colour[frames / 180 % 3]);
+}
+
 /* A step of the zoom toward its mark, a sixth of the way each frame. */
 static int zoom_toward(int zoom, int mark)
 {
@@ -385,6 +419,7 @@ int main(void)
 	float dt, went = 0;
 
 	setup_video();
+	hud_init();
 	printf("XI DS\n");
 	if (!nitroFSInit(NULL))
 		stop("NitroFS did not start");
@@ -467,14 +502,21 @@ int main(void)
 		npc_draw(x, y, zoom, changed);
 		if (!z)
 			draw_cross();
+		if (z)
+			hud_me(our_name(z), z->hp, z->hpp, z->mp, -1, z->tp);
+		else
+			hud_sample(held, frames);
+		hud_draw();
 
-		if (down || !(++frames & 15)) {
+		frames++;
+		if (down || !(frames & 15)) {
 			near = npc_near(cx, cy, 24);
 			draw_tab(z, fps, (int)walk_ms, cx, cy, room, near);
 		}
 		cothread_yield_irq(IRQ_VBLANK);
 		npc_vblank();
 		map_vblank();
+		hud_vblank();
 		shade_vblank();
 		oamUpdate(&oamMain);
 	}

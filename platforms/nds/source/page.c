@@ -116,6 +116,11 @@ static u16 cell(char ch, int pal, bool lit)
 	return (u16)((lit ? lit_first : first) + c) | (u16)(pal << 12);
 }
 
+const u16 *page_glyph(char ch)
+{
+	return con->fontBgGfx + (cell(ch, 0, false) & 0x3FF) * 16;
+}
+
 void page_clear(int from, int to)
 {
 	u16 blank = cell(' ', 0, false);

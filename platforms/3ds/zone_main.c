@@ -28546,6 +28546,44 @@ static void title_open_menu(void)
 }
 
 /* A on a profile: signs in with it and opens its menu */
+/* a server on this PC or its home network: 127, 10, 172.16-31, 192.168 */
+static int home_network(const char *server)
+{
+	unsigned int a, b;
+
+	if (sscanf(server, "%u.%u.", &a, &b) != 2)
+		return 0;
+	return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31) ||
+	       (a == 192 && b == 168);
+}
+
+/*
+ * A failed sign-in in the player's words, where the reason is known. A
+ * visit's profile is refused once the character came home: the friend's
+ * world closed its guest sign-in. A world on the player's own PC that
+ * does not answer is not running.
+ */
+static void sign_in_why(const struct net_profile *p, char *err, size_t n)
+{
+	char name[16] = "";
+
+	if (p->home[0] && (strstr(err, "login server answered") ||
+			   strstr(err, "invalid name or password"))) {
+		if (sscanf(p->label, "%15[^@]", name) != 1)
+			snprintf(name, sizeof(name), "Your character");
+		name[strcspn(name, " ")] = 0;
+		snprintf(err, n,
+			 "%s is home now: start your world, sign in at home.",
+			 name);
+	} else if (!p->home[0] && home_network(p->server) &&
+		   (strstr(err, "could not connect") ||
+		    strstr(err, "did not answer"))) {
+		snprintf(
+			err, n,
+			"No answer: start the world on your PC, then try again.");
+	}
+}
+
 static void title_sign_in(void)
 {
 	char doing[80], err[300];
@@ -28557,6 +28595,7 @@ static void title_sign_in(void)
 	title_draw(doing);
 	g_title_said[0] = 0;
 	if (!profile_sign_in(p, g_profile, err, sizeof(err))) {
+		sign_in_why(p, err, sizeof(err));
 		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
 		g_title_next[0] = 0;
 		return;

@@ -98,6 +98,10 @@ BELOW = 2.0
 OUTSIDE_BELOW = 0.3
 # walls this far (squares) past the floor's edge are the room's
 WALLS_OUT = 1.5
+# a triangle is flat when its normal is this near to up, and a wall
+# when this far from it
+FLAT = 0.95
+UPRIGHT = 0.3
 # how much the room's outline is smoothed (squares)
 SMOOTH = 1.0
 # the cut walls' tops, this deep (yalms), are lit this much more
@@ -491,8 +495,9 @@ class RoomScene(map_nds.Scene):
         edge1 = self.corners[:, 1] - self.corners[:, 0]
         edge2 = self.corners[:, 2] - self.corners[:, 0]
         normal = np.cross(edge1, edge2)
-        self.upright = (np.abs(normal[:, 1]) <
-                        0.5 * np.linalg.norm(normal, axis=1))
+        size = np.linalg.norm(normal, axis=1)
+        self.upright = np.abs(normal[:, 1]) < UPRIGHT * size
+        self.flat = np.abs(normal[:, 1]) > FLAT * size
         self.now = 0
         self.cut = room.get('cut', ROOM_CUT)
         self.rim = room.get('rim', RIM)
@@ -508,11 +513,14 @@ class RoomScene(map_nds.Scene):
         x, y, z = place[..., 0], place[..., 1], place[..., 2]
         above = self.foot.level_at(x, z) - y
         depth = self.foot.inside(x, z)
-        # past the floor's edge only walls, and not below the floor
+        # past the floor's edge only walls and their flat tops, and not
+        # below the floor: a sloped roof or a beam there is outside
         if self.upright[self.now]:
             near = (depth > -WALLS_OUT) & (above >= -OUTSIDE_BELOW)
-        else:
+        elif self.flat[self.now]:
             near = (depth > -1) & ((depth > 0) | (above >= -OUTSIDE_BELOW))
+        else:
+            near = depth > 0
         keep = inside & near & (above <= self.cut) & (above >= -BELOW)
         forward = self.basis[2]
         t = above / forward[1]

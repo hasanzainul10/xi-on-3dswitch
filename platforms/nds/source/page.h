@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The bottom screen's text, on the libnds console: what page.c gives
+ * the DS beside the 3DS's page.h. Rows 0 to TAB_ROWS - 1 belong to the
+ * tab shown, the next two to what the buttons do, and the last to the
+ * tab row (ui_tabs.c).
+ */
+#ifndef XINDS_PAGE_H
+#define XINDS_PAGE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "../../3ds/page.h"
+
+#define PAGE_COLS 32
+#define TAB_ROWS 21
+
+/* the console set up on the sub screen, with its colours and lit font */
+void page_init(void);
+/* rows from to to - 1 emptied */
+void page_clear(int from, int to);
+/*
+ * text at a row and column in a 0xRRGGBBAA colour, cut at the screen's
+ * edge, on the lit row's colour when lit
+ */
+void page_text(int row, int col, const char *text, uint32_t colour,
+	       bool lit);
+/*
+ * what the buttons do, on the two lines under the tab, with the DS's L
+ * and R for the 3DS's ZL and ZR. page_list() shows its keys there.
+ */
+void page_keys(const char *keys);
+/* the row of page_list()'s under a touch at pixel y, or -1 */
+int page_row_at(int py, int n, int top);
+
+#endif

@@ -1,0 +1,266 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The 3DS's list pages (page.h) on the DS's bottom screen, as text on
+ * the libnds console. A row takes two lines: its left text, then its
+ * right text at the end of the second, so eight rows fill the tab.
+ *
+ * Colours are 0xRRGGBBAA as on the 3DS. Each of the console's 16
+ * palettes holds one text colour (entry 1) and the lit row's colour
+ * (entry 2). The font is copied once with its empty pixels lit, and a
+ * lit row is drawn in that copy.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#include <nds.h>
+
+#include "page.h"
+
+#define WHITE 0xFFFFFFFFu
+#define GREY 0x9090A0FFu
+#define GOLD 0xFFD870FFu
+#define BAR 0x60C0E8FFu
+/* the lit row: the 3DS's gold, faint over black */
+#define LIT_RGB RGB15(10, 8, 3)
+/* the first line of the rows, and of the line under them */
+#define ROWS_Y 2
+#define MORE_Y (ROWS_Y + 2 * PAGE_ROWS)
+
+static PrintConsole *con;
+static u16 *map, first, lit_first;
+static u16 shown_rgb[16];
+static int colours;
+
+static void lit_font(void)
+{
+	const ConsoleFont *f = &con->font;
+	u16 *gfx = con->fontBgGfx + con->fontCharOffset * 16;
+	int i, k;
+
+	first = con->fontCharOffset;
+	lit_first = first + f->numChars;
+	for (i = 0; i < f->numChars * 16; i++) {
+		u16 v = gfx[i], ink = 0, lit = 0;
+
+		for (k = 0; k < 16; k += 4) {
+			int on = (v >> k) & 15;
+
+			ink |= (on ? 1 : 0) << k;
+			lit |= (on ? 1 : 2) << k;
+		}
+		gfx[i] = ink;
+		gfx[f->numChars * 16 + i] = lit;
+	}
+}
+
+void page_init(void)
+{
+	con = consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 15, 0,
+			  false, true);
+	map = con->fontBgMap;
+	lit_font();
+	shown_rgb[0] = RGB15(31, 31, 31);
+	colours = 1;
+	BG_PALETTE_SUB[1] = shown_rgb[0];
+	BG_PALETTE_SUB[2] = LIT_RGB;
+}
+
+static u16 to_rgb15(uint32_t c)
+{
+	return RGB15(c >> 27, (c >> 19) & 31, (c >> 11) & 31);
+}
+
+static int distance(u16 a, u16 b)
+{
+	int d = 0, s, x;
+
+	for (s = 0; s < 15; s += 5) {
+		x = ((a >> s) & 31) - ((b >> s) & 31);
+		d += x * x;
+	}
+	return d;
+}
+
+/*
+ * The palette of a colour. Colours keep their palette for the run, so
+ * text already shown never changes colour. Past 16, the nearest is used.
+ */
+static int palette(uint32_t colour)
+{
+	u16 c = to_rgb15(colour);
+	int i, best = 0;
+
+	for (i = 0; i < colours; i++)
+		if (shown_rgb[i] == c)
+			return i;
+	if (colours < 16) {
+		shown_rgb[colours] = c;
+		BG_PALETTE_SUB[colours * 16 + 1] = c;
+		BG_PALETTE_SUB[colours * 16 + 2] = LIT_RGB;
+		return colours++;
+	}
+	for (i = 1; i < 16; i++)
+		if (distance(shown_rgb[i], c) < distance(shown_rgb[best], c))
+			best = i;
+	return best;
+}
+
+static u16 cell(char ch, int pal, bool lit)
+{
+	unsigned c = (unsigned char)ch;
+
+	if (c < con->font.asciiOffset ||
+	    c >= con->font.asciiOffset + con->font.numChars)
+		c = '?';
+	c -= con->font.asciiOffset;
+	return (u16)((lit ? lit_first : first) + c) | (u16)(pal << 12);
+}
+
+void page_clear(int from, int to)
+{
+	u16 blank = cell(' ', 0, false);
+	int i;
+
+	for (i = from * 32; i < to * 32; i++)
+		map[i] = blank;
+}
+
+void page_text(int row, int col, const char *text, uint32_t colour,
+	       bool lit)
+{
+	int pal = palette(colour);
+
+	if (row < 0 || row >= 24)
+		return;
+	for (; *text && col < PAGE_COLS; text++, col++)
+		if (col >= 0)
+			map[row * 32 + col] = cell(*text, pal, lit);
+}
+
+/* a row of spaces in the lit colour, from col to the edge */
+static void lit_line(int row, int col)
+{
+	static const char spaces[] = "                                ";
+
+	page_text(row, col, spaces, WHITE, true);
+}
+
+/* where text is best cut to fit width columns: at a space if one is near */
+static int cut_at(const char *text, int width)
+{
+	int n = strlen(text), k;
+
+	if (n <= width)
+		return n;
+	for (k = width; k > width / 2; k--)
+		if (text[k] == ' ')
+			return k;
+	return width;
+}
+
+static void draw_bar(int row, int from, int to, int percent, bool lit)
+{
+	char line[PAGE_COLS + 1];
+	int w = to - from, full, i;
+
+	if (w <= 0)
+		return;
+	full = w * percent / 100;
+	for (i = 0; i < w; i++)
+		line[i] = i < full ? '=' : '.';
+	line[w] = 0;
+	page_text(row, from, line, BAR, lit);
+}
+
+static void draw_row(int y, struct row *w, bool lit)
+{
+	int x = 1, right = strlen(w->right), cut, room;
+	uint32_t c = lit ? GOLD : w->colour;
+	char line[PAGE_COLS + 1];
+	const char *rest;
+
+	if (lit) {
+		lit_line(y, 0);
+		lit_line(y + 1, 0);
+		page_text(y, 0, ">", GOLD, true);
+	}
+	if (w->tag[0]) {
+		page_text(y, 1, w->tag, w->tag_colour, lit);
+		x = 4;
+	}
+	if (right > PAGE_COLS - x)
+		right = PAGE_COLS - x;
+	cut = cut_at(w->left, PAGE_COLS - x);
+	memcpy(line, w->left, cut);
+	line[cut] = 0;
+	page_text(y, x, line, c, lit);
+	rest = w->left + cut;
+	while (*rest == ' ')
+		rest++;
+	room = PAGE_COLS - x - right - (right ? 1 : 0);
+	if (w->bar) {
+		draw_bar(y + 1, x, x + room, w->bar - 1, lit);
+	} else if (*rest && room > 0) {
+		cut = strlen(rest) < (size_t)room ? (int)strlen(rest) : room;
+		memcpy(line, rest, cut);
+		line[cut] = 0;
+		page_text(y + 1, x, line, c, lit);
+	}
+	page_text(y + 1, PAGE_COLS - right, w->right, c, lit);
+}
+
+void page_keys(const char *keys)
+{
+	char out[2 * PAGE_COLS + 1];
+	int n = 0, cut;
+
+	for (; *keys && n < 2 * PAGE_COLS; keys++)
+		if (!(keys[0] == 'Z' && (keys[1] == 'L' || keys[1] == 'R')))
+			out[n++] = *keys;
+	out[n] = 0;
+	page_clear(TAB_ROWS, TAB_ROWS + 2);
+	cut = cut_at(out, PAGE_COLS);
+	page_text(TAB_ROWS + 1, 0, out + cut + (out[cut] == ' '), GREY, false);
+	out[cut] = 0;
+	page_text(TAB_ROWS, 0, out, GREY, false);
+}
+
+void page_list(const char *title, const char *corner, int n, int at, int top,
+	       row_of row, const char *empty, const char *keys)
+{
+	static const char rule[] = "--------------------------------";
+	char more[PAGE_COLS + 1];
+	int r;
+
+	page_clear(0, TAB_ROWS);
+	page_text(0, 0, title, GOLD, false);
+	if (corner)
+		page_text(0, PAGE_COLS - (int)strlen(corner), corner, GREY,
+			  false);
+	page_text(1, 0, rule, GREY, false);
+	if (!n && empty)
+		page_text(ROWS_Y, 1, empty, GREY, false);
+	for (r = 0; r < PAGE_ROWS && top + r < n; r++) {
+		struct row w = { "", "", WHITE, 0 };
+
+		row(top + r, &w);
+		draw_row(ROWS_Y + 2 * r, &w, top + r == at);
+	}
+	if (n > PAGE_ROWS) {
+		snprintf(more, sizeof(more), "%d-%d of %d", top + 1,
+			 top + r, n);
+		page_text(MORE_Y, PAGE_COLS - (int)strlen(more), more, GREY,
+			  false);
+	}
+	if (keys)
+		page_keys(keys);
+}
+
+int page_row_at(int py, int n, int top)
+{
+	int r = (py / 8 - ROWS_Y) / 2;
+
+	if (py < ROWS_Y * 8 || r >= PAGE_ROWS || top + r >= n)
+		return -1;
+	return top + r;
+}

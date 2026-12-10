@@ -22,7 +22,10 @@
 #include "map.h"
 #include "move.h"
 #include "net.h"
+#include "menu.h"
 #include "npc.h"
+#include "page.h"
+#include "ui_tabs.h"
 
 /* the zone the viewer shows offline */
 #define OFFLINE_ZONE 235
@@ -43,8 +46,7 @@ static void setup_video(void)
 	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
 	videoSetModeSub(MODE_0_2D);
 	vramSetBankH(VRAM_H_SUB_BG);
-	consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 15, 0, false,
-		    true);
+	page_init();
 }
 
 static void stop(const char *why)
@@ -299,6 +301,71 @@ static void open_zone(int zone)
 	lines_open(zone);
 }
 
+/* the Info tab: how the client is doing */
+static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
+		      int room, const char *near)
+{
+	char line[PAGE_COLS + 1];
+	int y = 0;
+
+	snprintf(line, sizeof(line), "%d fps, walk %d ms", fps, walk_ms);
+	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	snprintf(line, sizeof(line), "pixel %d %d  room %d", cx, cy, room);
+	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	page_text(y++, 0, near ? near : "", 0xFFFFFFFFu, false);
+	page_text(y++, 0, data_dir(), 0x9090A0FFu, false);
+	if (!z)
+		return;
+	snprintf(line, sizeof(line), "zone %u at %.1f %.1f %.1f", z->zone,
+		 (double)z->pos[0], (double)z->pos[1], (double)z->pos[2]);
+	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	snprintf(line, sizeof(line), "packets %lu, %lu unread",
+		 (unsigned long)z->received, (unsigned long)z->unreadable);
+	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	snprintf(line, sizeof(line), "recv failed %lu (%d)",
+		 (unsigned long)z->recv_failed, z->recv_error);
+	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	snprintf(line, sizeof(line), "not sent %lu (%d)",
+		 (unsigned long)z->not_sent, z->send_error);
+	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+}
+
+static void no_row(int k, struct row *r)
+{
+	(void)k;
+	(void)r;
+}
+
+/* the tab shown on the bottom screen, and the tab row under it */
+static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
+		     int room, const char *near)
+{
+	const char *hint = "X menu  SELECT tab";
+
+	page_clear(0, TAB_ROWS);
+	switch (tab_shown()) {
+	case TAB_LOG:
+		page_list("Log", NULL, 0, 0, 0, no_row, "No messages yet.",
+			  NULL);
+		break;
+	case TAB_MENU:
+		menu_draw();
+		hint = NULL;
+		break;
+	case TAB_PARTY:
+		page_list("Party", NULL, 0, 0, 0, no_row, "Not in a party.",
+			  NULL);
+		break;
+	case TAB_MAP:
+		page_list("Map", NULL, 0, 0, 0, no_row, "No map yet.", NULL);
+		break;
+	default:
+		draw_info(z, fps, walk_ms, cx, cy, room, near);
+		break;
+	}
+	tabs_draw(hint);
+}
+
 /* A step of the zoom toward its mark, a sixth of the way each frame. */
 static int zoom_toward(int zoom, int mark)
 {
@@ -335,7 +402,8 @@ int main(void)
 	map_project(start, &cx, &cy, &depth);
 
 	for (;;) {
-		uint32_t held;
+		uint32_t held, down;
+		touchPosition touch = { 0 };
 		bool changed;
 		const char *near;
 
@@ -354,10 +422,17 @@ int main(void)
 		went = 0;
 		scanKeys();
 		held = keysHeld();
+		down = keysDown();
+		if (down & KEY_TOUCH)
+			touchRead(&touch);
+		tabs_input(down, touch.px, touch.py);
+		menu_input(down, touch.px, touch.py);
+		if (menu_open())
+			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		if (z) {
 			int32_t at[3];
 
-			if (keysDown() & KEY_START)
+			if (down & KEY_START)
 				xi_zone_logout(z);
 			if (!net_poll())
 				stop("The zone ended");
@@ -393,26 +468,9 @@ int main(void)
 		if (!z)
 			draw_cross();
 
-		if (!(++frames & 15)) {
+		if (down || !(++frames & 15)) {
 			near = npc_near(cx, cy, 24);
-			printf("\x1b[10;0H\x1b[J%d fps, walk %d ms\n", fps,
-			       (int)walk_ms);
-			printf("pixel %d %d  room %d\n", cx, cy, room);
-			printf("%s\n", near ? near : "");
-			if (z) {
-				printf("zone %u at %.1f %.1f %.1f\n", z->zone,
-				       (double)z->pos[0], (double)z->pos[1],
-				       (double)z->pos[2]);
-				printf("packets %lu, %lu unread\n",
-				       (unsigned long)z->received,
-				       (unsigned long)z->unreadable);
-				printf("recv failed %lu (%d)\n",
-				       (unsigned long)z->recv_failed,
-				       z->recv_error);
-				printf("not sent %lu (%d)\n",
-				       (unsigned long)z->not_sent,
-				       z->send_error);
-			}
+			draw_tab(z, fps, (int)walk_ms, cx, cy, room, near);
 		}
 		cothread_yield_irq(IRQ_VBLANK);
 		npc_vblank();

@@ -7,9 +7,11 @@
  * hold every chunk in view.
  *
  * The depths, and the roofs' pixels and numbers, stay in main RAM. The
- * sprites are masked against the depths. The roof over the player is
- * left out of the roof layer, with the front walls it took
- * (tools/map_nds.py), so the room under it shows as a dollhouse's.
+ * sprites are masked against the depths.
+ *
+ * A room (tools/rooms_nds.py) is a picture of its own, drawn as a
+ * dollhouse. While the player is in one, the roof layer shows it in
+ * place of the roofs, and its depths mask the sprites.
  */
 #include <math.h>
 #include <sys/param.h>
@@ -26,6 +28,8 @@
 #define AREA (CHUNK * CHUNK)
 #define NONE 0xFFFF
 #define MAX_ROOFS 255
+/* how far (1/256 yalm) above or below a room's floor is still in it */
+#define ROOM_HEIGHT (3 * 256)
 
 struct slot {
 	int col, row;
@@ -46,10 +50,23 @@ static int16_t axes[9];
 static int32_t origin[2];
 static int16_t c0, r0, cols, rows;
 static uint8_t *present;
-static int hidden;
-/* the hidden roof's box in map pixels, found again when stale */
-static int box[4];
-static bool box_found, box_stale;
+
+/* a room: its squares (whole yalms), floor and picture, as rooms.bin */
+struct room {
+	int16_t x0, z0, w, h;
+	int32_t level, at[2], near;
+	uint16_t pw, ph;
+	uint8_t *squares;
+};
+
+static struct room *rooms;
+static int nrooms;
+/* the room shown, 1 + its number, 0 for none; its pixels and depths */
+static int shown;
+static uint8_t *room_data, *room_pix;
+static uint16_t *room_depth;
+
+static void open_rooms(void);
 static int bg_map, bg_roof;
 /* what map_vblank() writes: the backgrounds' scale and first pixel */
 static struct {
@@ -126,6 +143,7 @@ int map_open(const char *dir)
 	bgSetPriority(bg_roof, 2);
 	for (i = 0; i < 4; i++)
 		slots[i].col = slots[i].row = INT32_MIN;
+	open_rooms();
 	return 0;
 }
 
@@ -163,26 +181,41 @@ static void clear_pixels(int bg, int col, int row)
 		memset(dst, 0, CHUNK);
 }
 
-/* Writes a slot's roofs to the roof layer, leaving out the hidden one. */
-static void put_roofs(struct slot *s)
+/* Writes the room's pixels over a slot to the roof layer. */
+static void put_room(const struct slot *s)
 {
+	const struct room *r = &rooms[shown - 1];
 	uint16_t *dst = slot_vram(bg_roof, s->col, s->row);
-	uint8_t skip = 0;
-	const uint8_t *pix = s->roof_pix, *num = s->roof_num;
-	int i, x, y;
+	int x, y;
 
-	for (i = 0; i < s->nroofs; i++) {
-		if (s->ids[i] == hidden)
-			skip = i + 1;
-	}
-	for (y = 0; y < CHUNK; y++, dst += 256, pix += CHUNK, num += CHUNK) {
+	for (y = 0; y < CHUNK; y++, dst += 256) {
+		int ry = s->row * CHUNK + y - r->at[1];
+		const uint8_t *row = room_pix + ry * r->pw;
+
 		for (x = 0; x < CHUNK; x += 2) {
-			int a = skip && num[x] == skip ? 0 : pix[x];
-			int b = skip && num[x + 1] == skip ? 0 : pix[x + 1];
+			int rx = s->col * CHUNK + x - r->at[0];
+			int a = 0, b = 0;
 
+			if (ry >= 0 && ry < r->ph) {
+				if (rx >= 0 && rx < r->pw)
+					a = row[rx];
+				if (rx + 1 >= 0 && rx + 1 < r->pw)
+					b = row[rx + 1];
+			}
 			dst[x / 2] = a | b << 8;
 		}
 	}
+}
+
+/* Fills a slot of the roof layer: the room shown, or the roofs. */
+static void put_layer3(struct slot *s)
+{
+	if (shown)
+		put_room(s);
+	else if (s->roofs)
+		put_pixels(bg_roof, s->col, s->row, s->roof_pix);
+	else
+		clear_pixels(bg_roof, s->col, s->row);
 }
 
 void map_vblank(void)
@@ -195,54 +228,87 @@ void map_vblank(void)
 	REG_BG2Y = REG_BG3Y = next.y;
 }
 
+/* a chunk as it unpacks: where each piece of its file goes */
+struct unpack {
+	struct slot *s;
+	int step;
+	bool bad;
+	uint8_t head[16];
+};
+
+/* the map pixels of the chunk unpacking, on their way to VRAM */
+static uint8_t chunk_pix[AREA];
+
+static uint8_t *next_piece(void *ctx, size_t *len)
+{
+	struct unpack *u = ctx;
+	struct slot *s = u->s;
+
+	switch (u->step++) {
+	case 0:
+		*len = sizeof(u->head);
+		return u->head;
+	case 1:
+		s->roofs = u16_at(u->head + 4) & 1;
+		s->nroofs = u16_at(u->head + 6);
+		if (memcmp(u->head, "XNC1", 4) || s->nroofs > MAX_ROOFS) {
+			u->bad = true;
+			return NULL;
+		}
+		*len = 2 * s->nroofs;
+		return (uint8_t *)s->ids;
+	case 2:
+		*len = AREA;
+		return chunk_pix;
+	case 3:
+		*len = sizeof(s->depth);
+		return (uint8_t *)s->depth;
+	case 4:
+		*len = AREA;
+		return s->roofs ? s->roof_pix : NULL;
+	case 5:
+		*len = AREA;
+		return s->roof_num;
+	case 6:
+		*len = sizeof(s->roof_depth);
+		return (uint8_t *)s->roof_depth;
+	default:
+		return NULL;
+	}
+}
+
+/*
+ * Loads a chunk into its slot, unpacking it in place: a whole chunk
+ * is 450 KB unpacked, too much to hold twice beside a room.
+ */
 static void load(int col, int row)
 {
 	struct slot *s = &slots[(row & 1) * 2 + (col & 1)];
+	struct unpack u = { .s = s };
 	char path[96];
-	uint8_t *src, *data, *p;
-	size_t len, size;
+	uint8_t *src;
+	size_t len;
 
 	s->col = col;
 	s->row = row;
 	s->loaded = false;
-	s->roofs = false;
-	s->nroofs = 0;
 	snprintf(path, sizeof(path), "%s/c%d_%d.bin", folder, col, row);
 	src = there(col, row) ? read_file(path, &len) : NULL;
-	size = src ? lz11_size(src, len) : 0;
-	data = size ? malloc(size) : NULL;
-	if (!data || lz11_decode(src, len, data) || size < 16 ||
-	    memcmp(data, "XNC1", 4)) {
+	if (!src || lz11_decode_to(src, len, next_piece, &u) || u.bad ||
+	    u.step < 4) {
 		free(src);
-		free(data);
+		s->roofs = false;
+		s->nroofs = 0;
 		clear_pixels(bg_map, col, row);
 		clear_pixels(bg_roof, col, row);
 		return;
 	}
 	free(src);
-	s->roofs = u16_at(data + 4) & 1;
-	s->nroofs = u16_at(data + 6);
-	s->near = s32_at(data + 8);
-	s->roof_near = s32_at(data + 12);
-	if (s->nroofs > MAX_ROOFS)
-		s->nroofs = MAX_ROOFS;
-	p = data + 16;
-	for (int i = 0; i < s->nroofs; i++, p += 2)
-		s->ids[i] = u16_at(p);
-	put_pixels(bg_map, col, row, p);
-	memcpy(s->depth, p + AREA, sizeof(s->depth));
-	if (s->roofs) {
-		p += 3 * AREA;
-		memcpy(s->roof_pix, p, AREA);
-		memcpy(s->roof_num, p + AREA, AREA);
-		memcpy(s->roof_depth, p + 2 * AREA, sizeof(s->roof_depth));
-		put_roofs(s);
-	} else {
-		clear_pixels(bg_roof, col, row);
-	}
+	s->near = s32_at(u.head + 8);
+	s->roof_near = s32_at(u.head + 12);
+	put_pixels(bg_map, col, row, chunk_pix);
+	put_layer3(s);
 	s->loaded = true;
-	box_stale = true;
-	free(data);
 }
 
 bool map_view(int x, int y, int zoom)
@@ -313,92 +379,123 @@ int32_t map_depth(int x, int y)
 		return MAP_FAR;
 	if (s->depth[at] != NONE)
 		d = s->near + s->depth[at];
-	if (s->roofs && s->roof_num[at] &&
-	    s->ids[s->roof_num[at] - 1] != hidden &&
-	    s->roof_depth[at] != NONE && s->roof_near + s->roof_depth[at] < d)
+	if (shown) {
+		const struct room *r = &rooms[shown - 1];
+		int rx = x - r->at[0], ry = y - r->at[1];
+
+		if (rx >= 0 && ry >= 0 && rx < r->pw && ry < r->ph &&
+		    room_depth[ry * r->pw + rx] != NONE)
+			d = r->near + room_depth[ry * r->pw + rx];
+		return d;
+	}
+	if (s->roofs && s->roof_num[at] && s->roof_depth[at] != NONE &&
+	    s->roof_near + s->roof_depth[at] < d)
 		d = s->roof_near + s->roof_depth[at];
 	return d;
 }
 
-int map_roof_at(int x, int y)
+/* Reads rooms.bin, if the map has one. */
+static void open_rooms(void)
 {
-	struct slot *s = slot_at(x, y);
-	int n;
+	char path[96];
+	size_t len, at = 8;
+	uint8_t *data;
+	int i;
 
-	if (!s || !s->roofs)
-		return 0;
-	n = s->roof_num[(y & 255) * CHUNK + (x & 255)];
-	return n ? s->ids[n - 1] : 0;
+	snprintf(path, sizeof(path), "%s/rooms.bin", folder);
+	data = read_file(path, &len);
+	if (!data || len < 8 || memcmp(data, "XNR1", 4)) {
+		free(data);
+		return;
+	}
+	nrooms = u16_at(data + 4);
+	rooms = calloc(nrooms, sizeof(*rooms));
+	for (i = 0; rooms && i < nrooms && at + 28 <= len; i++) {
+		struct room *r = &rooms[i];
+		const uint8_t *p = data + at;
+		size_t cells;
+
+		r->x0 = (int16_t)u16_at(p);
+		r->z0 = (int16_t)u16_at(p + 2);
+		r->w = (int16_t)u16_at(p + 4);
+		r->h = (int16_t)u16_at(p + 6);
+		r->level = s32_at(p + 8);
+		r->at[0] = s32_at(p + 12);
+		r->at[1] = s32_at(p + 16);
+		r->pw = u16_at(p + 20);
+		r->ph = u16_at(p + 22);
+		r->near = s32_at(p + 24);
+		cells = (size_t)r->w * r->h;
+		at += 28;
+		if (at + cells > len)
+			break;
+		r->squares = malloc(cells);
+		if (r->squares)
+			memcpy(r->squares, data + at, cells);
+		at += cells;
+	}
+	nrooms = rooms ? i : 0;
+	free(data);
 }
 
-bool map_hide_roof(int roof)
+int map_room_at(const int32_t pos[3])
 {
-	int old = hidden, i, j;
+	int x = pos[0] >> 8, z = pos[2] >> 8, i;
 
-	if (roof == hidden)
-		return false;
-	hidden = roof;
-	box_stale = true;
-	for (i = 0; i < 4; i++) {
-		struct slot *s = &slots[i];
+	for (i = 0; i < nrooms; i++) {
+		const struct room *r = &rooms[i];
+		int col = x - r->x0, row = z - r->z0;
 
-		if (!s->loaded || !s->roofs)
-			continue;
-		for (j = 0; j < s->nroofs; j++) {
-			if (s->ids[j] == old || s->ids[j] == roof) {
-				put_roofs(s);
-				break;
-			}
-		}
+		if (r->squares && col >= 0 && row >= 0 && col < r->w &&
+		    row < r->h && r->squares[row * r->w + col] &&
+		    abs(pos[1] - r->level) < ROOM_HEIGHT)
+			return i + 1;
 	}
+	return 0;
+}
+
+/*
+ * Reads room n's picture into one buffer that it keeps: a chunk needs
+ * room to unpack while a room is shown. Pictures are an even number of
+ * pixels wide, so the depths after the pixels are 2-byte aligned.
+ */
+static bool load_room(int n)
+{
+	const struct room *r = &rooms[n];
+	char path[96];
+	size_t len, area = (size_t)r->pw * r->ph;
+	uint8_t *src;
+
+	snprintf(path, sizeof(path), "%s/r%d.bin", folder, n);
+	src = read_file(path, &len);
+	room_data = src && !(area & 1) && lz11_size(src, len) == 4 + 3 * area ?
+			    malloc(4 + 3 * area) :
+			    NULL;
+	if (!room_data || lz11_decode(src, len, room_data) ||
+	    memcmp(room_data, "XNP1", 4)) {
+		free(src);
+		free(room_data);
+		room_data = NULL;
+		return false;
+	}
+	free(src);
+	room_pix = room_data + 4;
+	room_depth = (uint16_t *)(room_data + 4 + area);
 	return true;
 }
 
-/* Grows the box over the hidden roof's pixels in slot s. */
-static void grow_box(const struct slot *s)
-{
-	uint8_t want = 0;
-	int i, x, y;
-
-	for (i = 0; i < s->nroofs; i++) {
-		if (s->ids[i] == hidden)
-			want = i + 1;
-	}
-	if (!want)
-		return;
-	for (y = 0; y < CHUNK; y++) {
-		const uint8_t *num = s->roof_num + y * CHUNK;
-
-		for (x = 0; x < CHUNK; x++) {
-			int mx = s->col * CHUNK + x, my = s->row * CHUNK + y;
-
-			if (num[x] != want)
-				continue;
-			if (!box_found) {
-				box[0] = box[2] = mx;
-				box[1] = box[3] = my;
-				box_found = true;
-			}
-			box[0] = MIN(box[0], mx);
-			box[1] = MIN(box[1], my);
-			box[2] = MAX(box[2], mx + 1);
-			box[3] = MAX(box[3], my + 1);
-		}
-	}
-}
-
-bool map_roof_box(int out[4])
+bool map_show_room(int room)
 {
 	int i;
 
-	if (box_stale) {
-		box_found = false;
-		box_stale = false;
-		for (i = 0; hidden && i < 4; i++) {
-			if (slots[i].loaded && slots[i].roofs)
-				grow_box(&slots[i]);
-		}
+	if (room == shown)
+		return false;
+	free(room_data);
+	room_data = NULL;
+	shown = room > 0 && room <= nrooms && load_room(room - 1) ? room : 0;
+	for (i = 0; i < 4; i++) {
+		if (slots[i].loaded)
+			put_layer3(&slots[i]);
 	}
-	memcpy(out, box, sizeof(box));
-	return box_found;
+	return true;
 }

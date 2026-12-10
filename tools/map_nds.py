@@ -23,17 +23,9 @@ the zone. With --npcs, only the pieces one of the zone's NPCs stands on
 count.
 
 What the cut takes away is kept as roofs. Roof pixels that touch are one
-roof, numbered across the map. The client draws a roof over the map
-unless the player stands under it, so a shop shows its roof from the
-street and its inside to someone in it. An upper walkway is a roof too:
-it hides for someone under it and stays for someone on it.
-
-A roof also takes the front walls of what it covers, as a dollhouse is
-cut open: a map pixel that hides a floor under the roof (seen from the
-camera) goes into the roof, and the map keeps the floor behind it. The
-floor under each roof is where its pixels stand over, in the world. So
-someone under a roof sees the room's floor and back walls, and the
-walls nearer the camera go with the roof.
+roof, numbered across the map. The client draws the roofs over the
+map, so a shop shows its roof from the street. Inside a room it shows
+the room's own picture instead (tools/rooms_nds.py).
 
 Each pixel also keeps its depth along the camera, in yalms. The client
 hides the parts of a sprite that are behind the map there: a pillar in
@@ -112,15 +104,6 @@ ROOF_COLOUR = 12
 # than ROOF_MIN pixels stays in the map
 ROOF_GAP = 3
 ROOF_MIN = 400
-# a floor is what lies this near (yalms) a walkable level; something
-# this much nearer the camera than the floor behind it hides that floor
-FLOOR_BAND = 0.25
-HIDES_FLOOR = 0.3
-# a wall no taller than the cut hides floor no farther behind it than
-# this; farther is a drop seen over an edge, which stays
-HIDES_AT_MOST = 6.0
-# a floor pixel this dark (r + g + b) is taken for one not drawn
-FLOOR_SEEN = 24
 
 
 def read_dump(path):
@@ -330,14 +313,6 @@ class Floors:
         floor = np.where(np.isnan(lv), -np.inf, lv).max(axis=-1)
         return np.where(np.isfinite(floor), floor - y, 0.0)
 
-    def on_level(self, x, y, z):
-        """Whether points lie on one of their square's levels."""
-        col = np.clip((x - self.x0).astype(int), 0, self.levels.shape[1] - 1)
-        row = np.clip((z - self.z0).astype(int), 0, self.levels.shape[0] - 1)
-        near = np.abs(self.levels[row, col] - y[..., None]) <= FLOOR_BAND
-        return near.any(axis=-1)
-
-
 class Textures:
     """The dump's textures, decoded when first used, with mip levels."""
 
@@ -374,7 +349,7 @@ class Scene:
     each keep the pixels masks() picks.
     """
 
-    LAYERS = 3
+    LAYERS = 2
 
     def __init__(self, zone, floors, args):
         self.corners, self.uv, self.colours, self.tex, self.mat, raw = zone
@@ -393,7 +368,7 @@ class Scene:
 
     def draw(self, x0, y0, w, h, k):
         """The pixels from (x0, y0), w by h, drawn k times as fine and
-        shrunk, three times: with the cut, whole, and the floors alone.
+        shrunk, twice: with the cut, and whole.
         Each is colours (h, w, 3) and depths (h, w), inf where nothing
         is.
         """
@@ -419,14 +394,12 @@ class Scene:
                 for colour, zbuf in layers]
 
     def masks(self, inside, place):
-        """Which of a triangle's pixels each layer keeps: the cut one,
-        the whole one and the floors' one.
+        """Which of a triangle's pixels each layer keeps: the cut one
+        and the whole one.
         """
         low = self.floors.height_over(place[..., 0], place[..., 1],
                                       place[..., 2]) <= self.cut
-        flat = self.floors.on_level(place[..., 0], place[..., 1],
-                                    place[..., 2])
-        return inside & low, inside, inside & flat
+        return inside & low, inside
 
     def triangle(self, t, x, y, layers):
         """Draws a triangle into each layer."""
@@ -585,7 +558,7 @@ def draw_chunk(job):
     args, scene = WORKER['args'], WORKER['scene']
     x0 = origin[0] + col * args.chunk
     y0 = origin[1] + row * args.chunk
-    (img, depth), (whole, whole_depth), (floor, floor_depth) = scene.draw(
+    (img, depth), (whole, whole_depth) = scene.draw(
         x0, y0, args.chunk, args.chunk, args.supersample)
     roof = np.isfinite(whole_depth) & (
         (np.abs(whole_depth - np.where(np.isfinite(depth), depth, 1e9)) >
@@ -595,8 +568,6 @@ def draw_chunk(job):
     steps, near = depth_image(depth)
     Image.fromarray(steps).save(stem + '.depth.png')
     entry = {'col': col, 'row': row, 'near': round(near, 4)}
-    np.savez_compressed(stem + '.floor.npz', colour=floor.astype(np.uint8),
-                        depth=floor_depth.astype(np.float32))
     if roof.any():
         rgba = np.zeros(roof.shape + (4,), np.uint8)
         rgba[..., :3] = whole.astype(np.uint8)
@@ -671,114 +642,6 @@ def keep_in_map(stem, entry, where):
     Image.fromarray(roof).save(stem + '.roof.png')
 
 
-def roof_over(args, basis, origin, entries):
-    """For each floor square under a roof, the roof most of whose pixels
-    stand over it: (x0, z0, grid of roof numbers, 0 for none).
-    """
-    keys, ids = [], []
-    for e in entries:
-        stem = os.path.join(args.out, 'chunks', f"{e['col']}_{e['row']}")
-        if not os.path.exists(stem + '.roof.id.png'):
-            continue
-        number = np.array(Image.open(stem + '.roof.id.png'))
-        depth = depths_of(stem + '.roof.depth.png', e['roof_near'])
-        rows, cols = np.nonzero(number)
-        p = places(args, basis, origin, e, rows, cols, depth[rows, cols])
-        keys.append(np.floor(p[:, [0, 2]]).astype(np.int64))
-        ids.append(number[rows, cols])
-    if not keys:
-        return 0, 0, np.zeros((1, 1), np.uint16)
-    keys, ids = np.concatenate(keys), np.concatenate(ids)
-    x0, z0 = keys.min(axis=0)
-    w, h = keys.max(axis=0) - (x0, z0) + 1
-    votes = {}
-    for (x, z), n in zip(keys - (x0, z0), ids):
-        votes.setdefault((x, z), {}).setdefault(int(n), 0)
-        votes[(x, z)][int(n)] += 1
-    grid = np.zeros((h, w), np.uint16)
-    for (x, z), count in votes.items():
-        grid[z, x] = max(count, key=count.get)
-    return x0, z0, grid
-
-
-def places(args, basis, origin, entry, rows, cols, depth):
-    """The world places (n, 3) a chunk's pixels at their depths show:
-    the camera has no perspective, so a pixel and its depth are one.
-    """
-    right, up, forward = basis
-    sx = origin[0] + entry['col'] * args.chunk + cols + 0.5
-    sy = origin[1] + entry['row'] * args.chunk + rows + 0.5
-    return (np.outer(sx / args.scale, right) -
-            np.outer(sy / args.scale, up) + np.outer(depth, forward))
-
-
-def front_walls(args, basis, origin, entries):
-    """Moves each map pixel that hides a floor under a roof into that
-    roof, and puts the floor behind it in the map. Returns how many
-    pixels moved.
-    """
-    x0, z0, grid = roof_over(args, basis, origin, entries)
-    moved = 0
-    for e in entries:
-        stem = os.path.join(args.out, 'chunks', f"{e['col']}_{e['row']}")
-        floor = np.load(stem + '.floor.npz')
-        floor_rgb, floor_depth = floor['colour'], floor['depth']
-        floor.close()
-        os.remove(stem + '.floor.npz')
-        depth = depths_of(stem + '.depth.png', e['near'])
-        # a floor drawn black (an edge the floors' layer misses) would
-        # leave a hole, so its wall stays
-        hides = (np.isfinite(floor_depth) & np.isfinite(depth) &
-                 (depth < floor_depth - HIDES_FLOOR) &
-                 (depth > floor_depth - HIDES_AT_MOST) &
-                 (floor_rgb.astype(int).sum(axis=-1) > FLOOR_SEEN))
-        rows, cols = np.nonzero(hides)
-        if not len(rows):
-            continue
-        p = places(args, basis, origin, e, rows, cols,
-                   floor_depth[rows, cols])
-        gx = np.floor(p[:, 0]).astype(np.int64) - x0
-        gz = np.floor(p[:, 2]).astype(np.int64) - z0
-        ok = (gx >= 0) & (gz >= 0) & (gx < grid.shape[1]) & \
-            (gz < grid.shape[0])
-        roof_of = np.zeros(len(rows), np.uint16)
-        roof_of[ok] = grid[gz[ok], gx[ok]]
-        n = args.chunk
-        if os.path.exists(stem + '.roof.id.png'):
-            number = np.array(Image.open(stem + '.roof.id.png'))
-            rgba = np.array(Image.open(stem + '.roof.png'))
-            roof_depth = depths_of(stem + '.roof.depth.png',
-                                   e['roof_near'])
-        else:
-            number = np.zeros((n, n), np.uint16)
-            rgba = np.zeros((n, n, 4), np.uint8)
-            roof_depth = np.full((n, n), np.inf)
-        # a pixel the roof already has for another roof stays as it is
-        take = (roof_of > 0) & ((number[rows, cols] == 0) |
-                                (number[rows, cols] == roof_of))
-        rows, cols, roof_of = rows[take], cols[take], roof_of[take]
-        if not len(rows):
-            continue
-        img = np.array(Image.open(stem + '.png'))
-        empty = number[rows, cols] == 0
-        er, ec = rows[empty], cols[empty]
-        rgba[er, ec, :3] = img[er, ec]
-        rgba[er, ec, 3] = 255
-        roof_depth[er, ec] = depth[er, ec]
-        number[rows, cols] = roof_of
-        img[rows, cols] = floor_rgb[rows, cols]
-        depth[rows, cols] = floor_depth[rows, cols]
-        Image.fromarray(img).save(stem + '.png')
-        steps, e['near'] = depth_image(depth)
-        Image.fromarray(steps).save(stem + '.depth.png')
-        Image.fromarray(rgba, 'RGBA').save(stem + '.roof.png')
-        Image.fromarray(number).save(stem + '.roof.id.png')
-        steps, e['roof_near'] = depth_image(roof_depth)
-        Image.fromarray(steps).save(stem + '.roof.depth.png')
-        moved += len(rows)
-    return moved
-
-
 def around(args, chunk_of):
     """The chunks --size around --around."""
     x, z = (float(v) for v in args.around.split(','))
@@ -815,10 +678,8 @@ def main():
             roofs.append(roof)
             print(f'chunk {i + 1}/{len(jobs)}', flush=True)
     count = group_roofs(args, cells, roofs, entries)
-    walls = front_walls(args, basis, origin, entries)
     write_map(args, basis, origin, entries, count)
-    print(f'{args.out}: {len(entries)} chunks, {count} roofs, '
-          f'{walls} front wall pixels')
+    print(f'{args.out}: {len(entries)} chunks, {count} roofs')
 
 
 def write_map(args, basis, origin, entries, roofs):

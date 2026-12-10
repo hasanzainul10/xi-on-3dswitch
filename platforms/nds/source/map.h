@@ -42,19 +42,16 @@ void map_project(const int32_t pos[3], int *x, int *y, int *depth);
  */
 int32_t map_depth(int x, int y);
 
-/* The map's roof number at a pixel, or 0. */
-int map_roof_at(int x, int y);
+/*
+ * The room (tools/rooms_nds.py) a place (1/256 yalm) is in: 1 + its
+ * number, or 0 for none.
+ */
+int map_room_at(const int32_t pos[3]);
 
 /*
- * Leaves one roof (0 for none) and its front walls out of the roof
- * layer, and shows the rest. True if it changed.
+ * Shows a room (as map_room_at() gives it, 0 for none) in place of the
+ * roofs. True if it changed.
  */
-bool map_hide_roof(int roof);
-
-/*
- * The box round the hidden roof's pixels, with its front walls, in map
- * pixels: left, top, right, bottom. False when no roof is hidden.
- */
-bool map_roof_box(int box[4]);
+bool map_show_room(int room);
 
 #endif

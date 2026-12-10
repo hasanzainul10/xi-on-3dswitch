@@ -25,7 +25,42 @@ size_t lz11_size(const uint8_t *src, size_t len)
 	return head_size(src, len, &at);
 }
 
-int lz11_decode(const uint8_t *src, size_t len, uint8_t *dst)
+/* where decoded bytes go: one buffer, or pieces with a history ring */
+struct sink {
+	uint8_t *dst, *ring;
+	size_t room;
+	uint8_t *(*next)(void *ctx, size_t *len);
+	void *ctx;
+	int done;
+};
+
+/* The longest way back a copy looks */
+#define WINDOW 4096
+
+static uint8_t back(const struct sink *k, size_t out, size_t disp)
+{
+	return k->ring ? k->ring[(out - disp) & (WINDOW - 1)] :
+			 k->dst[out - disp];
+}
+
+static void put(struct sink *k, size_t out, uint8_t b)
+{
+	if (!k->ring) {
+		k->dst[out] = b;
+		return;
+	}
+	k->ring[out & (WINDOW - 1)] = b;
+	while (!k->room && !k->done) {
+		k->dst = k->next(k->ctx, &k->room);
+		k->done = !k->dst;
+	}
+	if (k->room) {
+		*k->dst++ = b;
+		k->room--;
+	}
+}
+
+static int decode(const uint8_t *src, size_t len, struct sink *k)
 {
 	size_t at, out = 0;
 	size_t n = head_size(src, len, &at);
@@ -43,7 +78,7 @@ int lz11_decode(const uint8_t *src, size_t len, uint8_t *dst)
 			if (!(flags & 0x80)) {
 				if (at >= len)
 					return -1;
-				dst[out++] = src[at++];
+				put(k, out++, src[at++]);
 				continue;
 			}
 			if (at + 2 > len)
@@ -74,8 +109,24 @@ int lz11_decode(const uint8_t *src, size_t len, uint8_t *dst)
 			if (disp > out || out + count > n)
 				return -1;
 			for (size_t i = 0; i < count; i++, out++)
-				dst[out] = dst[out - disp];
+				put(k, out, back(k, out, disp));
 		}
 	}
 	return 0;
+}
+
+int lz11_decode(const uint8_t *src, size_t len, uint8_t *dst)
+{
+	struct sink k = { .dst = dst };
+
+	return decode(src, len, &k);
+}
+
+int lz11_decode_to(const uint8_t *src, size_t len,
+		   uint8_t *(*next)(void *ctx, size_t *len), void *ctx)
+{
+	static uint8_t ring[WINDOW];
+	struct sink k = { .ring = ring, .next = next, .ctx = ctx };
+
+	return decode(src, len, &k);
 }

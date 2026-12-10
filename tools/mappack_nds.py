@@ -1,6 +1,7 @@
 """Packs a map from tools/map_nds.py for the NDS client.
 
   py -3.12 tools/mappack_nds.py <map folder> <out folder>
+      [--rooms <rooms folder>]
 
 The DS shows a map as an 8-bit bitmap background, and its roofs as a
 second one, so both share one palette of 256 colours. Colour 0 is
@@ -27,6 +28,21 @@ cut from every chunk's map and roof pixels together.
   roof numbers    65536 bytes: 0, or 1 + which of its roofs
   roof depths     65536 u16, as the map's from the roof near depth
 
+With --rooms (from tools/rooms_nds.py), the rooms the client shows in
+place of the roofs when the player is in one:
+
+<out>/rooms.bin, little-endian: "XNR1", how many rooms (u16), 0 (u16),
+then for each room:
+  its squares' box: first x, first z, columns, rows (s16 each, whole
+  yalms), its floor (s32, 1/256 yalm, the game's y), its picture's
+  place on the map (2 x s32, pixels), the picture's width and height
+  (u16 each) and near depth (s32, 1/16 yalm), then a byte for each
+  square of the box, row by row: 1 where the room is
+
+<out>/r<n>.bin, LZ11, room n's picture (from 0): "XNP1", then its
+pixels (a byte each, 0 where nothing is) and depths (u16 each, as the
+chunks') row by row. Its width is even.
+
 Depth is along the camera's forward, in yalms: a point p's is p . forward,
 as tools/map_nds.py keeps them.
 """
@@ -38,6 +54,7 @@ import struct
 import sys
 
 import numpy as np
+import scipy.ndimage
 from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -70,10 +87,24 @@ def ds_depth(depth):
     return np.where(seen, q, NONE).astype(np.uint16), near
 
 
-def make_palette(src, entries):
-    """255 colours for every chunk's pixels; index 0 stays nothing."""
+def room_pixels(rooms_dir, rooms):
+    """Each room's picture as RGBA."""
+    return [np.array(Image.open(os.path.join(rooms_dir, 'rooms',
+                                             f'{n + 1}.png')))
+            for n in range(len(rooms))]
+
+
+def make_palette(src, entries, pictures=()):
+    """255 colours for every chunk's and room's pixels; index 0 stays
+    nothing.
+    """
     rng = np.random.default_rng(0)
     picked = []
+    for rgba in pictures:
+        px = rgba.reshape(-1, 4)
+        px = px[px[:, 3] > 0, :3]
+        if len(px):
+            picked.append(px[rng.integers(0, len(px), SAMPLE)])
     for e in entries:
         stem = os.path.join(src, 'chunks', f"{e['col']}_{e['row']}")
         img = np.array(Image.open(stem + '.png').convert('RGB')).reshape(-1, 3)
@@ -140,17 +171,60 @@ def pack_chunk(job):
     return e['col'], e['row']
 
 
+def pack_rooms(rooms_dir, out, palette, steps):
+    """rooms.bin and each room's picture."""
+    with open(os.path.join(rooms_dir, 'rooms.json'), encoding='utf-8') as f:
+        rooms = json.load(f)
+    pictures = room_pixels(rooms_dir, rooms)
+    table = b''
+    for n, (room, rgba) in enumerate(zip(rooms, pictures)):
+        sq = np.array(room['squares'])
+        x0, z0 = sq.min(axis=0)
+        w, h = sq.max(axis=0) - (x0, z0) + 1
+        grid = np.zeros((h, w), bool)
+        grid[sq[:, 1] - z0, sq[:, 0] - x0] = True
+        grid = scipy.ndimage.binary_fill_holes(grid)
+        depth = load_depth(os.path.join(rooms_dir, 'rooms',
+                                        f'{n + 1}.depth.png'),
+                           room['near'], steps)
+        pix = to_index(rgba[..., :3], palette)
+        pix[rgba[..., 3] == 0] = 0
+        pix[~np.isfinite(depth)] = 0
+        # an even width keeps the client's depths 2-byte aligned
+        if pix.shape[1] & 1:
+            pix = np.pad(pix, ((0, 0), (0, 1)))
+            depth = np.pad(depth, ((0, 0), (0, 1)), constant_values=np.inf)
+        depths, near = ds_depth(depth)
+        ph, pw = pix.shape
+        table += struct.pack('<4hi2i2Hi', x0, z0, w, h,
+                             fixed(room['level'], 8), *room['at'], pw, ph,
+                             near) + grid.astype(np.uint8).tobytes()
+        data = (b'XNP1' + pix.astype(np.uint8).tobytes() +
+                depths.astype('<u2').tobytes())
+        with open(os.path.join(out, f'r{n}.bin'), 'wb') as f:
+            f.write(lz11.compress(data))
+    with open(os.path.join(out, 'rooms.bin'), 'wb') as f:
+        f.write(b'XNR1' + struct.pack('<2H', len(rooms), 0) + table)
+    print(f'{len(rooms)} rooms')
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__.split('\n', maxsplit=1)[0])
     ap.add_argument('src')
     ap.add_argument('out')
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
+    ap.add_argument('--rooms', help='a folder from tools/rooms_nds.py')
     args = ap.parse_args()
     with open(os.path.join(args.src, 'map.json'), encoding='utf-8') as f:
         info = json.load(f)
     entries = info['chunks']
-    palette = make_palette(args.src, entries)
+    pictures = []
+    if args.rooms:
+        with open(os.path.join(args.rooms, 'rooms.json'),
+                  encoding='utf-8') as f:
+            pictures = room_pixels(args.rooms, json.load(f))
+    palette = make_palette(args.src, entries, pictures)
     os.makedirs(args.out, exist_ok=True)
     c0 = min(e['col'] for e in entries)
     r0 = min(e['row'] for e in entries)
@@ -166,6 +240,8 @@ def main():
             struct.pack('<4hH', c0, r0, cols, rows, info['roofs']))
     with open(os.path.join(args.out, 'map.bin'), 'wb') as f:
         f.write(head + bgr555(palette).tobytes() + bytes(there))
+    if args.rooms:
+        pack_rooms(args.rooms, args.out, palette, info['depth_steps'])
     jobs = [(args.src, args.out, e, palette, info['depth_steps'])
             for e in entries]
     with multiprocessing.Pool(args.jobs) as pool:

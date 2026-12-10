@@ -2,14 +2,13 @@
 /*
  * A viewer for one zone: the map, its roofs and its NPCs. The D-pad
  * moves the view (B held moves it faster). The cross in the middle of
- * the screen stands in for the player: the roof over it is hidden.
+ * the screen marks the middle.
  *
  * With a login file (net.h) it plays on the server instead: the view
  * follows our character, the D-pad walks, and other players show.
  */
 #include <math.h>
 #include <stdio.h>
-#include <sys/param.h>
 
 #include <filesystem.h>
 #include <nds.h>
@@ -208,97 +207,38 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 }
 
 /*
- * The room we are in: a roof with walls round us. Trees and ledges are
- * roofs too, but they stay, and the player's ghost shows through them.
- * The room's roof stays hidden until we have been off it, with no walls
- * round us, for a while: by a wall, the roof pixel at our feet can be
- * another. Walls are looked for a few times a second, and only online,
- * where our place in the world is known.
+ * The room we stand in (map.h), 0 outdoors. We leave a room only after
+ * a few frames outside it, so a doorway does not flicker.
  */
-static struct {
-	bool in;
-	int roof, other, frames;
-} room;
-
-/* The roof to hide: the room's, or none. */
-static int roof_for(const struct xi_zone *z, int cx, int cy, int frames)
+static int room_for(const int32_t at[3])
 {
-	int r = map_roof_at(cx, cy);
-	bool look = !(frames & 7);
+	static int room, away;
+	int r = map_room_at(at);
 
-	if (!z || !room.in) {
-		room.in = z && r && look && move_enclosed(z->pos);
-		room.roof = r;
-		room.frames = 0;
-		return room.in ? r : 0;
+	if (r) {
+		room = r;
+		away = 0;
+	} else if (room && ++away > 10) {
+		room = 0;
+		away = 0;
 	}
-	if (r == room.roof) {
-		room.frames = 0;
-		return r;
-	}
-	if (r != room.other)
-		room.frames = 0;
-	room.other = r;
-	room.frames++;
-	/* half a second on another roof is the room next door */
-	if (r && room.frames >= 32)
-		room.roof = r;
-	else if (look && room.frames >= 16 && !move_enclosed(z->pos))
-		room.in = false;
-	return room.in ? room.roof : 0;
+	return room;
 }
 
-/* How dark it is outside the room, 0 to 16, and the room on screen. */
-static struct {
-	int dark;
-	int box[4];
-} shade;
-
-/* Darkens all but the room we are in, so it stands alone like a stage. */
-static void shade_room(int x, int y, int zoom)
-{
-	int box[4], i;
-	bool lit = room.in && map_roof_box(box);
-
-	if (lit) {
-		for (i = 0; i < 4; i++) {
-			int at = ((box[i] - (i & 1 ? y : x)) * zoom >> 8) +
-				 (i < 2 ? -8 : 8);
-			int most = i & 1 ? SCREEN_HEIGHT : SCREEN_WIDTH - 1;
-
-			shade.box[i] = MIN(MAX(at, 0), most);
-		}
-	}
-	if (lit && shade.dark < 10)
-		shade.dark++;
-	else if (!lit && shade.dark > 0)
-		shade.dark--;
-}
+/* How dark all but the room is, 0 to 16 */
+static int dark;
 
 /*
- * Writes the shading to the hardware in the vertical blank. The
+ * Writes the darkening to the hardware in the vertical blank: the map
+ * layer fades, and the room (layer 3) and the sprites do not. The
  * player's ghost (npc.h) is blended over the map's two layers.
  */
 static void shade_vblank(void)
 {
 	REG_BLDALPHA = BLDALPHA_EVA(8) | BLDALPHA_EVB(8);
-	if (!shade.dark) {
-		REG_DISPCNT &= ~DISPLAY_WIN0_ON;
-		REG_BLDCNT = BLEND_ALPHA | BLEND_DST_BG2 | BLEND_DST_BG3;
-		return;
-	}
-	WIN0_X0 = shade.box[0];
-	WIN0_Y0 = shade.box[1];
-	WIN0_X1 = shade.box[2];
-	WIN0_Y1 = shade.box[3];
-	/* layers 2 and 3 and sprites everywhere, darkened outside only */
-	REG_WININ = 0x1C;
-	REG_WINOUT = 0x3C;
-	REG_DISPCNT |= DISPLAY_WIN0_ON;
-	REG_BLDCNT = BLEND_FADE_BLACK | BLEND_SRC_BG2 | BLEND_SRC_BG3 |
-		     BLEND_SRC_SPRITE | BLEND_SRC_BACKDROP | BLEND_DST_BG2 |
-		     BLEND_DST_BG3;
-	REG_BLDY = BLDY_EVY(shade.dark);
+	REG_BLDCNT = BLEND_FADE_BLACK | BLEND_SRC_BG2 | BLEND_SRC_BACKDROP |
+		     BLEND_DST_BG2 | BLEND_DST_BG3;
+	REG_BLDY = BLDY_EVY(dark);
 }
 
 /* A step of the zoom toward its mark, a sixth of the way each frame. */
@@ -314,7 +254,7 @@ static int zoom_toward(int zoom, int mark)
 int main(void)
 {
 	struct xi_zone *z = NULL;
-	int x, y, cx, cy, depth, frames = 0, fps = 0, shown = 0;
+	int x, y, cx, cy, depth, frames = 0, fps = 0, shown = 0, room = 0;
 	int zoom = 256;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
@@ -375,17 +315,21 @@ int main(void)
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
+			room = room_for(at);
 		} else {
 			scroll(held, &cx, &cy);
 		}
 
-		changed = map_hide_roof(roof_for(z, cx, cy, frames));
-		zoom = zoom_toward(zoom, room.in ? INDOOR_ZOOM : 256);
+		changed = map_show_room(room);
+		zoom = zoom_toward(zoom, room ? INDOOR_ZOOM : 256);
+		if (room && dark < 12)
+			dark++;
+		else if (!room && dark > 0)
+			dark--;
 		x = cx - (SCREEN_WIDTH << 7) / zoom;
 		y = cy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);
 		npc_draw(x, y, zoom, changed);
-		shade_room(x, y, zoom);
 		if (!z)
 			draw_cross();
 
@@ -393,8 +337,7 @@ int main(void)
 			near = npc_near(cx, cy, 24);
 			printf("\x1b[10;0H\x1b[J%d fps, walk %d ms\n", fps,
 			       (int)walk_ms);
-			printf("pixel %d %d  roof %d\n", cx, cy,
-			       map_roof_at(cx, cy));
+			printf("pixel %d %d  room %d\n", cx, cy, room);
 			printf("%s\n", near ? near : "");
 			if (z) {
 				printf("zone %u at %.1f %.1f %.1f\n", z->zone,

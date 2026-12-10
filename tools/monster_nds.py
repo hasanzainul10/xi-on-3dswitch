@@ -1,0 +1,300 @@
+"""Monster and model NPC sprites for the NDS client.
+
+  py -3.12 tools/monster_nds.py <game folder> <out folder>
+      [--model N ...] [--mobs <mobs_raw.tsv>] [--npcs <npc_list.sql>]
+      [--image <FFXiMain>] [--jobs N] [--again]
+
+A monster, and an NPC whose Look starts 00 00, is a model number
+(tools/model3ds.py). Each model is drawn as tools/sprite_nds.py draws a
+character: the same camera, light, outline and colours, five facings
+drawn and three mirrored, in every motion of MOTIONS the model's file
+has. The models come from --model, from the Looks in --mobs (zone and
+Look a line, as the LSB tables give them), and from the NPCs of
+--npcs.
+
+A model is drawn at sprite_nds's 16 pixels a yalm when its stance
+motions (FIT) fit the 64 x 64 canvas. A larger one is drawn smaller
+until they do, and its scale is printed. Its feet go where the room
+above and below them is shared out evenly. The other motions may
+reach past the canvas' edge and are cut there.
+
+<out>/m/<model>.bin, little-endian:
+  "XNS3", how many motions (u8), the scale it was drawn at (u8, pixels
+  a yalm), the feet's row (u8), a pad byte, 16 colours (BGR555; 0 is see-through), then
+  each motion: its name (4 bytes, NUL padded), its frames (u8, 0 when
+  the model lacks it, a pad byte) and how long one cycle takes (u16,
+  ms). Then where each picture starts (u32 from the file's start),
+  motion by motion, frame by frame, facing by facing (the five of
+  sprite_nds.DRAWN), and where the last ends. A picture is as in
+  tools/npcpack_nds.py: LZ11 of 64 x 64 4-bit colour indexes, the feet
+  in column 32 of the feet's row.
+
+A model with no skeleton or mesh gets no file. Sprites are made from
+your own game files. Keep them on your own device.
+"""
+import argparse
+import multiprocessing
+import os
+import re
+import struct
+import sys
+
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import char3ds  # noqa: E402  pylint: disable=wrong-import-position
+import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
+import lz11  # noqa: E402  pylint: disable=wrong-import-position
+import model3ds  # noqa: E402  pylint: disable=wrong-import-position
+import npcpack_nds  # noqa: E402  pylint: disable=wrong-import-position
+import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
+import xidat  # noqa: E402  pylint: disable=wrong-import-position
+import xifiles  # noqa: E402  pylint: disable=wrong-import-position
+
+SIZE = npcpack_nds.SIZE
+# the motions, and how many frames each is cut into
+MOTIONS = (('idl', 4), ('wlk', 8), ('run', 8), ('btl', 4), ('at0', 6),
+           ('at1', 6), ('at2', 6), ('dfi', 3), ('ded', 4), ('cor', 1),
+           ('ma0', 2), ('ma1', 4), ('ma2', 2))
+# the motions a model's size is fitted to
+FIT = ('idl', 'wlk', 'run', 'btl')
+# the canvas' rows and half its columns, one pixel kept clear at each
+# edge for the outline
+ROWS, SIDE = SIZE - 2, SIZE // 2 - 1
+NPC_ROW = re.compile(r"INSERT INTO `npc_list` VALUES \(\d+,'[^']*','[^']*',"
+                     r'\d+,[-\d.]+,[-\d.]+,[-\d.]+,.*?,0x([0-9A-Fa-f]{40}),')
+
+
+def models_in(look):
+    """The model of a Look's hex, or None if it is not a model's."""
+    raw = bytes.fromhex(look)
+    if len(raw) < 4 or raw[:2] != b'\x00\x00':
+        return None
+    model = int.from_bytes(raw[2:4], 'little')
+    return model or None
+
+
+def models_of(args):
+    """Every model asked for, sorted."""
+    out = set(args.model or ())
+    if args.mobs:
+        with open(args.mobs, encoding='utf-8') as f:
+            for line in f:
+                cols = line.split()
+                if len(cols) == 2:
+                    out.add(models_in(cols[1]))
+    if args.npcs:
+        with open(args.npcs, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                m = NPC_ROW.match(line)
+                if m:
+                    out.add(models_in(m.group(1)))
+    out.discard(None)
+    return sorted(out)
+
+
+def motion_of(motions, name):
+    """A motion's layers merged whole, the scales kept, as
+    tools/model3ds.py keeps a monster's; None if the model lacks it."""
+    if name[:2] == 'ma':
+        layers = next((m for m in (model3ds.layers_of(motions, c + name[2])
+                                   for c in model3ds.CASTS) if m), None)
+    else:
+        layers = model3ds.layers_of(motions, name)
+    if not layers:
+        return None
+    layers = sprite_nds.held(layers)
+    bones = {}
+    for m in layers:
+        bones.update(m['bones'])
+    return {'frames': layers[0]['frames'], 'speed': layers[0]['speed'],
+            'bones': bones}
+
+
+class Model(sprite_nds.Character):
+    """A model, posed by one of its motions: what sprite_nds draws."""
+
+    # pylint: disable=super-init-not-called
+    def __init__(self, data):
+        self.skel = gear3ds.skeleton_of(data)
+        if not self.skel:
+            raise ValueError('no skeleton')
+        meshes = [xidat.read_os2(data, at)
+                  for at, _, typ, _ in xidat.chunks(data) if typ == 0x2a]
+        if not meshes:
+            raise ValueError('no mesh')
+        self.motions = {n: xidat.read_mo2(data, at)
+                        for at, n, typ, _ in xidat.chunks(data)
+                        if typ == 0x2b}
+        # a model hides none of its own parts
+        names, tris = sprite_nds.slot_tris(
+            [('body', [dict(m, hide=0) for m in meshes])])
+        if not tris:
+            raise ValueError('no triangle')
+        textures = char3ds.find_textures([data])
+        self.textures = [sprite_nds.texture_rgba(
+            textures.get(n, (0, 8, 8, b''))) for n in names]
+        self.slot = np.zeros(len(tris), np.int32)
+        self.tex = np.array([t[1] for t in tris], np.int32)
+        self.cls = np.array([t[2] for t in tris], np.int32)
+        corners = [c for t in tris for c in t[3]]
+        self.a, self.b, self.na, self.nb, self.uv = (
+            np.array([c[i] for c in corners], np.float64) for i in range(5))
+        self.ba = np.array([c[5] for c in corners], np.int32)
+        self.bb = np.array([c[6] for c in corners], np.int32)
+        self.scales, self.lift, self.width = {}, 0.0, 1.0
+        self.eyes = self.head = None
+        self.motion = self.idle = None
+        self.idle = self.use('idl')
+        if self.idle is None:
+            first = next(iter(self.motions.values()), None)
+            if first is None:
+                raise ValueError('no motion')
+            self.idle = {'frames': first['frames'], 'speed': first['speed'],
+                         'bones': dict(first['bones'])}
+        self.motion = self.idle
+        rest = xidat.pose(self.skel, [self.idle], 0, char3ds.IDENT,
+                          'motion*rest')
+        self.unrest = xidat.mat_inverse_rigid(rest[0])
+
+    def use(self, name):
+        """Pose by a motion from now on; None if the model lacks it."""
+        m = motion_of(self.motions, name)
+        if m is not None:
+            self.motion = m
+        return m
+
+
+def frames_of(ch, count):
+    count = max(1, min(count, ch.frames))
+    return [round(i * ch.frames / count) for i in range(count)]
+
+
+def plan(ch, args):
+    """Each motion's frames, the walk and run the idle where missing,
+    the scale the motions of FIT fit the canvas at, and the feet's row.
+    """
+    basis = sprite_nds.camera_basis(args.pitch, args.turn)
+    right, up, _ = basis
+    played = []
+    reach = np.zeros(3)
+    for name, count in MOTIONS:
+        m = ch.use(name)
+        if m is None and name in sprite_nds.MOVING:
+            ch.motion = m = ch.idle
+        if m is None:
+            played.append((name, None, []))
+            continue
+        frames = frames_of(ch, count)
+        played.append((name, m, frames))
+        if name not in FIT:
+            continue
+        for facing in sprite_nds.DRAWN:
+            yaw = sprite_nds.facing_yaw(facing, basis)
+            for f in frames:
+                p = ch.corners(f, yaw)[0].reshape(-1, 3)
+                x, y = p @ right, p @ up
+                reach = np.maximum(reach, (y.max(), -y.min(),
+                                           np.abs(x).max()))
+    reach = np.maximum(reach, 1e-6)
+    scale = min(args.scale, ROWS / (reach[0] + reach[1]), SIDE / reach[2])
+    spare = ROWS - (reach[0] + reach[1]) * scale
+    return played, scale, round(1 + reach[0] * scale + spare / 2)
+
+
+def draw(job):
+    """A model's file bytes, its scale, and why it has none."""
+    game, image, model = job
+    files = xifiles.Files(game)
+    path = files.path(model3ds.model_file(model))
+    if not path or not os.path.exists(path):
+        return None, 0, 'no file'
+    try:
+        return drawn_model(game, image, char3ds.read(path))
+    # one model's odd file is logged, not the end of the run
+    except Exception as e:  # pylint: disable=broad-exception-caught
+        return None, 0, f'{type(e).__name__}: {e}'
+
+
+def drawn_model(game, image, data):
+    """draw's result for a model file's bytes."""
+    ch = Model(data)
+    args = sprite_nds.parse_args([game, '--race', '1', '--look',
+                                  '0,0,0,0,0,0,0,0,0', '--image', image,
+                                  '--size', str(SIZE), str(SIZE)])
+    played, args.scale, feet = plan(ch, args)
+    args.feet = SIZE - feet
+    drawn, heads = [], []
+    for name, m, frames in played:
+        if m is None:
+            heads.append((name, 0, 0))
+            continue
+        ch.motion = m
+        full = sprite_nds.render_full(ch, args, frames)
+        views = sprite_nds.render(ch, args, full)
+        count = len(frames)
+        # render_full goes facing by facing; the file frame by frame
+        drawn += [views[d * count + f] for f in range(count)
+                  for d in range(len(sprite_nds.DRAWN))]
+        cycle = m['frames'] / (m['speed'] * npcpack_nds.TICKS)
+        heads.append((name, count, round(cycle * 1000)))
+    drawn = sprite_nds.finish(drawn, args)
+    colours, pictures = {}, []
+    for img in drawn:
+        idx = np.zeros((SIZE, SIZE), np.uint8)
+        for y, x in zip(*np.nonzero(img[..., 3] == 255)):
+            key = tuple(int(c) >> 3 for c in img[y, x, :3])
+            if key not in colours:
+                colours[key] = min(len(colours) + 1, 15)
+            idx[y, x] = colours[key]
+        pictures.append(lz11.compress(
+            (idx[:, 0::2] | idx[:, 1::2] << 4).tobytes()))
+    pal = [0] * 16
+    for (r, g, b), i in colours.items():
+        pal[i] = r | g << 5 | b << 10
+    out = b'XNS3' + struct.pack('<3Bx16H', len(heads),
+                                max(1, round(args.scale)), feet, *pal)
+    for name, count, ms in heads:
+        out += struct.pack('<4sBxH', name.encode(), count, ms)
+    at = len(out) + 4 * (len(pictures) + 1)
+    for p in pictures:
+        out += struct.pack('<I', at)
+        at += len(p)
+    out += struct.pack('<I', at)
+    return out + b''.join(pictures), args.scale, None
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description=__doc__.split('\n', maxsplit=1)[0])
+    ap.add_argument('game')
+    ap.add_argument('out')
+    ap.add_argument('--model', type=int, action='append')
+    ap.add_argument('--mobs')
+    ap.add_argument('--npcs')
+    ap.add_argument('--image', default=xifiles.IMAGE)
+    ap.add_argument('--jobs', type=int, default=1)
+    ap.add_argument('--again', action='store_true',
+                    help='draw models that already have a file')
+    args = ap.parse_args()
+    folder = os.path.join(args.out, 'm')
+    os.makedirs(folder, exist_ok=True)
+    models = [m for m in models_of(args) if args.again or not os.path.exists(
+        os.path.join(folder, f'{m}.bin'))]
+    jobs = [(args.game, args.image, m) for m in models]
+    with multiprocessing.Pool(args.jobs) as pool:
+        for k, (model, (blob, scale, why)) in enumerate(
+                zip(models, pool.imap(draw, jobs))):
+            if blob is None:
+                print(f'{k + 1}/{len(models)}: model {model}: {why}',
+                      flush=True)
+                continue
+            with open(os.path.join(folder, f'{model}.bin'), 'wb') as f:
+                f.write(blob)
+            small = f', drawn at {scale:.1f} px a yalm' if scale < 16 else ''
+            print(f'{k + 1}/{len(models)}: model {model}, {len(blob)} '
+                  f'bytes{small}', flush=True)
+
+
+if __name__ == '__main__':
+    main()

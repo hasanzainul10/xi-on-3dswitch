@@ -40,6 +40,10 @@ import time
 
 PORT = 54290
 VERSION = 1
+# The oldest 3DS app this service serves (platforms/3ds/net/xifo.h's
+# XIFO_VERSION). Raise it when a request changes in a way an older app
+# would get wrong: that app then asks to be built again.
+MIN_APP = 1
 MAX_LINE = 4096
 KEEP_SECONDS = 20
 WORLD_SECONDS = 60  # how often the open worlds are asked how they are
@@ -611,7 +615,8 @@ SQUAD = ('mate_new', 'mate_delete', 'mate_rename', 'mate_jobs', 'mate_look',
 def answer(kit, req):
     what = req.get('do')
     if what == 'hello':
-        return {'v': VERSION, 'name': 'XI Forever Offline',
+        return {'v': VERSION, 'min': MIN_APP,
+                'name': 'XI Forever Offline',
                 'features': ['squad', 'hardcore', 'visit', 'host']}
     conn = kit.connect()
     try:

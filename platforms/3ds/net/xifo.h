@@ -10,8 +10,17 @@
 #include <stdint.h>
 
 #define XIFO_PORT 54290
+/*
+ * The service's version this app speaks. The service's hello names the
+ * oldest app version it serves ("min"), so a kit that changed its
+ * requests can tell an old app to be built again.
+ */
+#define XIFO_VERSION 1
 
-/* whether the server at ip runs the service, asked within wait_ms */
+/*
+ * Whether the server at ip runs the service, asked within wait_ms: 1
+ * when it does, 0 when it does not, -1 when it needs a newer app.
+ */
 int xifo_hello(uint32_t ip, int wait_ms);
 /* which step of the last request failed, for the log */
 const char *xifo_why(void);

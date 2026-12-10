@@ -10348,6 +10348,8 @@ static int g_xifo;
  * (Squad, Camp, Help) work, the home's service (Co-op) does not
  */
 static int g_xifo_away;
+/* the service answered, but wants a newer app than this one */
+static int g_xifo_old;
 
 static int xifo_game(void)
 {
@@ -28506,6 +28508,9 @@ static int profile_sign_in(struct net_profile *p, int which, char *err,
 	}
 	t = osGetTime();
 	g_xifo = net_xifo_up(&g_login);
+	g_xifo_old = g_xifo < 0;
+	if (g_xifo_old)
+		g_xifo = 0;
 	g_xifo_away = !g_xifo && p->home[0];
 	if (g_xifo)
 		log_line("Forever Offline's service answers\n");
@@ -28542,6 +28547,9 @@ static void title_sign_in(void)
 	}
 	audio_music(xifo_game() ? XIFO_THEME : 0);
 	title_open_menu();
+	if (g_xifo_old)
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "Forever Offline's menus need a newer 3DS app.");
 }
 
 /* the profiles page: 0 to play offline, -1 to go on */

@@ -78,7 +78,8 @@ int net_signin(struct xi_login *l, const struct net_profile *p, int k,
 	       char *err, size_t errn);
 /*
  * Whether the server signed in to runs XI: Forever Offline's service
- * (xifo.h), and one request to it with that sign-in: as xifo_ask.
+ * (xifo.h), as xifo_hello answers, and one request to it with that
+ * sign-in: as xifo_ask.
  */
 int net_xifo_up(const struct xi_login *l);
 /* why the last check or request found no service */

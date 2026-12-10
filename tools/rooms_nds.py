@@ -20,12 +20,17 @@ OPEN_MOST of its edge opens onto squares outside it, it is a covered
 street or an arch, not a room. Rooms smaller than ROOM_MIN squares are
 left out too.
 
+Last, a room takes the covered squares just past its edge that no room
+has, wall or not: the corners of a round wall, whose middles the wall
+cuts off. Its doors are the ways from its squares to squares outside it.
+
 Each room is then drawn on its own, from the map's camera: its floor,
 what stands on it, and its walls up to ROOM_CUT yalms over its floor.
 Its front walls are cut down to RIM, as a dollhouse is opened: a pixel
 at the room's edge goes when looking past it, along the camera, lands on
 the room's floor. Back walls stay whole. Nothing outside the room and
-RING squares round it is drawn.
+RING squares round it is drawn. Front walls within DOOR yalms of a door
+stay whole, so a door keeps its shape.
 
 Rooms are tuned by hand in tools/rooms/<zone>.json, keyed by a room's
 middle square "x,z" (the mean of its squares, rounded; within 3 squares
@@ -36,6 +41,7 @@ In <out>:
 
   rooms_found.json  the rooms as found, before tools/rooms/<zone>.json
   rooms.json        each room's level, squares, bounding box in squares,
+                    doors (the middles of its ways out, in yalms),
                     and its picture's place on the map (map pixels),
                     size and near depth
   rooms.png         the map with each room's squares tinted and numbered
@@ -54,6 +60,7 @@ import numpy as np
 import scipy.ndimage
 import scipy.sparse
 import scipy.sparse.csgraph
+import scipy.spatial
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -63,9 +70,12 @@ import map_nds  # noqa: E402  pylint: disable=wrong-import-position
 COVER_LOW = 2.0
 COVER_HIGH = 10.0
 CHEST = 1.0
-# walls are looked for at head height between squares, so a counter
-# does not split a shop
+# walls between squares are looked for at knee and head height: a way
+# open at either is a way
+KNEE = 0.8
 HEAD = 1.6
+# how many squares a room grows into the covered squares round it
+GROW = 2
 WALLS_REACH = 12.0
 WALLS_AROUND = 6
 ROOM_MIN = 20
@@ -77,6 +87,7 @@ BUCKET = 4.0
 ROOM_CUT = 3.0
 RING = 2
 RIM = 0.5
+DOOR = 1.5
 # the navmesh can float over the floor it stands for: the floor is
 # looked for this far (yalms) under it
 BELOW = 2.0
@@ -187,40 +198,65 @@ def look(floors, walls, cells):
     return covered, enclosed
 
 
-def join(floors, walls, cells, inside):
-    """Groups the inside cells into rooms: neighbours on one level with
-    no wall between them. Returns each cell's room, -1 for none.
+def passable(floors, walls, cells, i, j):
+    """Whether one can walk from cell i to its neighbour j: no wall
+    between them at knee or at head height. A lintel over a doorway
+    stops only the one, a counter only the other.
+    """
+    r, c, _, h = cells[i]
+    r2, c2, _, h2 = cells[j]
+    x0, z0 = middle(floors, int(r), int(c))
+    x1, z1 = middle(floors, int(r2), int(c2))
+    tris = walls.near(x0, z0, 1)
+    for up in (KNEE, HEAD):
+        if not hits(tris, np.array([[x0, h - up, z0]]),
+                    np.array([[x1, h2 - up, z1]]))[0]:
+            return True
+    return False
+
+
+def links_of(floors, walls, cells, covered):
+    """The ways (i, j) from each covered cell to its neighbours on one
+    level, covered or not.
     """
     index = {(int(r), int(c), int(k)): i
              for i, (r, c, k, _) in enumerate(cells)}
-    links, opens = [], np.zeros(len(cells))
-    for i in np.nonzero(inside)[0]:
-        r, c, _, h = cells[i]
-        r, c = int(r), int(c)
+    links = []
+    for i in np.nonzero(covered)[0]:
+        r, c = int(cells[i, 0]), int(cells[i, 1])
         for dr, dc in ((1, 0), (0, 1), (-1, 0), (0, -1)):
             for k in range(map_nds.LEVELS):
                 j = index.get((r + dr, c + dc, k))
-                if j is None or abs(cells[j, 3] - h) >= map_nds.SAME_LEVEL:
-                    continue
-                x0, z0 = middle(floors, r, c)
-                x1, z1 = middle(floors, r + dr, c + dc)
-                a = np.array([[x0, h - HEAD, z0]])
-                b = np.array([[x1, cells[j, 3] - HEAD, z1]])
-                if hits(walls.near(x0, z0, 1), a, b)[0]:
-                    continue
-                if inside[j]:
+                if (j is not None and
+                        abs(cells[j, 3] - cells[i, 3]) <
+                        map_nds.SAME_LEVEL and
+                        passable(floors, walls, cells, i, j)):
                     links.append((i, j))
-                else:
-                    opens[i] += 1
+    return np.array(links, np.int64).reshape(-1, 2)
+
+
+def join(floors, walls, cells, covered, enclosed):
+    """Groups the cells that are covered and enclosed into rooms:
+    neighbours on one level with no wall between them. Each room then
+    grows GROW steps into covered cells it opens onto: a nook, or the
+    squares by a wall that miss the enclosed test. Returns each cell's
+    room, -1 for none, and the links.
+    """
+    inside = covered & enclosed
+    links = links_of(floors, walls, cells, covered)
     n = len(cells)
-    links = np.array(links, np.int64).reshape(-1, 2)
+    both = inside[links[:, 0]] & inside[links[:, 1]]
     graph = scipy.sparse.coo_matrix(
-        (np.ones(len(links)), (links[:, 0], links[:, 1])), shape=(n, n))
+        (np.ones(both.sum()), (links[both, 0], links[both, 1])),
+        shape=(n, n))
     _, label = scipy.sparse.csgraph.connected_components(graph,
                                                          directed=False)
     label = np.where(inside, label, -1)
-    # each cell's sides that are not a way into its own room
-    edge = 4 - np.bincount(links[:, 0], minlength=n)
+    # each cell's ways out of the inside, and its sides that are not a
+    # way into it
+    out = inside[links[:, 0]] & ~inside[links[:, 1]]
+    opens = np.bincount(links[out, 0], minlength=n)
+    edge = 4 - np.bincount(links[both, 0], minlength=n)
     room = np.full(n, -1)
     count = 0
     for lab in np.unique(label[label >= 0]):
@@ -231,6 +267,36 @@ def join(floors, walls, cells, inside):
             continue
         room[mine] = count
         count += 1
+    room = grow(room, links[covered[links[:, 1]]])
+    return take_edge(floors, cells, covered, room), links
+
+
+def take_edge(floors, cells, covered, room):
+    """Gives each room the covered cells beside it, on its level, that
+    no room has, through walls too.
+    """
+    index = {(int(r), int(c), int(k)): i
+             for i, (r, c, k, _) in enumerate(cells)}
+    out = room.copy()
+    for i in np.nonzero(room >= 0)[0]:
+        r, c = int(cells[i, 0]), int(cells[i, 1])
+        for dr, dc in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+            for k in range(map_nds.LEVELS):
+                j = index.get((r + dr, c + dc, k))
+                if (j is not None and covered[j] and out[j] < 0 and
+                        abs(cells[j, 3] - cells[i, 3]) <
+                        map_nds.SAME_LEVEL):
+                    out[j] = room[i]
+    return out
+
+
+def grow(room, links):
+    """Lets each room take, GROW steps out along links, the cells no
+    room has.
+    """
+    for _ in range(GROW):
+        take = (room[links[:, 0]] >= 0) & (room[links[:, 1]] < 0)
+        room[links[take, 1]] = room[links[take, 0]]
     return room
 
 
@@ -242,14 +308,20 @@ def find_rooms(tris, floors):
     walls = Walls(tris)
     cells = cells_of(floors)
     covered, enclosed = look(floors, walls, cells)
-    room = join(floors, walls, cells, covered & enclosed)
+    room, links = join(floors, walls, cells, covered, enclosed)
+    way = links[room[links[:, 1]] != room[links[:, 0]]]
     rooms = []
     for n in range(room.max() + 1 if len(room) else 0):
         mine = cells[room == n]
         xs = (floors.x0 + mine[:, 1]).astype(int)
         zs = (floors.z0 + mine[:, 0]).astype(int)
+        ends = way[room[way[:, 0]] == n]
+        doors = [middle(floors, (cells[i, 0] + cells[j, 0]) / 2,
+                        (cells[i, 1] + cells[j, 1]) / 2) for i, j in ends]
         rooms.append({'level': float(np.median(mine[:, 3])),
                       'squares': [[int(x), int(z)] for x, z in zip(xs, zs)],
+                      'doors': [[round(float(x), 1), round(float(z), 1)]
+                                for x, z in doors],
                       'box': [int(xs.min()), int(zs.min()),
                               int(xs.max()) + 1, int(zs.max()) + 1]})
     print(f'{len(cells)} squares, {covered.sum()} covered, '
@@ -391,6 +463,8 @@ class RoomScene(map_nds.Scene):
         self.cut = room.get('cut', ROOM_CUT)
         self.rim = room.get('rim', RIM)
         self.foot = Footprint(room, floors)
+        doors = np.array(room.get('doors', []), float).reshape(-1, 2)
+        self.doors = scipy.spatial.cKDTree(doors) if len(doors) else None
 
     def triangle(self, t, x, y, layers):
         self.now = t
@@ -409,6 +483,10 @@ class RoomScene(map_nds.Scene):
         forward = self.basis[2]
         t = above / forward[1]
         hides = self.foot.inside(x + t * forward[0], z + t * forward[2]) > 0
+        if self.doors is not None:
+            gap, _ = self.doors.query(np.stack([x, z], -1),
+                                      distance_upper_bound=DOOR)
+            hides &= ~np.isfinite(gap)
         front = (depth < 1) & hides & (above > self.rim)
         keep &= ~front
         top = np.where((depth < 1) & hides, self.rim, self.cut)

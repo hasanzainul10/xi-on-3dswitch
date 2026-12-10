@@ -11,6 +11,7 @@ the window's answers.
                               [--wayfinder] [--set <name>]
                               [--theme <song.mp3>] [--ffmpeg <ffmpeg.exe>]
                               [--kit <Forever Offline folder>] [--json]
+                              [--jobs <N>]
                               [--check]
 
 The steps:
@@ -22,6 +23,8 @@ The steps:
   4. Builds xizone.3dsx and xizone.cia (tools/build_3ds.py).
   5. Converts the game's data with the tools/*3ds.py converters. A
      converter runs again only when the game or the converter changed.
+     They run side by side: one a core with 2 GB of memory each, up to
+     16, or --jobs at once.
      --guides adds the quest and mission guides, from a download of
      github.com/jintawk/ffxi-chronicle (its text is BG-wiki's).
      --wayfinder adds the Wayfinder's routes and Find's places
@@ -54,7 +57,9 @@ The card's profiles.txt gets a profile for the kit's server.
   {"t": "step", "n": 2, "of": 7, "name": ...}
   {"t": "note", "text": ...}       a line of text, also a tool's own
   {"t": "progress", "done": 3, "total": 23, "detail": ...}
-  {"t": "check", "missing": [...]} what --check found missing
+  {"t": "check", "missing": [...], "cores": 16, "ram_gb": 32,
+   "jobs": 15, "dump_windows": 4}   what --check found, and the
+                                   workers --jobs leaves to this PC
   {"t": "done", "card": ..., "server": ..., "version": ...,
    "loader": ..., "set": ..., "game": ...}
   {"t": "error", "text": ...}      the run stopped
@@ -701,7 +706,8 @@ def convert_data(game, label, a):
     # The Wayfinder's two read what the others make, so they run last and
     # in order. The others read only the game.
     last = [j for j in todo if j[0] in ('walkgrid3ds', 'wayfinder3ds')]
-    groups = [([j for j in todo if j not in last], convert_jobs()), (last, 1)]
+    groups = [([j for j in todo if j not in last], a.jobs or convert_jobs()),
+              (last, 1)]
     done = 0
     progress(done, len(todo), f'up to {groups[0][1]} at once')
     for group, width in groups:
@@ -945,6 +951,10 @@ def main():
                     "from this PC's memory)")
     ap.add_argument('--dump-hidden', action='store_true',
                     help='show no game window while dumping')
+    ap.add_argument('--jobs', type=int, metavar='N',
+                    help="converters run at once (default from this PC's "
+                    'cores and memory); the zone dump runs no more copies '
+                    'of the game than this')
     ap.add_argument('--no-cia', action='store_true', help='only the .3dsx')
     ap.add_argument('--redo-data', action='store_true',
                     help='run every converter again')
@@ -990,6 +1000,9 @@ def main():
     a.loader = a.loader or saved.get('loader') or '2.0.0'
     a.dump_windows = max(1, a.dump_windows or saved.get('dump_windows') or
                          dump_windows_default())
+    if a.jobs:
+        a.jobs = max(1, min(a.jobs, 64))
+        a.dump_windows = min(a.dump_windows, a.jobs)
     log('=== setup_3ds.py ' + ' '.join(sys.argv[1:]))
 
     step(0)
@@ -997,7 +1010,9 @@ def main():
         install_missing()
     problems = check_pc(a.zones)
     if JSON_OUT and a.check:
-        emit(t='check', missing=problems)
+        emit(t='check', missing=problems, cores=os.cpu_count() or 0,
+             ram_gb=ram_gb(), jobs=convert_jobs(),
+             dump_windows=dump_windows_default())
     for p in problems:
         note('missing: ' + p)
     if problems:

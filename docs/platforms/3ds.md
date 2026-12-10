@@ -2306,8 +2306,18 @@ holds the only live copy, and the home world keeps its own copy locked
 until it comes home. The title screen says so after signing in.
 
 Once the PC is on again, the service looks in on the visit at once and
-keeps a fresh copy. Come home, from the home profile, then brings the
-character's progress back. Coming home needs the PC on.
+keeps a fresh copy. Coming home needs the PC on, with the world
+started and the 3DS's service running. There are two ways:
+
+- **Come home** in the visit's own profile menu, in place of Squad. It
+  asks the home PC's service first and says so when the PC is not
+  answering. Then the service brings the character back, the visit's
+  profile is forgotten, and the 3DS signs in at home. It needs the home
+  profile on the card, signed in to once.
+- X on the visit in the home profile's Visit a world.
+
+In the game, the Forever Offline page's Co-op says to log out and use
+Come home on the title menu.
 
 With the launcher's character folder on (its CO-OP page, "play on
 another PC"), the service also:

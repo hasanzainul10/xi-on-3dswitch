@@ -18076,8 +18076,9 @@ static void xifo_open(int page)
 	page_enter(page);
 	if (page == MAIN_XCOOP && g_xifo_away) {
 		g_co_hosting = g_co_closing = g_co_nv = 0;
-		snprintf(g_co_said, sizeof(g_co_said),
-			 "Co-op works at home: come home first.");
+		snprintf(
+			g_co_said, sizeof(g_co_said),
+			"At home only: log out, then Come home on the title menu.");
 	} else if (page == MAIN_XCOOP) {
 		co_ask("\"do\":\"host_status\"");
 	} else if (page != MAIN_XHELP) {
@@ -27631,15 +27632,21 @@ static int g_title_page, g_title_at, g_title_top;
 #define TITLE_LOGO "xilogo"
 static int g_forget = -1; /* the profile X asked to forget, once more */
 static char g_title_said[300];
+static char g_title_next[64]; /* good news for after the next sign-in */
 static int g_title_good; /* what was said is good news, not a failure */
 static int g_title_deleting; /* the characters page deletes on A */
 static int g_title_doomed = -1; /* the character A asked to delete, again */
 
-/* the last three only on XI: Forever Offline (g_xifo) */
+/*
+ * The last three only on XI: Forever Offline (g_xifo). A visit's profile
+ * (g_xifo_away) has Come home in Squad's place instead.
+ */
 static const char *const g_title_menu[] = {
 	"Characters", "Create character",   "Delete a character",
 	"Squad",      "Hardcore character", "Visit a world",
 };
+#define MENU_HOME 3
+static int g_home_force; /* Come home asked again without held things */
 
 /* the character being made, as the game first offers it */
 static struct xi_new_character g_new = { .race = 1,
@@ -28045,6 +28052,12 @@ static void title_row(int k, struct row *r)
 	}
 	if (g_title_page == TITLE_MENU) {
 		snprintf(r->left, sizeof(r->left), "%s", g_title_menu[k]);
+		if (k == MENU_HOME && g_xifo_away) {
+			snprintf(r->left, sizeof(r->left), "Come home");
+			snprintf(r->right, sizeof(r->right), "%s",
+				 g_home_force ? "A again: without them" :
+						"Your PC must be on");
+		}
 		if (k == 0)
 			snprintf(r->right, sizeof(r->right), "%d",
 				 g_login.ncharacters);
@@ -28085,7 +28098,9 @@ static int title_rows(void)
 	case TITLE_CHARS:
 		return g_login.ncharacters;
 	case TITLE_MENU:
-		return g_xifo ? (int)ARRAY_SIZE(g_title_menu) : 3;
+		return g_xifo	   ? (int)ARRAY_SIZE(g_title_menu) :
+		       g_xifo_away ? MENU_HOME + 1 :
+				     3;
 	case TITLE_CREATE:
 		return NEW_GO + 1;
 	case TITLE_XCHARS:
@@ -28543,6 +28558,7 @@ static void title_sign_in(void)
 	g_title_said[0] = 0;
 	if (!profile_sign_in(p, g_profile, err, sizeof(err))) {
 		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		g_title_next[0] = 0;
 		return;
 	}
 	audio_music(xifo_game() ? XIFO_THEME : 0);
@@ -28550,14 +28566,18 @@ static void title_sign_in(void)
 	if (g_xifo_old) {
 		snprintf(g_title_said, sizeof(g_title_said), "%s",
 			 "Forever Offline's menus need a newer 3DS app.");
+	} else if (g_title_next[0]) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 g_title_next);
+		g_title_next[0] = 0;
+		g_title_good = 1;
 	} else if (g_xifo_away) {
 		/*
 		 * The home PC keeps the character's home copy locked until
 		 * Come home, which only the home PC can do.
 		 */
-		snprintf(
-			g_title_said, sizeof(g_title_said), "%s",
-			"Progress stays here until you come home with your PC on.");
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "Progress stays here. Come home in this menu, PC on.");
 		g_title_good = 1;
 	}
 }
@@ -29318,6 +29338,99 @@ static void visit_come_home(int k)
 	visit_over(&v);
 }
 
+/* the card's profile a visit's profile came from, or -1 */
+static int home_profile(const struct net_profile *visit)
+{
+	for (int k = 0; k < g_nprofiles; ++k)
+		if (!g_profiles[k].home[0] &&
+		    !strcmp(g_profiles[k].server, visit->home))
+			return k;
+	return -1;
+}
+
+/*
+ * Come home from a visit's profile, without its home profile: the home
+ * PC's service brings the character back, as Visit a world's X does
+ * there. The character is found by the guest sign-in this profile
+ * keeps. Then this profile is forgotten and the home one signed in to.
+ */
+static void visit_go_home(void)
+{
+	char path[64], user[64], pw[64], guest[64], gpw[64], err[200];
+	char f[96], o[512], login[32], name[16] = "", word[16] = "";
+	const char *at = NULL;
+	int h = home_profile(&g_profiles[g_profile]), id = -1, up;
+	uint32_t ip = 0;
+
+	g_title_good = 0;
+	if (h < 0) {
+		snprintf(g_title_said, sizeof(g_title_said),
+			 "This visit's home profile is not on this 3DS.");
+		return;
+	}
+	title_draw("Looking for your PC...");
+	up = net_xifo_home_up(g_profiles[h].server, &ip);
+	if (up <= 0) {
+		snprintf(
+			g_title_said, sizeof(g_title_said), "%s",
+			up < 0 ?
+				"Forever Offline's menus need a newer 3DS app." :
+				"Your PC isn't answering: turn it on and press PLAY.");
+		return;
+	}
+	net_account_path(h, path, sizeof(path));
+	net_account_path(g_profile, o, sizeof(o));
+	if (!account_load(path, user, sizeof(user), pw, sizeof(pw)) ||
+	    !account_load(o, guest, sizeof(guest), gpw, sizeof(gpw))) {
+		snprintf(g_title_said, sizeof(g_title_said),
+			 "Sign in to your home profile once, then try again.");
+		return;
+	}
+	memset(gpw, 0, sizeof(gpw));
+	title_draw("Asking your PC...");
+	if (!net_xifo_at(ip, user, pw, "\"do\":\"visits\"", g_xreply,
+			 sizeof(g_xreply), err, sizeof(err))) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		memset(pw, 0, sizeof(pw));
+		return;
+	}
+	while (id < 0 && json_each(g_xreply, "visits", &at, o, sizeof(o))) {
+		json_str(o, "login", login, sizeof(login));
+		json_str(o, "name", name, sizeof(name));
+		if (!strcmp(login, guest))
+			id = jint(o, "char");
+	}
+	if (id < 0) {
+		memset(pw, 0, sizeof(pw));
+		snprintf(g_title_said, sizeof(g_title_said),
+			 "Your PC has no visit for this profile.");
+		return;
+	}
+	snprintf(f, sizeof(f), "\"do\":\"visit_home\",\"char\":%d%s", id,
+		 g_home_force ? ",\"force\":true" : "");
+	title_draw("Coming home: up to a minute...");
+	if (!net_xifo_at(ip, user, pw, f, g_xreply, sizeof(g_xreply), err,
+			 sizeof(err))) {
+		memset(pw, 0, sizeof(pw));
+		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		json_str(g_xreply, "code", word, sizeof(word));
+		g_home_force = !strcmp(word, "holdings");
+		return;
+	}
+	memset(pw, 0, sizeof(pw));
+	g_home_force = 0;
+	log_line("%s home from %s\n", name, g_profiles[g_profile].label);
+	forget_profile(g_profile);
+	if (h > g_profile)
+		--h;
+	g_profile = h;
+	snprintf(g_title_next, sizeof(g_title_next), "%s is home.", name);
+	g_title_page = TITLE_PROFILES;
+	g_title_at = h;
+	g_title_top = h >= PAGE_ROWS ? h - PAGE_ROWS + 1 : 0;
+	g_title_auto = 1;
+}
+
 /* Y twice: back as the character was before, or its last copy */
 static void visit_take_back(int k)
 {
@@ -29413,6 +29526,10 @@ static void title_menu(u32 down)
 	if (g_title_at == 1) {
 		g_title_page = TITLE_CREATE;
 		g_title_at = 0;
+		return;
+	}
+	if (g_title_at == MENU_HOME && g_xifo_away) {
+		visit_go_home();
 		return;
 	}
 	if (g_title_at == 3) {

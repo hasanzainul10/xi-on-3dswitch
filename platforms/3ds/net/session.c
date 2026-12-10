@@ -379,6 +379,20 @@ int net_xifo(const struct xi_login *l, const char *fields, char *reply,
 			errn);
 }
 
+int net_xifo_home_up(const char *home, uint32_t *ip)
+{
+	if (!xi_resolve(home, ip))
+		return 0;
+	return xifo_hello(*ip, 3000);
+}
+
+int net_xifo_at(uint32_t ip, const char *user, const char *password,
+		const char *fields, char *reply, size_t n, char *err,
+		size_t errn)
+{
+	return xifo_ask(ip, user, password, fields, reply, n, err, errn);
+}
+
 int net_enter(struct xi_login *l, struct xi_zone *z, const struct xi_huffman *h,
 	      int which, char *err, size_t errn)
 {

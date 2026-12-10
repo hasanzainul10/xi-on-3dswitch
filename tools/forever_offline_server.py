@@ -190,8 +190,12 @@ def start_menu(kit, address, logs):
             return None
     log = open(os.path.join(logs, 'forever_offline_menu.log'), 'wb')
     print('Starting the 3DS menus...')
-    return kit_run(kit, [os.path.join(HERE, 'forever_offline_menu.py'),
-                         '--kit', kit, '--address', address,
+    # A kit with its own copy (its 3DS page) runs that one, which follows
+    # the kit's own code. Older kits run this repository's.
+    service = os.path.join(kit, 'launcher_3ds_service.py')
+    if not os.path.isfile(service):
+        service = os.path.join(HERE, 'forever_offline_menu.py')
+    return kit_run(kit, [service, '--kit', kit, '--address', address,
                          '--port', str(MENU_PORT)], log)
 
 

@@ -7,6 +7,10 @@ kit's own Python, which has the MariaDB and bcrypt drivers, and imports
 the launcher's own Squad and Hardcore code from the kit, so the rules
 are the launcher's.
 
+Kits with a 3DS page carry their own copy, launcher_3ds_service.py, and
+forever_offline_server.py runs that one. This copy is for older kits:
+keep the two in step.
+
 The protocol is one JSON object a line over TCP (port 54290), and one
 JSON line back. Every request but "hello" carries the game account's
 name and password ("user", "password"), checked as the login server

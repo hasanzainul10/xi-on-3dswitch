@@ -17,7 +17,7 @@ cut from every chunk's map and roof pixels together.
   row: 1 where it is there.
 
 <out>/c<col>_<row>.bin, LZ11 (tools/lz11.py), a chunk of 256 x 256:
-  "XNC1", flags (u16: 1 has roofs), how many of the map's roofs it holds
+  "XNC2", flags (u16: 1 has roofs), how many of the map's roofs it holds
   (u16), its near depth and its roofs' (s32 each, 1/16 yalm), the map
   roof number of each of its roofs (u16 each), then
   map pixels      65536 bytes, colours
@@ -27,6 +27,11 @@ cut from every chunk's map and roof pixels together.
   roof pixels     65536 bytes, 0 where no roof is
   roof numbers    65536 bytes: 0, or 1 + which of its roofs
   roof depths     65536 u16, as the map's from the roof near depth
+
+Depths are stored row by row as each one less the one on its left
+(mod 65536; the row's first as it is), which LZ11 packs far better: a
+surface's depths change by the same step across it. The client adds
+them back up.
 
 With --rooms (from tools/rooms_nds.py), the rooms the client shows in
 place of the roofs when the player is in one:
@@ -39,9 +44,9 @@ then for each room:
   (u16 each) and near depth (s32, 1/16 yalm), then a byte for each
   square of the box, row by row: 1 where the room is
 
-<out>/r<n>.bin, LZ11, room n's picture (from 0): "XNP1", then its
+<out>/r<n>.bin, LZ11, room n's picture (from 0): "XNP2", then its
 pixels (a byte each, 0 where nothing is) and depths (u16 each, as the
-chunks') row by row. Its width is even.
+chunks', left steps too) row by row. Its width is even.
 
 Depth is along the camera's forward, in yalms: a point p's is p . forward,
 as tools/map_nds.py keeps them.
@@ -85,6 +90,13 @@ def ds_depth(depth):
     near = int(np.floor(depth[seen].min() * DEPTH_UNIT))
     q = np.clip(np.round(depth * DEPTH_UNIT) - near, 0, NONE - 1)
     return np.where(seen, q, NONE).astype(np.uint16), near
+
+
+def left_steps(depths):
+    """Depths (u16, row by row) as each less the one on its left."""
+    d = depths.astype(np.int64)
+    d[:, 1:] -= depths[:, :-1].astype(np.int64)
+    return (d & 0xFFFF).astype('<u2')
 
 
 def room_pixels(rooms_dir, rooms):
@@ -165,11 +177,11 @@ def pack_chunk(job):
         rnum = np.where(there, local[number], 0).astype(np.uint8)
         rd, roof_near = ds_depth(np.where(there, rdepth, np.inf))
         extra = (rpix.astype(np.uint8).tobytes() + rnum.tobytes() +
-                 rd.astype('<u2').tobytes())
-    head = (b'XNC1' + struct.pack('<HHii', flags, len(ids), near, roof_near) +
+                 left_steps(rd).tobytes())
+    head = (b'XNC2' + struct.pack('<HHii', flags, len(ids), near, roof_near) +
             struct.pack(f'<{len(ids)}H', *ids))
     data = (head + pix.astype(np.uint8).tobytes() +
-            map_depth.astype('<u2').tobytes() + extra)
+            left_steps(map_depth).tobytes() + extra)
     with open(os.path.join(out, f"c{e['col']}_{e['row']}.bin"), 'wb') as f:
         f.write(lz11.compress(data))
     return e['col'], e['row']
@@ -203,8 +215,8 @@ def pack_rooms(rooms_dir, out, palette, steps):
         table += struct.pack('<4hi2i2Hi', x0, z0, w, h,
                              fixed(room['level'], 8), *room['at'], pw, ph,
                              near) + grid.astype(np.uint8).tobytes()
-        data = (b'XNP1' + pix.astype(np.uint8).tobytes() +
-                depths.astype('<u2').tobytes())
+        data = (b'XNP2' + pix.astype(np.uint8).tobytes() +
+                left_steps(depths).tobytes())
         with open(os.path.join(out, f'r{n}.bin'), 'wb') as f:
             f.write(lz11.compress(data))
     with open(os.path.join(out, 'rooms.bin'), 'wb') as f:
@@ -242,8 +254,6 @@ def main():
             struct.pack('<9h', *axes) +
             struct.pack('<2i', *(int(v) for v in info['origin'])) +
             struct.pack('<4hH', c0, r0, cols, rows, info['roofs']))
-    with open(os.path.join(args.out, 'map.bin'), 'wb') as f:
-        f.write(head + bgr555(palette).tobytes() + bytes(there))
     if args.rooms:
         pack_rooms(args.rooms, args.out, palette, info['depth_steps'])
     jobs = [(args.src, args.out, e, palette, info['depth_steps'])
@@ -251,6 +261,9 @@ def main():
     with multiprocessing.Pool(args.jobs) as pool:
         for i, _ in enumerate(pool.imap_unordered(pack_chunk, jobs)):
             print(f'chunk {i + 1}/{len(jobs)}', flush=True)
+    # last, so a pack that stopped part way has none
+    with open(os.path.join(args.out, 'map.bin'), 'wb') as f:
+        f.write(head + bgr555(palette).tobytes() + bytes(there))
     total = sum(os.path.getsize(os.path.join(args.out, n))
                 for n in os.listdir(args.out))
     print(f'{args.out}: {len(jobs)} chunks, {total >> 10} KB')

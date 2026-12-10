@@ -25,6 +25,8 @@ tools/lines3ds.py's zone lines (zones/lines.bin).
   places.tsv  a line a monster spawn: its zone, x, y and z
 
 The navmesh's pieces kept are those an NPC or a monster stands on.
+Fields (type 2) are drawn at FIELD_SCALE pixels a yalm, not MAP_SCALE,
+so they fit on the card. The DS scales them up.
 
 A zone whose steps all ran is left alone, so a stopped run goes on where
 it was. --again runs the zones named by --zone again. Each zone's output
@@ -49,14 +51,23 @@ PREVIEW_WIDTH = 360
 
 
 def zone_names(path):
-    """Each zone's name, by its number."""
-    out = {}
+    """Each zone's name and type, by its number."""
+    names, types = {}, {}
     with open(path, encoding='utf-8') as f:
         for line in f:
             row = line.rstrip('\n').split('\t')
             if len(row) >= 2:
-                out[int(row[0])] = row[1]
-    return out
+                names[int(row[0])] = row[1]
+            if len(row) >= 3 and row[2].isdigit():
+                types[int(row[0])] = int(row[2])
+    return names, types
+
+
+# LandSandBoat's zone type for a field
+FIELD = 2
+# map pixels a yalm: fields are drawn coarser, as they are large, and
+# the DS scales them up
+MAP_SCALE, FIELD_SCALE = 16, 8
 
 
 def tool(name, *argv):
@@ -70,9 +81,10 @@ def steps_of(args, zone, nav, work, pack):
              os.path.join(args.tables, 'places.tsv'), '--zone', zone]
     mapped = os.path.join(work, 'map')
     rooms = os.path.join(work, 'rooms')
+    scale = FIELD_SCALE if args.types.get(zone) == FIELD else MAP_SCALE
     return [
         ('map', tool('map_nds.py', dump, nav, '--out', mapped, *where,
-                     '--jobs', args.inner),
+                     '--scale', scale, '--jobs', args.inner),
          os.path.join(mapped, 'map.json')),
         ('rooms', tool('rooms_nds.py', dump, nav, *where, '--map', mapped,
                        '--out', rooms),
@@ -229,7 +241,7 @@ def parse_args(argv=None):
 
 def main():
     args = parse_args()
-    names = zone_names(os.path.join(args.tables, 'zones.tsv'))
+    names, args.types = zone_names(os.path.join(args.tables, 'zones.tsv'))
     zones = args.zone or sorted(z for z in names if z)
     os.makedirs(args.out, exist_ok=True)
     failed_shared = shared(args)

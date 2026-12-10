@@ -9,6 +9,12 @@
  * The depths, and the roofs' pixels and numbers, stay in main RAM. The
  * sprites are masked against the depths.
  *
+ * A map may be drawn coarser than the sprites, as fields are to fit on
+ * the card: each of its pixels then covers 2 x 2 (or 4 x 4) map pixels,
+ * and the backgrounds scale it up. Map pixels, as the rest of the
+ * client sees them, are always MAP_SCALE a yalm. Chunks, rooms and
+ * depths are in the map's own pixels.
+ *
  * A room (tools/rooms_nds.py) is a picture of its own, drawn as a
  * dollhouse. While the player is in one, the roof layer shows it in
  * place of the roofs, and its depths mask the sprites.
@@ -25,6 +31,8 @@
 #include "map.h"
 
 #define CHUNK 256
+/* map pixels a yalm, 8.8 fixed, as the sprites are drawn */
+#define MAP_SCALE (16 << 8)
 #define AREA (CHUNK * CHUNK)
 #define NONE 0xFFFF
 #define MAX_ROOFS 255
@@ -46,6 +54,8 @@ struct slot {
 static struct slot slots[4];
 static char folder[64];
 static int scale;
+/* how many times the map's own pixels halve map pixels, a shift */
+static int coarse;
 static int16_t axes[9];
 static int32_t origin[2];
 static int16_t c0, r0, cols, rows;
@@ -163,6 +173,11 @@ int map_open(const char *dir)
 		axes[i] = (int16_t)u16_at(data + 6 + 2 * i);
 	origin[0] = s32_at(data + 24);
 	origin[1] = s32_at(data + 28);
+	for (coarse = 0; scale > 0 && scale < MAP_SCALE && coarse < 2;
+	     coarse++)
+		scale <<= 1;
+	origin[0] <<= coarse;
+	origin[1] <<= coarse;
 	c0 = (int16_t)u16_at(data + 32);
 	r0 = (int16_t)u16_at(data + 34);
 	cols = (int16_t)u16_at(data + 36);
@@ -273,7 +288,7 @@ void map_vblank(void)
 struct unpack {
 	struct slot *s;
 	int step;
-	bool bad;
+	bool bad, stepped;
 	uint8_t head[16];
 };
 
@@ -292,7 +307,9 @@ static uint8_t *next_piece(void *ctx, size_t *len)
 	case 1:
 		s->roofs = u16_at(u->head + 4) & 1;
 		s->nroofs = u16_at(u->head + 6);
-		if (memcmp(u->head, "XNC1", 4) || s->nroofs > MAX_ROOFS) {
+		u->stepped = !memcmp(u->head, "XNC2", 4);
+		if ((!u->stepped && memcmp(u->head, "XNC1", 4)) ||
+		    s->nroofs > MAX_ROOFS) {
 			u->bad = true;
 			return NULL;
 		}
@@ -315,6 +332,20 @@ static uint8_t *next_piece(void *ctx, size_t *len)
 		return (uint8_t *)s->roof_depth;
 	default:
 		return NULL;
+	}
+}
+
+/*
+ * Adds up depths stored as each less the one on its left (XNC2, XNP2),
+ * w a row.
+ */
+static void add_steps(uint16_t *depth, int w, int h)
+{
+	int x, y;
+
+	for (y = 0; y < h; y++, depth += w) {
+		for (x = 1; x < w; x++)
+			depth[x] += depth[x - 1];
 	}
 }
 
@@ -345,6 +376,11 @@ static void load(int col, int row)
 		return;
 	}
 	free(src);
+	if (u.stepped) {
+		add_steps(s->depth, CHUNK, CHUNK);
+		if (s->roofs)
+			add_steps(s->roof_depth, CHUNK, CHUNK);
+	}
 	s->near = s32_at(u.head + 8);
 	s->roof_near = s32_at(u.head + 12);
 	put_pixels(bg_map, col, row, chunk_pix);
@@ -357,9 +393,13 @@ bool map_view(int x, int y, int zoom)
 	bool changed = false;
 	int col, row, w = (SCREEN_WIDTH << 8) / zoom;
 	int h = (SCREEN_HEIGHT << 8) / zoom;
+	/* the map's own pixels */
+	int mx = x >> coarse, my = y >> coarse;
 
-	for (row = y >> 8; row <= (y + h - 1) >> 8; row++) {
-		for (col = x >> 8; col <= (x + w - 1) >> 8; col++) {
+	w = (w >> coarse) + 1;
+	h = (h >> coarse) + 1;
+	for (row = my >> 8; row <= (my + h - 1) >> 8; row++) {
+		for (col = mx >> 8; col <= (mx + w - 1) >> 8; col++) {
 			struct slot *s = &slots[(row & 1) * 2 + (col & 1)];
 
 			if (s->col != col || s->row != row) {
@@ -368,10 +408,13 @@ bool map_view(int x, int y, int zoom)
 			}
 		}
 	}
-	/* the map pixels a screen pixel steps, and the first, 8 bits a pixel */
-	next.step = (1 << 16) / zoom;
-	next.x = (x & 511) << 8;
-	next.y = (y & 511) << 8;
+	/*
+	 * the map's own pixels a screen pixel steps, and the first, 8 bits
+	 * a pixel
+	 */
+	next.step = ((1 << 16) / zoom) >> coarse;
+	next.x = ((x << 8) >> coarse) & ((512 << 8) - 1);
+	next.y = ((y << 8) >> coarse) & ((512 << 8) - 1);
 	return changed;
 }
 
@@ -412,9 +455,14 @@ static struct slot *slot_at(int x, int y)
 
 int32_t map_depth(int x, int y)
 {
-	struct slot *s = slot_at(x, y);
-	int at = (y & 255) * CHUNK + (x & 255);
+	struct slot *s;
+	int at;
 	int32_t d = MAP_FAR;
+
+	x >>= coarse;
+	y >>= coarse;
+	s = slot_at(x, y);
+	at = (y & 255) * CHUNK + (x & 255);
 
 	if (!s)
 		return MAP_FAR;
@@ -513,7 +561,7 @@ static bool load_room(int n)
 			    malloc(4 + 3 * area) :
 			    NULL;
 	if (!room_data || lz11_decode(src, len, room_data) ||
-	    memcmp(room_data, "XNP1", 4)) {
+	    (memcmp(room_data, "XNP1", 4) && memcmp(room_data, "XNP2", 4))) {
 		free(src);
 		free(room_data);
 		room_data = NULL;
@@ -522,6 +570,8 @@ static bool load_room(int n)
 	free(src);
 	room_pix = room_data + 4;
 	room_depth = (uint16_t *)(room_data + 4 + area);
+	if (!memcmp(room_data, "XNP2", 4))
+		add_steps(room_depth, r->pw, r->ph);
 	return true;
 }
 

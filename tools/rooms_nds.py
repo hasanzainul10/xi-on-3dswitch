@@ -29,8 +29,9 @@ what stands on it, and its walls up to ROOM_CUT yalms over its floor.
 Its front walls are cut down to RIM, as a dollhouse is opened: a pixel
 at the room's edge goes when looking past it, along the camera, lands on
 the room's floor. Back walls stay whole. Nothing outside the room and
-RING squares round it is drawn. Front walls within DOOR yalms of a door
-stay whole, so a door keeps its shape.
+RING squares round it is drawn. Front walls beside a door, from SPAN to
+DOOR yalms from its middle, stay whole as posts, so a door keeps its
+shape and the way through it stays open.
 
 Rooms are tuned by hand in tools/rooms/<zone>.json, keyed by a room's
 middle square "x,z" (the mean of its squares, rounded; within 3 squares
@@ -87,6 +88,7 @@ BUCKET = 4.0
 ROOM_CUT = 3.0
 RING = 2
 RIM = 0.5
+SPAN = 0.5
 DOOR = 1.5
 # the navmesh can float over the floor it stands for: the floor is
 # looked for this far (yalms) under it
@@ -486,7 +488,7 @@ class RoomScene(map_nds.Scene):
         if self.doors is not None:
             gap, _ = self.doors.query(np.stack([x, z], -1),
                                       distance_upper_bound=DOOR)
-            hides &= ~np.isfinite(gap)
+            hides &= ~((gap >= SPAN) & np.isfinite(gap))
         front = (depth < 1) & hides & (above > self.rim)
         keep &= ~front
         top = np.where((depth < 1) & hides, self.rim, self.cut)

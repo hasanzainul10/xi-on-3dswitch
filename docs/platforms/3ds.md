@@ -2193,8 +2193,10 @@ nothing is copied. The files right in `3ds/xinet/` are copied all the
 same, since the app writes there. The Forever Offline launcher's 3DS
 page uses it for Play in Azahar, which downloads Azahar into the kit,
 runs it portable (its settings and card in `azahar/user/`) and starts
-the app. Azahar has no sound for the app without `3ds/dspfirm.cdc` on
-its card, which only a real 3DS can dump.
+the app. The app's sound needs `3ds/dspfirm.cdc`, which only a real 3DS
+can dump, but Azahar's usual sound emulation (HLE) never runs it, so the
+launcher puts a small stand-in on Azahar's card. Azahar set to LLE sound
+needs the real file.
 
 `--json`, on both tools, prints one JSON object a line in place of text,
 for a launcher: steps, notes, progress, and a last `done` or `error`

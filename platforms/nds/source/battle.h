@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * Targeting and battle on the DS. L or R tapped picks the next target
+ * (3DS target.c), B lets it go, and A attacks a monster targeted or
+ * stops. The battle's lines (3DS battletext.c) go to the log, and an
+ * attack plays its actor's swing.
+ */
+#ifndef XINDS_BATTLE_H
+#define XINDS_BATTLE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct xi_zone;
+
+/* the game's names and battle messages read from the data folder */
+void battle_init(void);
+/* the battle's news since the last call: lines, swings, a lost target */
+void battle_poll(struct xi_zone *z);
+/*
+ * The buttons: down pressed this frame, held still down, up let go. 1
+ * or 2 while L or R is held as the cross bar's (past a tap), else 0.
+ */
+int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
+		 uint32_t up);
+/*
+ * The swing character id plays, with its phase (0 to 65535); -1 when it
+ * plays none.
+ */
+int battle_motion(uint32_t id, uint16_t *phase);
+
+#endif

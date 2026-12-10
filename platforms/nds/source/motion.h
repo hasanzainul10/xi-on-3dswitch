@@ -18,6 +18,10 @@ enum {
 	MOTION_DEAD,
 	MOTION_CAST,
 	MOTION_REST,
+	/* the three swings, played once each */
+	MOTION_ATTACK0,
+	MOTION_ATTACK1,
+	MOTION_ATTACK2,
 	MOTIONS
 };
 

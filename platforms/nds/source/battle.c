@@ -1,0 +1,313 @@
+/* SPDX-License-Identifier: MIT */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include <nds.h>
+
+#include "../../3ds/battletext.h"
+#include "../../3ds/chatlog.h"
+#include "../../3ds/names.h"
+#include "../../3ds/target.h"
+#include "battle.h"
+#include "data.h"
+#include "hud.h"
+#include "motion.h"
+#include "page.h"
+
+/* a tap of L or R, not a hold for the cross bar */
+#define TAP_MS 200
+/* how long a swing plays */
+#define SWING_MS 700
+#define SWINGS 16
+/*
+ * "Ahead", for the first target picked: the screen's up, as the camera
+ * looks along (1, 1) on the ground (main.c's walk())
+ */
+#define SCREEN_UP 0.78539816f
+
+static struct xi_zone *zone;
+/* items are many, so their names are read from the card as needed */
+static struct far_names item_names;
+static struct {
+	uint32_t id;
+	uint64_t from;
+	int motion;
+} swings[SWINGS];
+
+static void table(struct names *t, const char *name)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), "%s/%s", data_dir(), name);
+	load_names(t, path);
+	if (!t->bin)
+		log_line("%s: not read\n", path);
+}
+
+void battle_init(void)
+{
+	char path[64];
+
+	table(&g_messages, "messages.bin");
+	table(&g_sysmes, "sysmes.bin");
+	table(&g_words, "words.bin");
+	table(&g_statuses, "statuses.bin");
+	table(&g_spell_names, "spells.bin");
+	table(&g_ability_names, "abilities.bin");
+	table(&g_key_item_names, "keyitems.bin");
+	table(&g_merit_names, "merits.bin");
+	table(&g_jp_names, "jobpoints.bin");
+	snprintf(path, sizeof(path), "%s/items.bin", data_dir());
+	open_far_names(&item_names, path);
+}
+
+const char *item_name(u16 id)
+{
+	return far_name(&item_names, id);
+}
+
+u32 self_id(void)
+{
+	return zone ? zone->login->character : 0;
+}
+
+const char *name_of(u32 id)
+{
+	int i;
+
+	if (!zone)
+		return "someone";
+	for (i = 0; id == self_id() && i < zone->login->ncharacters; i++)
+		if (zone->login->characters[i].id == id)
+			return zone->login->characters[i].name;
+	for (i = 0; i < XI_ENTITIES; i++) {
+		const struct xi_entity *e = &zone->entity[i];
+
+		if (e->seen && e->id == id && e->name[0])
+			return e->name;
+	}
+	return "someone";
+}
+
+int is_player(u32 id)
+{
+	int i;
+
+	if (id == self_id())
+		return 1;
+	for (i = 0; zone && i < XI_ENTITIES; i++)
+		if (zone->entity[i].seen && zone->entity[i].id == id)
+			return zone->entity[i].is_player;
+	return 0;
+}
+
+const char *roe_name(u32 id)
+{
+	(void)id;
+	return "an objective";
+}
+
+int spell_element(u16 spell)
+{
+	(void)spell;
+	return -1;
+}
+
+/* a line of the battle, in the log and the HUD's */
+static void say(const char *line, u32 colour)
+{
+	hist_add(0, line, colour);
+	hud_log(line, colour);
+}
+
+/* each line of text, as the game's messages can hold more than one */
+static void say_lines(char *text)
+{
+	char *line = text;
+
+	while (line) {
+		char *next = strchr(line, '\n');
+
+		if (next)
+			*next++ = 0;
+		if (*line)
+			say(line, LOG_COLOUR);
+		line = next;
+	}
+}
+
+/* message b, in the compact log's words if it has them */
+static void say_message(const struct xi_basic *b, char *text)
+{
+	char line[160];
+	u32 colour;
+
+	if (!b->standard && g_log_compact &&
+	    compact_line(b, line, sizeof(line), &colour)) {
+		say(line, colour);
+		return;
+	}
+	memset(&g_mark, 0, sizeof(g_mark));
+	say_lines(text);
+}
+
+static void swing(uint32_t id)
+{
+	static int next;
+	int i, k = -1;
+
+	for (i = 0; i < SWINGS; i++)
+		if (swings[i].id == id || (k < 0 && !swings[i].id))
+			k = i;
+	if (k < 0)
+		k = next++ % SWINGS;
+	swings[k].id = id;
+	swings[k].from = xi_ms();
+	swings[k].motion = MOTION_ATTACK0 + (int)(xi_ms() / 7 % 3);
+}
+
+int battle_motion(uint32_t id, uint16_t *phase)
+{
+	uint64_t now = xi_ms();
+	int i;
+
+	for (i = 0; i < SWINGS; i++) {
+		if (swings[i].id != id)
+			continue;
+		if (now - swings[i].from >= SWING_MS) {
+			swings[i].id = 0;
+			return -1;
+		}
+		*phase = (uint16_t)((now - swings[i].from) * 65535 / SWING_MS);
+		return swings[i].motion;
+	}
+	return -1;
+}
+
+static void basics(struct xi_zone *z)
+{
+	static u32 seen;
+	char text[256];
+
+	if (z->nbasics - seen > XI_BASICS)
+		seen = z->nbasics - XI_BASICS;
+	for (; seen < z->nbasics; ++seen) {
+		const struct xi_basic *b = &z->basics[seen % XI_BASICS];
+
+		basic_text(b, text, sizeof(text));
+		log_line("basic %u: %s\n", b->message, text);
+		say_message(b, text);
+		/* the server refused our attack, so we never engaged */
+		if (!b->standard && b->message == MSG_CANNOT_ATTACK &&
+		    g_engaged) {
+			g_engaged = 0;
+			g_fought = 0;
+		}
+	}
+}
+
+static void actions(struct xi_zone *z)
+{
+	static u32 seen;
+	struct xi_basic b;
+	char line[200];
+
+	if (z->nactions - seen > XI_ACTIONS)
+		seen = z->nactions - XI_ACTIONS;
+	for (; seen < z->nactions; ++seen) {
+		const struct xi_action *a = &z->actions[seen % XI_ACTIONS];
+
+		if (a->category == 1 && !a->later)
+			swing(a->actor);
+		if (a->category == 12 && !a->message) {
+			/* a shot begun says nothing: its result (2) does */
+		} else if (action_message(a, &b, line, sizeof(line))) {
+			g_later_line = a->later;
+			say_message(&b, line);
+			g_later_line = 0;
+		} else {
+			action_words(a, line, sizeof(line));
+			say(line, LOG_COLOUR);
+		}
+		if (a->added && added_message(a, &b, line, sizeof(line)))
+			say_message(&b, line);
+		if (a->react && react_message(a, &b, line, sizeof(line)))
+			say_message(&b, line);
+	}
+}
+
+/* us turned to the target, as the server takes no attack we do not face */
+static void face_target(struct xi_zone *z)
+{
+	const float *at;
+
+	if (g_target < 0)
+		return;
+	at = z->entity[g_target].pos;
+	z->yaw = atan2f(-(at[2] - z->pos[2]), at[0] - z->pos[0]);
+}
+
+void battle_poll(struct xi_zone *z)
+{
+	static int was_dead;
+	int dead = z->status == 2 || z->status == 3;
+
+	zone = z;
+	if (dead)
+		g_engaged = 0;
+	if (dead != was_dead) {
+		was_dead = dead;
+		say(dead ? "You were defeated." : "You are back on your feet.",
+		    LOG_COLOUR);
+	}
+	if (g_target >= 0 && !target_ok(z, g_target) &&
+	    !target_in_party(z, g_target)) {
+		g_target = -1;
+		g_engaged = 0;
+	}
+	if (g_engaged)
+		face_target(z);
+	basics(z);
+	actions(z);
+}
+
+int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
+		 uint32_t up)
+{
+	static uint64_t since;
+	static bool layer_used;
+	uint32_t lr = KEY_L | KEY_R;
+
+	if (down & lr) {
+		since = xi_ms();
+		layer_used = false;
+	}
+	/* a face button with L or R held is the cross bar's */
+	if (held & lr && down & (KEY_A | KEY_B | KEY_X | KEY_Y))
+		layer_used = true;
+	if (held & lr && (layer_used || xi_ms() - since >= TAP_MS))
+		return held & KEY_L ? 1 : 2;
+	if (!z)
+		return 0;
+	if (up & lr && !layer_used && xi_ms() - since < TAP_MS)
+		target_step(z, z->pos, SCREEN_UP, up & KEY_R ? 1 : -1);
+	if (held & lr)
+		return 0;
+	if (down & KEY_B && g_target >= 0) {
+		if (g_engaged)
+			target_fight(z, z->pos, SCREEN_UP, 0);
+		g_target = -1;
+	}
+	if (down & KEY_A) {
+		if (g_engaged)
+			target_fight(z, z->pos, SCREEN_UP, 0);
+		else if (g_target < 0)
+			target_step(z, z->pos, SCREEN_UP, 1);
+		else if (target_is_monster(z, g_target)) {
+			face_target(z);
+			target_fight(z, z->pos, SCREEN_UP, 1);
+		}
+	}
+	return 0;
+}

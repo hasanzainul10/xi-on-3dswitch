@@ -61,6 +61,12 @@ void npc_vblank(void);
  */
 int npc_cycle_ms(int sprite, int motion);
 
+/*
+ * Where character id's head was on the screen at the last npc_draw():
+ * false when it was not drawn or is off the screen.
+ */
+bool npc_head(uint32_t id, int *sx, int *sy);
+
 /* The name of the character whose feet are nearest map pixel (x, y). */
 const char *npc_near(int x, int y, int reach);
 

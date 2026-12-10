@@ -28,6 +28,8 @@
 /* the HUD's OAM entries, after the characters' and before the ghost's */
 #define FIRST_OAM 32
 #define LAST_OAM (SPRITE_COUNT - 3)
+/* the HP bar under a name over a head, in pixels */
+#define LABEL_BAR 40
 /* how long a log line stays on the top screen */
 #define LOG_MS 8000
 
@@ -68,7 +70,7 @@ static const u16 palette[16] = {
 	RGB15(2, 3, 6),
 };
 
-enum box_id { ME, TARGET, CAST, LOG, SLOT_UP, SLOT_LEFT, SLOT_RIGHT,
+enum box_id { CAST, LOG, SLOT_UP, SLOT_LEFT, SLOT_RIGHT,
 	      SLOT_DOWN, LABEL, BOXES };
 
 #define LOGS 3
@@ -90,8 +92,6 @@ static const struct {
 	uint16_t w;
 	uint8_t h;
 } places[BOXES] = {
-	[ME] = { 2, 2, 128, 32 },
-	[TARGET] = { 128, 2, 128, 16 },
 	[CAST] = { 64, 128, 128, 8 },
 	[LOG] = { 0, SCREEN_HEIGHT - 8 * LOGS - 1, 256, 8 * LOGS },
 	/* L's cross bar, under the cast bar at the left; R's is to the right */
@@ -99,7 +99,7 @@ static const struct {
 	[SLOT_LEFT] = { 2, 147, 64, 8 },
 	[SLOT_RIGHT] = { 70, 147, 64, 8 },
 	[SLOT_DOWN] = { 36, 156, 64, 8 },
-	[LABEL] = { 0, 0, 128, 8 },
+	[LABEL] = { 0, 0, 128, 16 },
 };
 
 static char log_text[LOGS][PAGE_COLS + 1];
@@ -202,56 +202,6 @@ static void box_bar(struct box *b, int px, int py, int w, int percent,
 	b->dirty = true;
 }
 
-static void stat_line(int py, const char *label, int value, int percent,
-		      int colour)
-{
-	char text[12];
-
-	snprintf(text, sizeof(text), "%s%5d", label, value);
-	box_text(&boxes[ME], 0, py, text, WHITE);
-	if (percent >= 0)
-		box_bar(&boxes[ME], 60, py, 64, percent, colour);
-}
-
-void hud_me(const char *name, int hp, int hpp, int mp, int mpp, int tp)
-{
-	static char was[48];
-	char now[48];
-
-	snprintf(now, sizeof(now), "%s %d %d %d %d %d", name, hp, hpp, mp,
-		 mpp, tp);
-	boxes[ME].shown = true;
-	if (!strcmp(now, was))
-		return;
-	strcpy(was, now);
-	box_clear(&boxes[ME]);
-	box_text(&boxes[ME], 0, 0, name, GOLD);
-	stat_line(8, "HP", hp, hpp, hpp > 25 ? GREEN : RED);
-	stat_line(16, "MP", mp, mpp, BLUE);
-	stat_line(24, "TP", tp, tp * 100 / 3000, TP_BLUE);
-}
-
-void hud_target(const char *name, int hpp, uint32_t colour)
-{
-	static char was[40];
-	char now[40], text[8];
-	struct box *b = &boxes[TARGET];
-
-	b->shown = name;
-	if (!name)
-		return;
-	snprintf(now, sizeof(now), "%s %d %lx", name, hpp,
-		 (unsigned long)colour);
-	if (!strcmp(now, was))
-		return;
-	strcpy(was, now);
-	box_clear(b);
-	box_text(b, 0, 0, name, nearest(colour));
-	snprintf(text, sizeof(text), "%3d%%", hpp);
-	box_text(b, 0, 8, text, WHITE);
-	box_bar(b, 36, 8, 88, hpp, hpp > 25 ? GREEN : RED);
-}
-
 void hud_cast(const char *what, int percent)
 {
 	struct box *b = &boxes[CAST];
@@ -320,11 +270,12 @@ void hud_slots(const char *const names[4], const bool ready[4], bool right)
 	}
 }
 
-void hud_label(const char *name, int x, int y)
+void hud_label(const char *name, int hpp, uint32_t colour, int x, int y)
 {
-	static char was[20];
+	static char was[40];
 	struct box *b = &boxes[LABEL];
-	int n;
+	char now[40];
+	int n, w;
 
 	b->shown = name;
 	if (!name)
@@ -332,13 +283,19 @@ void hud_label(const char *name, int x, int y)
 	n = strlen(name);
 	if (n > b->w / 8)
 		n = b->w / 8;
-	b->x = x - n * 4;
-	b->y = y - 4;
-	if (!strncmp(was, name, sizeof(was) - 1))
+	w = n * 8 > LABEL_BAR ? n * 8 : LABEL_BAR;
+	b->x = x - w / 2;
+	b->y = y - 16;
+	snprintf(now, sizeof(now), "%s %d %lx", name, hpp,
+		 (unsigned long)colour);
+	if (!strcmp(was, now))
 		return;
-	snprintf(was, sizeof(was), "%s", name);
+	strcpy(was, now);
 	box_clear(b);
-	box_text(b, 0, 0, name, WHITE);
+	box_text(b, (w - n * 8) / 2, 0, name, nearest(colour));
+	if (hpp >= 0)
+		box_bar(b, (w - LABEL_BAR) / 2, 8, LABEL_BAR, hpp,
+			hpp > 25 ? GREEN : RED);
 }
 
 static SpriteSize shape(const struct box *b)

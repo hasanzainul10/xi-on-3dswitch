@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The bottom screen's text, on the libnds console: what page.c gives
- * the DS beside the 3DS's page.h. Rows 0 to TAB_ROWS - 1 belong to the
- * tab shown, the next two to what the buttons do, and the last to the
- * tab row (ui_tabs.c).
+ * the DS beside the 3DS's page.h. The party (party.c) is at the top,
+ * PARTY_ROWS rows from PARTY_Y. The tab shown has TAB_ROWS rows from
+ * TAB_Y. HINT_Y and the row after it say what the buttons do, and the
+ * last row is the tab row (ui_tabs.c).
  */
 #ifndef XINDS_PAGE_H
 #define XINDS_PAGE_H
@@ -20,7 +21,11 @@
  */
 #define PAGE_MAP_BASE 16
 #define PAGE_COLS 32
-#define TAB_ROWS 21
+#define PARTY_Y 0
+#define PARTY_ROWS 6
+#define TAB_Y 7
+#define TAB_ROWS 13
+#define HINT_Y 21
 
 /* the console set up on the sub screen, with its colours and lit font */
 void page_init(void);
@@ -44,6 +49,11 @@ int page_bg(void);
  * 1 where it is drawn and 0 elsewhere
  */
 const u16 *page_glyph(char ch);
+/*
+ * a bar cells characters long from row, col, percent of it in colour
+ * and the rest dark
+ */
+void page_bar(int row, int col, int cells, int percent, uint32_t colour);
 /* the row of page_list()'s under a touch at pixel y, or -1 */
 int page_row_at(int py, int n, int top);
 

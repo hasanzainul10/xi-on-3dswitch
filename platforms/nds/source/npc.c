@@ -591,12 +591,38 @@ static int frame_of(struct npc *n)
 	return frames ? n->phase * frames >> 16 : -1;
 }
 
+/* the last npc_draw()'s view, for npc_head() */
+static int view_x, view_y, view_zoom = 256;
+
+bool npc_head(uint32_t id, int *sx, int *sy)
+{
+	int total = (show_listed ? nlisted : 0) + nadded, i;
+
+	for (i = 0; i < total; i++) {
+		const struct npc *n = nth(i);
+		int top;
+
+		if (n->id != id)
+			continue;
+		/* the sprite's top row with anything drawn, about */
+		top = n->y - n->feet + SIZE / 8;
+		*sx = (n->x - view_x) * view_zoom >> 8;
+		*sy = (top - view_y) * view_zoom >> 8;
+		return *sx >= 0 && *sx < SCREEN_WIDTH && *sy >= 0 &&
+		       *sy < SCREEN_HEIGHT + SIZE;
+	}
+	return false;
+}
+
 void npc_draw(int x, int y, int zoom, bool remask)
 {
 	int seen[SHOWN], nseen = 0, total, i, j, ghost_k = -1;
 	struct npc *ghost_n = NULL;
 	int w = (SCREEN_WIDTH << 8) / zoom, h = (SCREEN_HEIGHT << 8) / zoom;
 
+	view_x = x;
+	view_y = y;
+	view_zoom = zoom;
 	if (fresh)
 		nadded = 0;
 	total = (show_listed ? nlisted : 0) + nadded;

@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The 3DS's list pages (page.h) on the DS's bottom screen, as text on
- * the libnds console. A row takes two lines: its left text, then its
- * right text at the end of the second, so eight rows fill the tab.
+ * the libnds console. A row takes one line: its left text, then its
+ * right text at its end, so eight rows and a title fill the tab.
  *
  * Colours are 0xRRGGBBAA as on the 3DS. Palettes 1 to 15 each hold one
  * text colour (entry 1) and the lit row's colour (entry 2). Palette 0
@@ -23,11 +23,13 @@
 /* the lit row: the 3DS's gold, faint over black */
 #define LIT_RGB RGB15(10, 8, 3)
 /* the first line of the rows, and of the line under them */
-#define ROWS_Y 2
-#define MORE_Y (ROWS_Y + 2 * PAGE_ROWS)
+#define ROWS_Y (TAB_Y + 2)
+#define MORE_Y (ROWS_Y + PAGE_ROWS)
+/* a bar's dark part, entry 3 of each palette */
+#define BAR_BACK_RGB RGB15(4, 4, 7)
 
 static PrintConsole *con;
-static u16 *map, first, lit_first;
+static u16 *map, first, lit_first, bar_first;
 /* the colour of each palette, from palette 1 */
 static u16 shown_rgb[16];
 static int colours;
@@ -52,6 +54,19 @@ static void lit_font(void)
 		gfx[i] = ink;
 		gfx[f->numChars * 16 + i] = lit;
 	}
+	/* bar k: its first k columns lit (entry 1), the rest dark (3) */
+	bar_first = lit_first + f->numChars;
+	for (k = 0; k <= 8; k++) {
+		u16 *t = gfx + (2 * f->numChars + k) * 16;
+		int row, px;
+
+		for (i = 0; i < 16; i++)
+			t[i] = 0;
+		for (row = 2; row < 6; row++)
+			for (px = 0; px < 8; px++)
+				t[row * 2 + px / 4] |= (px < k ? 1 : 3)
+						       << (px % 4 * 4);
+	}
 }
 
 void page_init(void)
@@ -64,6 +79,7 @@ void page_init(void)
 	colours = 2;
 	BG_PALETTE_SUB[16 + 1] = shown_rgb[1];
 	BG_PALETTE_SUB[16 + 2] = LIT_RGB;
+	BG_PALETTE_SUB[16 + 3] = BAR_BACK_RGB;
 }
 
 static u16 to_rgb15(uint32_t c)
@@ -98,6 +114,7 @@ static int palette(uint32_t colour)
 		shown_rgb[colours] = c;
 		BG_PALETTE_SUB[colours * 16 + 1] = c;
 		BG_PALETTE_SUB[colours * 16 + 2] = LIT_RGB;
+		BG_PALETTE_SUB[colours * 16 + 3] = BAR_BACK_RGB;
 		return colours++;
 	}
 	for (i = 2; i < 16; i++)
@@ -148,6 +165,21 @@ void page_text(int row, int col, const char *text, uint32_t colour,
 			map[row * 32 + col] = cell(*text, pal, lit);
 }
 
+void page_bar(int row, int col, int cells, int percent, uint32_t colour)
+{
+	int pal = palette(colour), full = cells * 8 * percent / 100, k;
+
+	if (row < 0 || row >= 24)
+		return;
+	for (k = 0; k < cells && col + k < PAGE_COLS; k++) {
+		int lit = full - 8 * k;
+
+		lit = lit < 0 ? 0 : lit > 8 ? 8 : lit;
+		map[row * 32 + col + k] = (u16)(bar_first + lit) |
+					  (u16)(pal << 12);
+	}
+}
+
 /* a row of spaces in the lit colour, from col to the edge */
 static void lit_line(int row, int col)
 {
@@ -169,30 +201,14 @@ static int cut_at(const char *text, int width)
 	return width;
 }
 
-static void draw_bar(int row, int from, int to, int percent, bool lit)
-{
-	char line[PAGE_COLS + 1];
-	int w = to - from, full, i;
-
-	if (w <= 0)
-		return;
-	full = w * percent / 100;
-	for (i = 0; i < w; i++)
-		line[i] = i < full ? '=' : '.';
-	line[w] = 0;
-	page_text(row, from, line, BAR, lit);
-}
-
 static void draw_row(int y, struct row *w, bool lit)
 {
-	int x = 1, right = strlen(w->right), cut, room;
+	int x = 1, right = strlen(w->right), room;
 	uint32_t c = lit ? GOLD : w->colour;
 	char line[PAGE_COLS + 1];
-	const char *rest;
 
 	if (lit) {
 		lit_line(y, 0);
-		lit_line(y + 1, 0);
 		page_text(y, 0, ">", GOLD, true);
 	}
 	if (w->tag[0]) {
@@ -201,23 +217,17 @@ static void draw_row(int y, struct row *w, bool lit)
 	}
 	if (right > PAGE_COLS - x)
 		right = PAGE_COLS - x;
-	cut = cut_at(w->left, PAGE_COLS - x);
-	memcpy(line, w->left, cut);
-	line[cut] = 0;
-	page_text(y, x, line, c, lit);
-	rest = w->left + cut;
-	while (*rest == ' ')
-		rest++;
 	room = PAGE_COLS - x - right - (right ? 1 : 0);
 	if (w->bar) {
-		draw_bar(y + 1, x, x + room, w->bar - 1, lit);
-	} else if (*rest && room > 0) {
-		cut = strlen(rest) < (size_t)room ? (int)strlen(rest) : room;
-		memcpy(line, rest, cut);
-		line[cut] = 0;
-		page_text(y + 1, x, line, c, lit);
+		room -= 9;
+		page_bar(y, PAGE_COLS - right - (right ? 1 : 0) - 8, 8,
+			 w->bar - 1, BAR);
 	}
-	page_text(y + 1, PAGE_COLS - right, w->right, c, lit);
+	if (room > 0) {
+		snprintf(line, sizeof(line), "%.*s", room, w->left);
+		page_text(y, x, line, c, lit);
+	}
+	page_text(y, PAGE_COLS - right, w->right, c, lit);
 }
 
 void page_keys(const char *keys)
@@ -229,11 +239,11 @@ void page_keys(const char *keys)
 		if (!(keys[0] == 'Z' && (keys[1] == 'L' || keys[1] == 'R')))
 			out[n++] = *keys;
 	out[n] = 0;
-	page_clear(TAB_ROWS, TAB_ROWS + 2);
+	page_clear(HINT_Y, HINT_Y + 2);
 	cut = cut_at(out, PAGE_COLS);
-	page_text(TAB_ROWS + 1, 0, out + cut + (out[cut] == ' '), GREY, false);
+	page_text(HINT_Y + 1, 0, out + cut + (out[cut] == ' '), GREY, false);
 	out[cut] = 0;
-	page_text(TAB_ROWS, 0, out, GREY, false);
+	page_text(HINT_Y, 0, out, GREY, false);
 }
 
 void page_list(const char *title, const char *corner, int n, int at, int top,
@@ -243,19 +253,19 @@ void page_list(const char *title, const char *corner, int n, int at, int top,
 	char more[PAGE_COLS + 1];
 	int r;
 
-	page_clear(0, TAB_ROWS);
-	page_text(0, 0, title, GOLD, false);
+	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
+	page_text(TAB_Y, 0, title, GOLD, false);
 	if (corner)
-		page_text(0, PAGE_COLS - (int)strlen(corner), corner, GREY,
+		page_text(TAB_Y, PAGE_COLS - (int)strlen(corner), corner, GREY,
 			  false);
-	page_text(1, 0, rule, GREY, false);
+	page_text(TAB_Y + 1, 0, rule, GREY, false);
 	if (!n && empty)
 		page_text(ROWS_Y, 1, empty, GREY, false);
 	for (r = 0; r < PAGE_ROWS && top + r < n; r++) {
 		struct row w = { "", "", WHITE, 0 };
 
 		row(top + r, &w);
-		draw_row(ROWS_Y + 2 * r, &w, top + r == at);
+		draw_row(ROWS_Y + r, &w, top + r == at);
 	}
 	if (n > PAGE_ROWS) {
 		snprintf(more, sizeof(more), "%d-%d of %d", top + 1,
@@ -269,7 +279,7 @@ void page_list(const char *title, const char *corner, int n, int at, int top,
 
 int page_row_at(int py, int n, int top)
 {
-	int r = (py / 8 - ROWS_Y) / 2;
+	int r = py / 8 - ROWS_Y;
 
 	if (py < ROWS_Y * 8 || r >= PAGE_ROWS || top + r >= n)
 		return -1;

@@ -5,7 +5,8 @@
 
 /* each motion's name in the files: a held pose plays its middle part */
 static const char names[MOTIONS][4] = {
-	"idl", "wlk", "run", "btl", "ded", "cor", "ma1", "si1",
+	"idl", "wlk", "run", "btl", "ded", "cor", "ma1", "si1", "at0", "at1",
+	"at2",
 };
 
 int motion_find(const uint8_t *table, int count, int stride, int motion)

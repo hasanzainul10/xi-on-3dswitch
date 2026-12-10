@@ -11,13 +11,16 @@
  */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include <filesystem.h>
 #include <nds.h>
 
 #include "../../3ds/chatlog.h"
+#include "../../3ds/target.h"
 #include "../../3ds/walk.h"
 #include "data.h"
+#include "battle.h"
 #include "chat.h"
 #include "gear.h"
 #include "hud.h"
@@ -28,6 +31,7 @@
 #include "menu.h"
 #include "npc.h"
 #include "page.h"
+#include "party.h"
 #include "ui_tabs.h"
 
 /* the zone the viewer shows offline */
@@ -220,7 +224,8 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	struct gear_look look;
 	const struct gear_look *dress = NULL;
 	int32_t at[3];
-	int i, motion, sprite;
+	int i, motion, sprite, swing;
+	uint16_t phase;
 
 	to_fixed(z->pos, at);
 	sprite = npc_sprite(net_race(), NULL);
@@ -228,8 +233,10 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		dress = look_of(&z->entity[z->self_index], &look);
 	motion = gait(pace, z->speed_base, standing(z->status), sprite, dress,
 		      dt, &our_phase);
-	npc_add(z->login->character, at, z->yaw, sprite, dress, motion,
-		(uint16_t)(our_phase * 65535), NULL);
+	phase = (uint16_t)(our_phase * 65535);
+	swing = battle_motion(z->login->character, &phase);
+	npc_add(z->login->character, at, z->yaw, sprite, dress,
+		swing >= 0 ? swing : motion, phase, NULL);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
 		float place[3], their_pace;
@@ -248,8 +255,10 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		to_fixed(place, at);
 		motion = gait(their_pace, e->speed_base, standing(e->status),
 			      sprite, dress, dt, &phases[i]);
-		npc_add(e->id, at, e->yaw, sprite, dress, motion,
-			(uint16_t)(phases[i] * 65535), e->name);
+		phase = (uint16_t)(phases[i] * 65535);
+		swing = battle_motion(e->id, &phase);
+		npc_add(e->id, at, e->yaw, sprite, dress,
+			swing >= 0 ? swing : motion, phase, e->name);
 	}
 }
 
@@ -288,6 +297,34 @@ static void shade_vblank(void)
 	REG_BLDY = BLDY_EVY(dark);
 }
 
+/* the largest block the heap can give, in KB: what is left to load into */
+static int largest_free_kb(void)
+{
+	int lo = 0, hi = 16 * 1024;
+
+	while (lo < hi) {
+		int mid = (lo + hi + 1) / 2;
+		void *p = malloc((size_t)mid << 10);
+
+		if (p)
+			lo = mid;
+		else
+			hi = mid - 1;
+		free(p);
+	}
+	return lo;
+}
+
+/* a problem, on the Log tab and in the log file */
+static void say_problem(const char *fmt, int zone)
+{
+	char line[64];
+
+	snprintf(line, sizeof(line), fmt, zone);
+	chat_line(0, line);
+	log_line("%s\n", line);
+}
+
 /*
  * Opens a zone's map, NPCs and collision from the data folder, in
  * place of the zone's open.
@@ -298,11 +335,13 @@ static void open_zone(int zone)
 
 	snprintf(dir, sizeof(dir), "%s/maps/%d", data_dir(), zone);
 	if (map_open(dir))
-		printf("no map for zone %d\n", zone);
+		say_problem("No map for zone %d.", zone);
 	if (npc_open(dir))
-		printf("no NPCs in zone %d\n", zone);
+		say_problem("No NPCs in zone %d.", zone);
 	if (!move_open(zone))
-		printf("no collision for zone %d\n", zone);
+		say_problem("No collision for zone %d.", zone);
+	log_line("zone %d open, %d KB in one piece free\n", zone,
+		 largest_free_kb());
 	lines_open(zone);
 }
 
@@ -311,14 +350,16 @@ static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 		      int room, const char *near)
 {
 	char line[PAGE_COLS + 1];
-	int y = 0;
+	int y = TAB_Y;
 
 	snprintf(line, sizeof(line), "%d fps, walk %d ms", fps, walk_ms);
 	page_text(y++, 0, line, 0xFFFFFFFFu, false);
 	snprintf(line, sizeof(line), "pixel %d %d  room %d", cx, cy, room);
 	page_text(y++, 0, line, 0xFFFFFFFFu, false);
 	page_text(y++, 0, near ? near : "", 0xFFFFFFFFu, false);
-	page_text(y++, 0, data_dir(), 0x9090A0FFu, false);
+	snprintf(line, sizeof(line), "%s, %d KB free", data_dir(),
+		 largest_free_kb());
+	page_text(y++, 0, line, 0x9090A0FFu, false);
 	if (!z)
 		return;
 	snprintf(line, sizeof(line), "zone %u at %.1f %.1f %.1f", z->zone,
@@ -345,9 +386,9 @@ static void no_row(int k, struct row *r)
 static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 		     int room, const char *near)
 {
-	const char *hint = "Y chat  X menu  SELECT tab";
+	const char *hint = "A fight  L/R target  Y chat  X menu";
 
-	page_clear(0, TAB_ROWS);
+	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	switch (tab_shown()) {
 	case TAB_LOG:
 		chat_draw();
@@ -367,20 +408,30 @@ static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 		draw_info(z, fps, walk_ms, cx, cy, room, near);
 		break;
 	}
+	party_draw(z);
 	if (chat_typing())
 		page_clear(chat_rows(), 24);
 	else
 		tabs_draw(hint);
 }
 
-static const char *our_name(const struct xi_zone *z)
+/*
+ * The HUD from the zone: the target's name and HP over its head, and
+ * the cross bar's layer (1 L, 2 R, 0 none) while L or R is held
+ */
+static void hud_online(const struct xi_zone *z, int layer)
 {
-	int i;
+	static const char *const none[4] = { NULL, NULL, NULL, NULL };
+	static const bool ready[4] = { true, true, true, true };
+	const struct xi_entity *e = g_target >= 0 ? &z->entity[g_target] : NULL;
+	int x, y;
 
-	for (i = 0; i < z->login->ncharacters; i++)
-		if (z->login->characters[i].id == z->login->character)
-			return z->login->characters[i].name;
-	return "";
+	if (e && npc_head(e->id, &x, &y))
+		hud_label(e->name, e->monster || e->is_player ? e->hpp : -1,
+			  target_colour(z, e), x, y);
+	else
+		hud_label(NULL, 0, 0, 0, 0);
+	hud_slots(layer ? none : NULL, ready, layer == 2);
 }
 
 /* the HUD with made-up values, to see it in the offline viewer */
@@ -396,10 +447,8 @@ static void hud_sample(uint32_t held, int frames)
 	};
 	static const u8 kinds[] = { 0, 4, 5 };
 
-	hud_me("Testone", 1234, 80, 456, 50, 1500);
-	hud_target("Brunhilde", 100, 0x88D8FFFFu);
 	hud_cast("Cure II", frames % 120 * 100 / 120);
-	hud_label("Brunhilde", SCREEN_WIDTH / 2, 70);
+	hud_label("Brunhilde", 100, TAG_MONSTER, SCREEN_WIDTH / 2, 70);
 	hud_slots(held & (KEY_L | KEY_R) ? slots : NULL, ready,
 		  held & KEY_R);
 	if (frames % 180 == 1)
@@ -430,6 +479,7 @@ int main(void)
 	if (!nitroFSInit(NULL))
 		stop("NitroFS did not start");
 	printf("data in %s\n", data_dir());
+	battle_init();
 	if (net_configured()) {
 		z = net_start();
 		if (!z)
@@ -444,6 +494,7 @@ int main(void)
 
 	for (;;) {
 		uint32_t held, down;
+		int layer;
 		touchPosition touch = { 0 };
 		bool changed;
 		const char *near;
@@ -470,6 +521,10 @@ int main(void)
 		chat_input(z, down);
 		if (!chat_typing())
 			menu_input(down, touch.px, touch.py);
+		layer = 0;
+		if (!chat_typing() && !menu_open())
+			layer = battle_input(z && z->logged_in ? z : NULL, down,
+					     held, keysUp());
 		if (menu_open())
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		if (z) {
@@ -490,6 +545,7 @@ int main(void)
 				walk_ms = xi_ms() - t;
 				lines_check(z);
 				chat_poll(z);
+				battle_poll(z);
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
@@ -512,7 +568,7 @@ int main(void)
 		if (!z)
 			draw_cross();
 		if (z)
-			hud_me(our_name(z), z->hp, z->hpp, z->mp, -1, z->tp);
+			hud_online(z, layer);
 		else
 			hud_sample(held, frames);
 		hud_draw();

@@ -2,7 +2,7 @@
 /*
  * The bottom screen's tabs: the row of their names on the last line,
  * a line of what the buttons do above it, and the tab shown on the rest
- * (page.h's TAB_ROWS).
+ * (page.h's TAB_Y and TAB_ROWS).
  */
 #ifndef XINDS_UI_TABS_H
 #define XINDS_UI_TABS_H

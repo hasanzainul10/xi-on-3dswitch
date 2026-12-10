@@ -21,7 +21,7 @@ enum tab tab_shown(void)
 void tab_show(enum tab tab)
 {
 	shown = tab;
-	page_clear(0, TAB_ROWS);
+	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 }
 
 bool tabs_input(uint32_t down, int touch_x, int touch_y)

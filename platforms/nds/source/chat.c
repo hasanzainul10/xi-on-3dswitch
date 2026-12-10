@@ -216,12 +216,12 @@ void chat_draw(void)
 
 	if (!typing) {
 		if (!g_nhist[0])
-			page_text(0, 1, "No messages yet.", 0x9090A0FFu,
+			page_text(TAB_Y, 1, "No messages yet.", 0x9090A0FFu,
 				  false);
-		draw_log(0, TAB_ROWS);
+		draw_log(TAB_Y, TAB_ROWS);
 		return;
 	}
-	draw_log(0, TYPE_ROWS - 2);
+	draw_log(TAB_Y, TYPE_ROWS - 2 - TAB_Y);
 	snprintf(line, sizeof(line), "To %s  L/R  B quits",
 		 say_name(say_kind()));
 	page_text(TYPE_ROWS - 2, 0, line, 0xFFD870FFu, false);

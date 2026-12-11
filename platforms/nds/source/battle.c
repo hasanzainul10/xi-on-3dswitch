@@ -43,11 +43,6 @@
 /* a main hand whose kind the game files do not say (tools/gear3ds.py) */
 #define KIND_UNKNOWN 127
 #define SWINGS 16
-/*
- * No "ahead" for the first target picked (target.h): from above, the
- * nearest is the one meant
- */
-#define NO_AHEAD NAN
 
 static struct xi_zone *zone;
 /* items are many, so their names are read from the card as needed */
@@ -335,6 +330,16 @@ static bool spark(struct xi_zone *z, const struct xi_action *a)
 	return true;
 }
 
+/*
+ * The way we face, as target.h's "ahead" takes it: the nearest within
+ * about 60 degrees of it is the first target picked. target.c looks
+ * along (sin, cos) of x and z, and our yaw faces (cos, -sin).
+ */
+static float facing(const struct xi_zone *z)
+{
+	return z->yaw + (float)M_PI / 2;
+}
+
 static void actions(struct xi_zone *z)
 {
 	static u32 seen;
@@ -451,22 +456,22 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (!z)
 		return 0;
 	if (up & lr && !layer_used && xi_ms() - since < TAP_MS)
-		target_step(z, z->pos, NO_AHEAD, up & KEY_R ? 1 : -1);
+		target_step(z, z->pos, facing(z), up & KEY_R ? 1 : -1);
 	if (held & lr)
 		return 0;
 	if (down & KEY_B && g_target >= 0) {
 		if (g_engaged)
-			target_fight(z, z->pos, NO_AHEAD, 0);
+			target_fight(z, z->pos, facing(z), 0);
 		g_target = -1;
 	}
 	if (down & KEY_A) {
 		if (g_engaged)
-			target_fight(z, z->pos, NO_AHEAD, 0);
+			target_fight(z, z->pos, facing(z), 0);
 		else if (g_target < 0)
-			target_step(z, z->pos, NO_AHEAD, 1);
+			target_step(z, z->pos, facing(z), 1);
 		else if (target_is_monster(z, g_target)) {
 			face_target(z);
-			target_fight(z, z->pos, NO_AHEAD, 1);
+			target_fight(z, z->pos, facing(z), 1);
 		} else if (!z->entity[g_target].is_player) {
 			face_target(z);
 			xi_zone_act(z, z->entity[g_target].id, (u16)g_target,

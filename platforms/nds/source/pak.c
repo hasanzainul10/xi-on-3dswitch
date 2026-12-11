@@ -77,32 +77,47 @@ static struct pack *pack_of(const char *dir, size_t n)
 	snprintf(path, sizeof(path), "%.*s.pak", (int)n, dir);
 	shut(k);
 	k->f = fopen(path, "rb");
-	if (k->f && fread(head, 8, 1, k->f) == 1 &&
-	    !memcmp(head, "XNPK", 4)) {
-		k->n = u32_at(head + 4);
-		k->index = malloc(12 * (size_t)k->n);
-		if (k->index &&
-		    fread(k->index, 12, k->n, k->f) == k->n) {
-			memcpy(k->dir, dir, n);
-			k->dir[n] = 0;
-			k->used = ++ticks;
-			return k;
-		}
+	if (!k->f) {
+		/* a pack that could not be opened is not there to look for */
+		none[nnone++ % NONE] = h;
+		return NULL;
 	}
-	shut(k);
-	none[nnone++ % NONE] = h;
-	return NULL;
+	if (fread(head, 8, 1, k->f) != 1 || memcmp(head, "XNPK", 4)) {
+		shut(k);
+		none[nnone++ % NONE] = h;
+		return NULL;
+	}
+	k->n = u32_at(head + 4);
+	/*
+	 * the index in memory, or, when the heap has no room for it (a DS
+	 * online), looked up on the card
+	 */
+	k->index = malloc(12 * (size_t)k->n);
+	if (k->index && fread(k->index, 12, k->n, k->f) != k->n) {
+		shut(k);
+		return NULL;
+	}
+	memcpy(k->dir, dir, n);
+	k->dir[n] = 0;
+	k->used = ++ticks;
+	return k;
 }
 
 /* name's entry in k (its index row), or NULL */
 static const uint32_t *entry_of(const struct pack *k, const char *name)
 {
+	static uint32_t read[3];
 	uint32_t h = fnv(name, strlen(name)), lo = 0, hi = k->n;
 
 	while (lo < hi) {
 		uint32_t mid = (lo + hi) / 2;
-		const uint32_t *e = k->index + 3 * mid;
+		const uint32_t *e = read;
 
+		if (k->index)
+			e = k->index + 3 * mid;
+		else if (fseek(k->f, 8 + 12 * (long)mid, SEEK_SET) ||
+			 fread(read, 12, 1, k->f) != 1)
+			return NULL;
 		if (e[0] == h)
 			return e;
 		if (e[0] < h)

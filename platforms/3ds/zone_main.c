@@ -8368,116 +8368,6 @@ static struct names g_spell_descs, g_ability_descs, g_title_names;
 
 
 
-/*
- * What each item is (tools/items3ds.py's equip.bin, by number): the
- * slots it fits (bit n slot n, 0 for an item that is not gear), races
- * (bit n race n, 0 any), level and jobs (bit n job n); in "XE3E0002"
- * every item, with its flags (Rare, Ex) and a weapon's skill after them
- */
-static u8 *g_gear_bin;
-static u32 g_ngear, g_gear_row;
-
-static void load_gear(const char *path)
-{
-	FILE *f = fopen(path, "rb");
-	long size;
-
-	if (!f)
-		return;
-	fseek(f, 0, SEEK_END);
-	size = ftell(f);
-	rewind(f);
-	g_gear_bin = size >= 12 ? malloc(size) : NULL;
-	if (g_gear_bin && fread(g_gear_bin, 1, size, f) == (size_t)size)
-		g_gear_row = !memcmp(g_gear_bin, "XE3E0002", 8) ? 16 :
-			     !memcmp(g_gear_bin, "XE3E0001", 8) ? 12 :
-								  0;
-	if (g_gear_bin && !g_gear_row) {
-		free(g_gear_bin);
-		g_gear_bin = NULL;
-	}
-	fclose(f);
-	if (g_gear_bin)
-		memcpy(&g_ngear, g_gear_bin + 8, 4);
-	if (g_gear_bin && 12 + (long)g_ngear * g_gear_row > size)
-		g_ngear = 0;
-}
-
-static const u8 *gear_row(u16 id)
-{
-	u32 lo = 0, hi = g_ngear;
-
-	while (g_gear_bin && lo < hi) {
-		u32 mid = (lo + hi) / 2;
-		const u8 *r = g_gear_bin + 12 + g_gear_row * mid;
-		u16 number;
-
-		memcpy(&number, r, 2);
-		if (number == id)
-			return r;
-		if (number < id)
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	return NULL;
-}
-
-/* the slots an item fits, 0 for one that is not gear */
-static u16 gear_slots(u16 id, u16 *races, u16 *level, u32 *jobs)
-{
-	const u8 *r = gear_row(id);
-	u16 slots;
-
-	if (!r)
-		return 0;
-	memcpy(&slots, r + 2, 2);
-	memcpy(races, r + 4, 2);
-	memcpy(level, r + 6, 2);
-	memcpy(jobs, r + 8, 4);
-	return slots;
-}
-
-/* an item's flags (0x8000 Rare, 0x4000 Ex) and a weapon's skill; 0 none */
-static u16 item_flags(u16 id, u8 *skill)
-{
-	const u8 *r = g_gear_row == 16 ? gear_row(id) : NULL;
-	u16 flags = 0;
-
-	*skill = 0;
-	if (r) {
-		memcpy(&flags, r + 12, 2);
-		*skill = r[14];
-	}
-	return flags;
-}
-
-/*
- * whether the item fits the equipment slot: the game lists what fits,
- * whatever our job, level or race, and the server refuses the rest
- */
-static int fits_slot(u16 id, int slot)
-{
-	u16 races, level;
-	u32 jobs;
-
-	return gear_slots(id, &races, &level, &jobs) >> slot & 1;
-}
-
-/* whether we can wear the item in the equipment slot, as we are */
-static int we_can_wear(u16 id, int slot)
-{
-	const struct xi_stats *s = &g_zone.stats;
-	u8 race = g_zone.self_index < XI_ENTITIES ?
-			  g_zone.entity[g_zone.self_index].race :
-			  0;
-	u16 races, level;
-	u32 jobs;
-	u16 slots = gear_slots(id, &races, &level, &jobs);
-
-	return (slots >> slot & 1) && (jobs >> s->job & 1) &&
-	       level <= s->level && (!races || (races >> race & 1));
-}
 
 /* the Main tab's Bar button: off, the crossbar shows only with ZL or ZR */
 static int g_xb_shown = 1;
@@ -11735,39 +11625,14 @@ static void page_worn(void)
  * taking off what is there, then the gear in the inventory and the
  * wardrobes that the slot, our main job, level and race allow
  */
-#define PICKS (5 * XI_BAG_SLOTS + 1)
-#define PICK_REMOVE 0xff
-static const u8 g_gear_bags[] = { 0, 8, 10, 11, 12 };
-static struct {
-	u8 bag, slot;
-} g_pick[PICKS];
+#define PICKS (GEAR_BAGS * XI_BAG_SLOTS + 1)
+static struct pick g_pick[PICKS];
 static int g_npick, g_pick_slot;
 
-/* the equipment slot an item in a bag is worn in, or -1 */
-static int worn_in(int bag, int slot)
-{
-	for (int k = 0; k < 16; ++k)
-		if (g_zone.worn[k].slot && g_zone.worn[k].bag == bag &&
-		    g_zone.worn[k].slot == slot)
-			return k;
-	return -1;
-}
 
 static void list_picks(void)
 {
-	g_npick = 0;
-	g_pick[g_npick].bag = PICK_REMOVE;
-	g_pick[g_npick++].slot = 0;
-	for (u32 b = 0; b < ARRAY_SIZE(g_gear_bags); ++b)
-		for (int i = 1; i < XI_BAG_SLOTS && g_npick < PICKS; ++i) {
-			u8 bag = g_gear_bags[b];
-
-			if (!g_zone.bag[bag][i].id ||
-			    !fits_slot(g_zone.bag[bag][i].id, g_pick_slot))
-				continue;
-			g_pick[g_npick].bag = bag;
-			g_pick[g_npick++].slot = (u8)i;
-		}
+	g_npick = equip_picks(&g_zone, g_pick_slot, g_pick, PICKS);
 }
 
 /* what the picks were made of, to the log */
@@ -11783,7 +11648,7 @@ static void log_picks(void)
 		"picks for slot %d: job %u level %u race %u, %lu gear, %d picks\n",
 		g_pick_slot, s->job, s->level, race, (unsigned long)g_ngear,
 		g_npick - 1);
-	for (u32 b = 0; b < ARRAY_SIZE(g_gear_bags); ++b)
+	for (u32 b = 0; b < GEAR_BAGS; ++b)
 		for (int i = 1; i < XI_BAG_SLOTS && logged < 24; ++i) {
 			u16 id = g_zone.bag[g_gear_bags[b]][i].id, races = 0;
 			u16 level = 0, slots;
@@ -11809,7 +11674,7 @@ static void pick_row(int k, struct row *r)
 		r->colour = UI_GREY;
 		return;
 	}
-	at = worn_in(g_pick[k].bag, g_pick[k].slot);
+	at = worn_in(&g_zone, g_pick[k].bag, g_pick[k].slot);
 	snprintf(r->left, sizeof(r->left), "%s",
 		 item_name(g_zone.bag[g_pick[k].bag][g_pick[k].slot].id));
 	r->icon = g_zone.bag[g_pick[k].bag][g_pick[k].slot].id;
@@ -11868,54 +11733,6 @@ static void pick_wear(void)
 	page_enter(MAIN_WORN);
 }
 
-/*
- * Gear from the Items page: taken off if worn, else worn in the first
- * slot it fits, the empty one of a pair of ears or rings first. 0 when
- * it is not gear we can wear.
- */
-/* a linkshell, its pearlsack or a pearl, which A wears or takes off */
-static int is_linkshell(u16 id)
-{
-	return id >= 513 && id <= 515;
-}
-
-static int item_wear(int slot)
-{
-	u16 id = g_zone.bag[0][slot].id;
-	int at = worn_in(0, slot), to = -1;
-
-	if (is_linkshell(id)) {
-		int worn = g_zone.bag[0][slot].lock == XI_LOCK_LINKSHELL;
-		/*
-		 * worn: off from the one it is in; else on as the first,
-		 * or the second when the first is taken
-		 */
-		int which = g_zone.ls_slot[0] && g_zone.ls_slot[0] != slot;
-
-		if (worn)
-			which = g_zone.ls_slot[1] == slot;
-		xi_zone_linkshell(&g_zone, slot, !worn, which + 1);
-		log_line("linkshell %d slot %d %s\n", which + 1, slot,
-			 worn ? "off" : "on");
-		return 1;
-	}
-
-	if (at >= 0) {
-		xi_zone_equip(&g_zone, 0, 0, at);
-		return 1;
-	}
-	/* ears are slots 11 and 12, rings 13 and 14 */
-	for (int k = 0; k < 16; ++k)
-		if (we_can_wear(id, k) &&
-		    (to < 0 || ((k == 12 || k == 14) && k == to + 1 &&
-				g_zone.worn[to].slot && !g_zone.worn[k].slot)))
-			to = k;
-	if (to < 0)
-		return 0;
-	xi_zone_equip(&g_zone, 0, slot, to);
-	log_line("equip %d from 0/%d\n", to, slot);
-	return 1;
-}
 
 /*
  * Config: our own settings (the game's are the PC's), changed with the
@@ -17370,7 +17187,7 @@ static void main_pad(u32 down)
 	} else if (down & (KEY_A | KEY_Y) && g_main == MAIN_ITEMS &&
 		   g_main_at < n) {
 		/* gear is worn or taken off with A, anything else used */
-		if (!(down & KEY_A) || !item_wear(slots[g_main_at]))
+		if (!(down & KEY_A) || !item_wear(&g_zone, slots[g_main_at]))
 			item_use(slots[g_main_at], !!(down & KEY_Y));
 	} else if (down & KEY_SELECT && g_main == MAIN_ITEMS) {
 		xi_zone_sort(&g_zone, 0);
@@ -18429,7 +18246,7 @@ static void macro_equip(const struct hb_cmd *c)
 		macro_bad("Macro: no slot \"%s\".", c->slot);
 		return;
 	}
-	for (u32 b = 0; b < ARRAY_SIZE(g_gear_bags); ++b)
+	for (u32 b = 0; b < GEAR_BAGS; ++b)
 		for (int i = 1; i < XI_BAG_SLOTS; ++i) {
 			u16 id = g_zone.bag[g_gear_bags[b]][i].id;
 
@@ -19591,7 +19408,7 @@ static void lb_items(int gear)
 	u16 races, level;
 	u32 jobs;
 
-	for (u32 b = 0; b < (gear ? ARRAY_SIZE(g_gear_bags) : 1); ++b)
+	for (u32 b = 0; b < (gear ? GEAR_BAGS : 1); ++b)
 		for (int i = 1; i < XI_BAG_SLOTS; ++i) {
 			u16 id = g_zone.bag[gear ? g_gear_bags[b] : 0][i].id;
 			int seen = 0;
@@ -22042,14 +21859,14 @@ static int set_size(int s)
 /* a set's pieces where we hold them, each found once; how many */
 static int set_pieces(int s, struct xi_set_piece *out)
 {
-	u8 taken[ARRAY_SIZE(g_gear_bags)][XI_BAG_SLOTS] = { { 0 } };
+	u8 taken[GEAR_BAGS][XI_BAG_SLOTS] = { { 0 } };
 	int n = 0;
 
 	for (int k = 0; k < 16; ++k) {
 		int found = 0;
 
 		for (size_t b = 0;
-		     g_sets[s][k] && !found && b < ARRAY_SIZE(g_gear_bags); ++b)
+		     g_sets[s][k] && !found && b < GEAR_BAGS; ++b)
 			for (int i = 1; i < XI_BAG_SLOTS && !found; ++i) {
 				u8 bag = g_gear_bags[b];
 

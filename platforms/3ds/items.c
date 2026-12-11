@@ -1,4 +1,8 @@
 /* SPDX-License-Identifier: MIT */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "items.h"
 #include "page.h"
 
@@ -28,13 +32,18 @@ int inventory(const struct xi_zone *z, u8 *slots)
 	return n;
 }
 
-int worn_slot(const struct xi_zone *z, int bag, int slot)
+int worn_in(const struct xi_zone *z, int bag, int slot)
 {
 	for (int k = 0; k < 16; ++k)
 		if (z->worn[k].slot && z->worn[k].bag == bag &&
 		    z->worn[k].slot == slot)
-			return 1;
-	return 0;
+			return k;
+	return -1;
+}
+
+int worn_slot(const struct xi_zone *z, int bag, int slot)
+{
+	return worn_in(z, bag, slot) >= 0;
 }
 
 const struct xi_item *worn_item(const struct xi_zone *z, int k)
@@ -56,4 +65,228 @@ void item_on(struct xi_zone *z, int slot, int t)
 	xi_zone_item(z, who, index, 0, slot);
 	log_line("item %u on %08lx\n", z->bag[0][slot].id,
 		 (unsigned long)who);
+}
+
+u8 *g_gear_bin;
+u32 g_ngear, g_gear_row;
+const u8 g_gear_bags[GEAR_BAGS] = { 0, 8, 10, 11, 12 };
+
+void load_gear(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	long size;
+
+	if (!f)
+		return;
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	rewind(f);
+	g_gear_bin = size >= 12 ? malloc(size) : NULL;
+	if (g_gear_bin && fread(g_gear_bin, 1, size, f) == (size_t)size)
+		g_gear_row = !memcmp(g_gear_bin, "XE3E0002", 8) ? 16 :
+			     !memcmp(g_gear_bin, "XE3E0001", 8) ? 12 :
+								  0;
+	if (g_gear_bin && !g_gear_row) {
+		free(g_gear_bin);
+		g_gear_bin = NULL;
+	}
+	fclose(f);
+	if (g_gear_bin)
+		memcpy(&g_ngear, g_gear_bin + 8, 4);
+	if (g_gear_bin && 12 + (long)g_ngear * g_gear_row > size)
+		g_ngear = 0;
+}
+
+/* open_gear()'s file, and its rows found, by the item's low bits */
+#define FAR_ROWS 512
+static FILE *gear_file;
+static struct far_row {
+	u16 id;
+	u8 known, found;
+	u8 row[16];
+} far_rows[FAR_ROWS];
+
+void open_gear(const char *path)
+{
+	u8 head[12];
+
+	gear_file = fopen(path, "rb");
+	if (!gear_file)
+		return;
+	if (fread(head, 12, 1, gear_file) == 1)
+		g_gear_row = !memcmp(head, "XE3E0002", 8) ? 16 :
+			     !memcmp(head, "XE3E0001", 8) ? 12 :
+							    0;
+	if (!g_gear_row) {
+		fclose(gear_file);
+		gear_file = NULL;
+		return;
+	}
+	memcpy(&g_ngear, head + 8, 4);
+}
+
+/* row id read from the card by halves, or NULL */
+static const u8 *far_gear_row(u16 id)
+{
+	u32 lo = 0, hi = g_ngear;
+	struct far_row *c = &far_rows[id % FAR_ROWS];
+
+	if (c->known && c->id == id)
+		return c->found ? c->row : NULL;
+	c->id = id;
+	c->known = 1;
+	c->found = 0;
+	while (lo < hi) {
+		u32 mid = (lo + hi) / 2;
+		u16 number;
+
+		if (fseek(gear_file, 12 + (long)g_gear_row * mid, SEEK_SET) ||
+		    fread(c->row, g_gear_row, 1, gear_file) != 1)
+			return NULL;
+		memcpy(&number, c->row, 2);
+		if (number == id) {
+			c->found = 1;
+			return c->row;
+		}
+		if (number < id)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
+}
+
+const u8 *gear_row(u16 id)
+{
+	u32 lo = 0, hi = g_ngear;
+
+	if (gear_file)
+		return far_gear_row(id);
+
+	while (g_gear_bin && lo < hi) {
+		u32 mid = (lo + hi) / 2;
+		const u8 *r = g_gear_bin + 12 + g_gear_row * mid;
+		u16 number;
+
+		memcpy(&number, r, 2);
+		if (number == id)
+			return r;
+		if (number < id)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return NULL;
+}
+
+u16 gear_slots(u16 id, u16 *races, u16 *level, u32 *jobs)
+{
+	const u8 *r = gear_row(id);
+	u16 slots;
+
+	if (!r)
+		return 0;
+	memcpy(&slots, r + 2, 2);
+	memcpy(races, r + 4, 2);
+	memcpy(level, r + 6, 2);
+	memcpy(jobs, r + 8, 4);
+	return slots;
+}
+
+u16 item_flags(u16 id, u8 *skill)
+{
+	const u8 *r = g_gear_row == 16 ? gear_row(id) : NULL;
+	u16 flags = 0;
+
+	*skill = 0;
+	if (r) {
+		memcpy(&flags, r + 12, 2);
+		*skill = r[14];
+	}
+	return flags;
+}
+
+int fits_slot(u16 id, int slot)
+{
+	u16 races, level;
+	u32 jobs;
+
+	return gear_slots(id, &races, &level, &jobs) >> slot & 1;
+}
+
+int we_can_wear(const struct xi_zone *z, u16 id, int slot)
+{
+	const struct xi_stats *s = &z->stats;
+	u8 race = z->self_index < XI_ENTITIES ? z->entity[z->self_index].race :
+						0;
+	u16 races, level;
+	u32 jobs;
+	u16 slots = gear_slots(id, &races, &level, &jobs);
+
+	return (slots >> slot & 1) && (jobs >> s->job & 1) &&
+	       level <= s->level && (!races || (races >> race & 1));
+}
+
+int equip_picks(const struct xi_zone *z, int slot, struct pick *p, int most)
+{
+	int n = 0;
+
+	if (most < 1)
+		return 0;
+	p[n].bag = PICK_REMOVE;
+	p[n++].slot = 0;
+	for (int b = 0; b < GEAR_BAGS; ++b)
+		for (int i = 1; i < XI_BAG_SLOTS && n < most; ++i) {
+			u8 bag = g_gear_bags[b];
+
+			if (!z->bag[bag][i].id ||
+			    !fits_slot(z->bag[bag][i].id, slot))
+				continue;
+			p[n].bag = bag;
+			p[n++].slot = (u8)i;
+		}
+	return n;
+}
+
+/* a linkshell, its pearlsack or a pearl, which A wears or takes off */
+static int is_linkshell(u16 id)
+{
+	return id >= 513 && id <= 515;
+}
+
+int item_wear(struct xi_zone *z, int slot)
+{
+	u16 id = z->bag[0][slot].id;
+	int at = worn_in(z, 0, slot), to = -1;
+
+	if (is_linkshell(id)) {
+		int worn = z->bag[0][slot].lock == XI_LOCK_LINKSHELL;
+		/*
+		 * worn: off from the one it is in; else on as the first,
+		 * or the second when the first is taken
+		 */
+		int which = z->ls_slot[0] && z->ls_slot[0] != slot;
+
+		if (worn)
+			which = z->ls_slot[1] == slot;
+		xi_zone_linkshell(z, slot, !worn, which + 1);
+		log_line("linkshell %d slot %d %s\n", which + 1, slot,
+			 worn ? "off" : "on");
+		return 1;
+	}
+	if (at >= 0) {
+		xi_zone_equip(z, 0, 0, at);
+		return 1;
+	}
+	/* ears are slots 11 and 12, rings 13 and 14 */
+	for (int k = 0; k < 16; ++k)
+		if (we_can_wear(z, id, k) &&
+		    (to < 0 || ((k == 12 || k == 14) && k == to + 1 &&
+				z->worn[to].slot && !z->worn[k].slot)))
+			to = k;
+	if (to < 0)
+		return 0;
+	xi_zone_equip(z, 0, slot, to);
+	log_line("equip %d from 0/%d\n", to, slot);
+	return 1;
 }

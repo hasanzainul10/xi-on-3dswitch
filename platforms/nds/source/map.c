@@ -34,6 +34,7 @@
 
 #include "lz11.h"
 #include "map.h"
+#include "map3d.h"
 #include "pak.h"
 
 #define CHUNK 256
@@ -58,7 +59,10 @@ struct slot {
 	uint16_t roof_depth[AREA];
 };
 
-static struct slot slots[4];
+/* the 2D map's four chunks, made for the first zone without a 3D map */
+static struct slot *slots;
+/* the zone has a 3D map (map3d.h) */
+static bool three_d;
 static char folder[64];
 static int scale;
 /* how many times the map's own pixels halve map pixels, a shift */
@@ -126,20 +130,26 @@ static void close_map(void)
 	present = NULL;
 	cols = rows = 0;
 	drop_job();
-	for (i = 0; i < 4; i++) {
+	for (i = 0; slots && i < 4; i++) {
 		slots[i].col = slots[i].row = INT32_MIN;
 		slots[i].loaded = slots[i].wanted = false;
 	}
 }
 
-/* Sets up the two layers, once: a zone change keeps them. */
-static void open_layers(void)
+/* Sets up the two layers and their chunks, once: a zone change keeps them. */
+static int open_layers(void)
 {
-	static bool done;
+	int i;
 
-	if (done)
-		return;
-	done = true;
+	if (slots) {
+		REG_DISPCNT |= DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE;
+		return 0;
+	}
+	slots = calloc(4, sizeof(*slots));
+	if (!slots)
+		return -1;
+	for (i = 0; i < 4; i++)
+		slots[i].col = slots[i].row = INT32_MIN;
 	bg_map = bgInit(2, BgType_Bmp8, BgSize_B8_512x512, 0, 0);
 	bg_roof = bgInit(3, BgType_Bmp8, BgSize_B8_512x512, 16, 0);
 	bgWrapOn(bg_map);
@@ -147,6 +157,7 @@ static void open_layers(void)
 	next.step = 256;
 	bgSetPriority(bg_map, 3);
 	bgSetPriority(bg_roof, 2);
+	return 0;
 }
 
 int map_open(const char *dir)
@@ -156,7 +167,6 @@ int map_open(const char *dir)
 	uint8_t *data;
 	int i, cells;
 
-	open_layers();
 	close_map();
 	snprintf(folder, sizeof(folder), "%s", dir);
 	snprintf(path, sizeof(path), "%s/map.bin", dir);
@@ -197,6 +207,13 @@ int map_open(const char *dir)
 	memcpy(present, data + 554, cells);
 	free(data);
 	open_rooms();
+	three_d = !map3d_open(dir);
+	if (three_d) {
+		REG_DISPCNT &= ~(DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
+		return 0;
+	}
+	if (open_layers())
+		return -1;
 	fill_now = true;
 	return 0;
 }
@@ -286,6 +303,8 @@ static void put_layer3(struct slot *s)
 
 void map_vblank(void)
 {
+	if (three_d)
+		return;
 	REG_BG2PA = REG_BG3PA = next.step;
 	REG_BG2PB = REG_BG3PB = 0;
 	REG_BG2PC = REG_BG3PC = 0;
@@ -564,6 +583,13 @@ void map_work(void)
 	/* past the last visible line already: wait for the next frame */
 	bool started = REG_VCOUNT < SCREEN_HEIGHT;
 
+	if (three_d) {
+		if (map3d_work())
+			loads_begun++;
+		return;
+	}
+	if (!slots)
+		return;
 	for (;;) {
 		int line = REG_VCOUNT;
 
@@ -584,6 +610,12 @@ bool map_view(int x, int y, int zoom)
 	/* the map's own pixels */
 	int mx = x >> coarse, my = y >> coarse;
 
+	if (three_d) {
+		map3d_view(x, y);
+		return false;
+	}
+	if (!slots)
+		return false;
 	fresh = false;
 	w = (w >> coarse) + 1;
 	h = (h >> coarse) + 1;
@@ -661,6 +693,8 @@ int32_t map_depth(int x, int y)
 	int at;
 	int32_t d = MAP_FAR;
 
+	if (three_d || !slots)
+		return MAP_FAR;
 	x >>= coarse;
 	y >>= coarse;
 	s = slot_at(x, y);
@@ -781,7 +815,7 @@ bool map_show_room(int room)
 {
 	int i;
 
-	if (room == shown)
+	if (room == shown || three_d || !slots)
 		return false;
 	free(room_data);
 	room_data = NULL;

@@ -513,15 +513,17 @@ static int dark;
 
 /*
  * Writes the darkening to the hardware in the vertical blank: the map
- * layer fades, and the room (layer 3) and the sprites do not. The
+ * layer (2, or 0 for a 3D map) fades, and the room (layer 3) and the
+ * sprites do not. The
  * semi-transparent sprites, the effects' glow (fx.h), are added to the
  * map's two layers.
  */
 static void shade_vblank(void)
 {
 	REG_BLDALPHA = BLDALPHA_EVA(16) | BLDALPHA_EVB(16);
-	REG_BLDCNT = BLEND_FADE_BLACK | BLEND_SRC_BG2 | BLEND_SRC_BACKDROP |
-		     BLEND_DST_BG2 | BLEND_DST_BG3;
+	REG_BLDCNT = BLEND_FADE_BLACK | BLEND_SRC_BG0 | BLEND_SRC_BG2 |
+		     BLEND_SRC_BACKDROP | BLEND_DST_BG0 | BLEND_DST_BG2 |
+		     BLEND_DST_BG3;
 	REG_BLDY = BLDY_EVY(dark);
 }
 

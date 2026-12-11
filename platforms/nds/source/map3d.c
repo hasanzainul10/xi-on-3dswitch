@@ -1,0 +1,341 @@
+/* SPDX-License-Identifier: MIT */
+/* The 3D map (map3d.h). mesh.bin's layout is in tools/mesh_nds.py. */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <nds.h>
+
+#include "../../3ds/net/xinet.h"
+#include "lz11.h"
+#include "map3d.h"
+#include "page.h"
+#include "pak.h"
+
+#define CHUNK 256
+#define HEAD 16
+#define ENTRY 20
+/* chunks loaded at once, and how far past the screen a chunk is drawn */
+#define CACHE 32
+#define MARGIN 128
+/* how far in front of and behind the view's middle the camera sees */
+#define DEPTH_RANGE 4096
+/* texture memory, banks A to D in LCD mode */
+#define TEXTURE_LCD ((uint16_t *)0x06800000)
+#define TEXTURE_BYTES (512 * 1024)
+#define COPY_STEP 4096
+
+struct entry {
+	int16_t col, row;
+	int32_t depth;
+	uint32_t at, n, whole;
+};
+
+static char path[96];
+/* mesh.bin, open while its zone is: a chunk is read with one seek */
+static FILE *file;
+static struct entry *entries;
+static int nentries;
+static uint32_t lists_at;
+static bool on;
+/* a loaded list, and the frame it was last drawn in */
+static struct {
+	int e;
+	uint32_t *list;
+	uint32_t drawn;
+} cache[CACHE];
+static uint32_t frame;
+/* the entry the last view wanted and did not have, or -1 */
+static int wanted = -1;
+
+static int16_t s16_at(const uint8_t *p)
+{
+	return (int16_t)(p[0] | p[1] << 8);
+}
+
+static uint32_t u32_at(const uint8_t *p)
+{
+	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+/* n bytes of mesh.bin from byte at into out. 0 when they were read. */
+static int read_at(uint32_t at, uint32_t n, void *out)
+{
+	return file && !fseek(file, (long)at, SEEK_SET) &&
+		       fread(out, 1, n, file) == n ?
+		       0 :
+		       -1;
+}
+
+static void free_cache(void)
+{
+	int i;
+
+	for (i = 0; i < CACHE; i++) {
+		free(cache[i].list);
+		cache[i].list = NULL;
+		cache[i].e = -1;
+	}
+}
+
+void map3d_close(void)
+{
+	if (!on)
+		return;
+	on = false;
+	if (file)
+		fclose(file);
+	file = NULL;
+	free_cache();
+	free(entries);
+	entries = NULL;
+	nentries = 0;
+	REG_DISPCNT &= ~(ENABLE_3D | DISPLAY_BG0_ACTIVE);
+	vramSetPrimaryBanks(VRAM_A_MAIN_BG_0x06000000,
+			    VRAM_B_MAIN_BG_0x06020000,
+			    VRAM_C_MAIN_BG_0x06040000,
+			    VRAM_D_MAIN_BG_0x06060000);
+}
+
+/* Copies the textures into texture memory, a step at a time. */
+static int load_textures(uint32_t bytes)
+{
+	uint8_t *step = malloc(COPY_STEP);
+	uint32_t at;
+	int bad = 0;
+
+	if (!step || bytes > TEXTURE_BYTES) {
+		free(step);
+		return -1;
+	}
+	vramSetPrimaryBanks(VRAM_A_LCD, VRAM_B_LCD, VRAM_C_LCD, VRAM_D_LCD);
+	for (at = 0; at < bytes && !bad; at += COPY_STEP) {
+		uint32_t n = bytes - at < COPY_STEP ? bytes - at : COPY_STEP;
+
+		bad = read_at(HEAD + at, n, step);
+		if (!bad) {
+			DC_FlushRange(step, n);
+			dmaCopyHalfWords(3, step, TEXTURE_LCD + at / 2, n);
+		}
+	}
+	vramSetPrimaryBanks(VRAM_A_TEXTURE_SLOT0, VRAM_B_TEXTURE_SLOT1,
+			    VRAM_C_TEXTURE_SLOT2, VRAM_D_TEXTURE_SLOT3);
+	free(step);
+	return bad;
+}
+
+static void start_3d(void)
+{
+	static bool done;
+
+	if (!done) {
+		done = true;
+		glInit();
+		glEnable(GL_TEXTURE_2D | GL_BLEND);
+		glClearColor(0, 0, 0, 31);
+		glClearPolyID(63);
+		glClearDepth(GL_MAX_DEPTH);
+		glViewport(0, 0, 255, 191);
+	}
+	REG_BG0CNT = BG_PRIORITY(3);
+	REG_DISPCNT |= ENABLE_3D | DISPLAY_BG0_ACTIVE;
+}
+
+int map3d_open(const char *dir)
+{
+	uint8_t head[HEAD], *table;
+	uint32_t tex_bytes;
+	int i;
+
+	uint64_t t = xi_ms();
+
+	map3d_close();
+	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
+	file = fopen(path, "rb");
+	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4)) {
+		if (file)
+			fclose(file);
+		file = NULL;
+		return -1;
+	}
+	nentries = (uint16_t)s16_at(head + 6);
+	tex_bytes = u32_at(head + 12);
+	table = malloc((size_t)nentries * ENTRY);
+	entries = malloc(sizeof(*entries) * nentries);
+	if (!table || !entries ||
+	    read_at(HEAD + tex_bytes, (uint32_t)nentries * ENTRY, table)) {
+		log_line("%s: no room for its %d chunks\n", path, nentries);
+		free(table);
+		free(entries);
+		entries = NULL;
+		return -1;
+	}
+	for (i = 0; i < nentries; i++) {
+		const uint8_t *p = table + i * ENTRY;
+
+		entries[i].col = s16_at(p);
+		entries[i].row = s16_at(p + 2);
+		entries[i].depth = (int32_t)u32_at(p + 4);
+		entries[i].at = u32_at(p + 8);
+		entries[i].n = u32_at(p + 12);
+		entries[i].whole = u32_at(p + 16);
+	}
+	free(table);
+	lists_at = HEAD + tex_bytes + (uint32_t)nentries * ENTRY;
+	if (load_textures(tex_bytes)) {
+		log_line("%s: its textures did not load\n", path);
+		free(entries);
+		entries = NULL;
+		return -1;
+	}
+	on = true;
+	for (i = 0; i < CACHE; i++)
+		cache[i].e = -1;
+	start_3d();
+	log_line("%s: %d chunks, %lu KB of textures, %lu ms\n", path,
+		 nentries, (unsigned long)(tex_bytes >> 10),
+		 (unsigned long)(xi_ms() - t));
+	return 0;
+}
+
+/* The first entry at or after (row, col), in the table's order. */
+static int first_at(int row, int col)
+{
+	int lo = 0, hi = nentries;
+
+	while (lo < hi) {
+		int mid = (lo + hi) / 2;
+		const struct entry *e = &entries[mid];
+
+		if (e->row < row || (e->row == row && e->col < col))
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo;
+}
+
+static int cached(int e)
+{
+	int i;
+
+	for (i = 0; i < CACHE; i++) {
+		if (cache[i].e == e)
+			return i;
+	}
+	return -1;
+}
+
+static void draw(int c, int x, int y, int32_t depth)
+{
+	const struct entry *e = &entries[cache[c].e];
+
+	glPushMatrix();
+	glTranslatef32(inttof32(e->col * CHUNK + CHUNK / 2 - x),
+		       inttof32(e->row * CHUNK + CHUNK / 2 - y),
+		       inttof32(depth - e->depth));
+	glScalef32(inttof32(256), inttof32(256), inttof32(-256));
+	glCallList(cache[c].list);
+	glPopMatrix(1);
+	cache[c].drawn = frame;
+}
+
+void map3d_view(int x, int y)
+{
+	int row, i, c, best = -1, far = INT32_MAX;
+	int c0 = (x - MARGIN) >> 8, c1 = (x + SCREEN_WIDTH + MARGIN) >> 8;
+	int r0 = (y - MARGIN) >> 8, r1 = (y + SCREEN_HEIGHT + MARGIN) >> 8;
+	int mx = x + SCREEN_WIDTH / 2, my = y + SCREEN_HEIGHT / 2;
+	int32_t depth = 0;
+
+	if (!on)
+		return;
+	frame++;
+	wanted = -1;
+	/* the depth of the chunk nearest the view's middle is its middle */
+	for (row = r0; row <= r1; row++) {
+		for (i = first_at(row, c0);
+		     i < nentries && entries[i].row == row &&
+		     entries[i].col <= c1;
+		     i++) {
+			int dx = entries[i].col * CHUNK + CHUNK / 2 - mx;
+			int dy = entries[i].row * CHUNK + CHUNK / 2 - my;
+
+			if (dx * dx + dy * dy < far) {
+				far = dx * dx + dy * dy;
+				depth = entries[i].depth;
+			}
+		}
+	}
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glOrthof32(0, inttof32(SCREEN_WIDTH), inttof32(SCREEN_HEIGHT), 0,
+		   inttof32(-DEPTH_RANGE), inttof32(DEPTH_RANGE));
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+	far = INT32_MAX;
+	for (row = r0; row <= r1; row++) {
+		for (i = first_at(row, c0);
+		     i < nentries && entries[i].row == row &&
+		     entries[i].col <= c1;
+		     i++) {
+			int dx, dy;
+
+			c = cached(i);
+			if (c >= 0) {
+				draw(c, x, y, depth);
+				continue;
+			}
+			dx = entries[i].col * CHUNK + CHUNK / 2 - mx;
+			dy = entries[i].row * CHUNK + CHUNK / 2 - my;
+			if (dx * dx + dy * dy < far) {
+				far = dx * dx + dy * dy;
+				best = i;
+			}
+		}
+	}
+	wanted = best;
+	glFlush(0);
+}
+
+bool map3d_work(void)
+{
+	const struct entry *e;
+	uint8_t *packed;
+	uint32_t *list;
+	int i, c = 0;
+
+	if (!on || wanted < 0)
+		return false;
+	e = &entries[wanted];
+	/* the slot drawn longest ago, or an empty one */
+	for (i = 0; i < CACHE; i++) {
+		if (cache[i].e < 0) {
+			c = i;
+			break;
+		}
+		if (cache[i].drawn < cache[c].drawn)
+			c = i;
+	}
+	if (cache[c].e >= 0 && cache[c].drawn == frame)
+		return false;
+	free(cache[c].list);
+	cache[c].list = NULL;
+	cache[c].e = -1;
+	packed = malloc(e->n);
+	list = malloc(e->whole);
+	if (packed && list && !read_at(lists_at + e->at, e->n, packed) &&
+	    lz11_size(packed, e->n) == e->whole &&
+	    !lz11_decode(packed, e->n, (uint8_t *)list)) {
+		DC_FlushRange(list, e->whole);
+		cache[c].list = list;
+		cache[c].e = wanted;
+		cache[c].drawn = frame;
+		list = NULL;
+	}
+	free(packed);
+	free(list);
+	wanted = -1;
+	return true;
+}

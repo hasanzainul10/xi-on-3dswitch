@@ -13,6 +13,7 @@
 #include "data.h"
 #include "dialog.h"
 #include "page.h"
+#include "reserve.h"
 
 #define WHITE 0xFFFFFFFFu
 #define GOLD 0xFFD870FFu
@@ -68,28 +69,11 @@ const char *ev_item_counted(long item, long count)
 	return name[0] && strcmp(name, "?") ? name : item_name((u16)item);
 }
 
-/*
- * Room for an event's script blocks (up to about 54 KB a block), kept
- * while no event runs: the caches fill the DS's 4 MB otherwise
- */
-#define RESERVE (96 * 1024)
-static void *reserve;
-
-static void keep_reserve(bool keep)
-{
-	if (keep && !reserve)
-		reserve = malloc(RESERVE);
-	if (!keep) {
-		free(reserve);
-		reserve = NULL;
-	}
-}
-
 void dialog_init(void)
 {
 	char path[64];
 
-	keep_reserve(true);
+	reserve_keep(true);
 
 	snprintf(path, sizeof(path), "%s/zones.bin", data_dir());
 	load_names(&zone_names, path);
@@ -156,7 +140,7 @@ void dialog_poll(struct xi_zone *z)
 		asked[0] = 0;
 		log_line("event %u from %08lx\n", z->event.id,
 			 (unsigned long)z->event.npc);
-		keep_reserve(false);
+		reserve_keep(false);
 		if (!talk_start(z, name_of(z->login->character),
 				z->self_index < XI_ENTITIES ?
 					z->entity[z->self_index].race :
@@ -171,7 +155,7 @@ void dialog_poll(struct xi_zone *z)
 		choices_came();
 	if (ev_state() != was) {
 		was = ev_state();
-		keep_reserve(was == EV_OFF);
+		reserve_keep(was == EV_OFF);
 		skip = 0;
 		number = 0;
 		g_tab_dirty = 1;

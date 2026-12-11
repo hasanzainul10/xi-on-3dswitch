@@ -10,6 +10,7 @@
  * pixels lit, and a lit row is drawn in that copy.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <nds.h>
@@ -30,6 +31,8 @@
 
 static PrintConsole *con;
 static u16 *map, first, lit_first, bar_first;
+/* the font's characters, 1 where drawn, as lit_font() leaves them */
+static u16 *glyphs;
 /* the colour of each palette, from palette 1 */
 static u16 shown_rgb[16];
 static int colours;
@@ -54,6 +57,11 @@ static void lit_font(void)
 		gfx[i] = ink;
 		gfx[f->numChars * 16 + i] = lit;
 	}
+	/* the HUD and the map draw from a copy: the map takes the VRAM */
+	if (!glyphs)
+		glyphs = malloc(f->numChars * 32);
+	if (glyphs)
+		memcpy(glyphs, gfx, f->numChars * 32);
 	/* bar k: its first k columns lit (entry 1), the rest dark (3) */
 	bar_first = lit_first + f->numChars;
 	for (k = 0; k <= 8; k++) {
@@ -141,7 +149,7 @@ int page_bg(void)
 
 const u16 *page_glyph(char ch)
 {
-	return con->fontBgGfx + (cell(ch, 0, false) & 0x3FF) * 16;
+	return glyphs + ((cell(ch, 0, false) & 0x3FF) - first) * 16;
 }
 
 void page_clear(int from, int to)

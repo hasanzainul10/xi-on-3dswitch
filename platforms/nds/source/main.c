@@ -29,6 +29,7 @@
 #include "hud.h"
 #include "lines.h"
 #include "map.h"
+#include "mapview.h"
 #include "move.h"
 #include "net.h"
 #include "menu.h"
@@ -402,11 +403,17 @@ static void no_row(int k, struct row *r)
 }
 
 /* the tab shown on the bottom screen, and the tab row under it */
-static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
-		     int room, const char *near)
+static void draw_tab(struct xi_zone *z, int zone, int fps, int walk_ms, int cx,
+		     int cy, int room, const char *near)
 {
 	const char *hint = "A fight or talk  L/R target  Y chat  X menu";
 
+	mapview_show(tab_shown() == TAB_MAP && !chat_typing() &&
+		     !dialog_open());
+	if (mapview_shown()) {
+		mapview_draw(zone, z ? z->pos : NULL, z);
+		return;
+	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	if (dialog_open()) {
 		dialog_draw();
@@ -425,9 +432,6 @@ static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 	case TAB_PARTY:
 		page_list("Party", NULL, 0, 0, 0, no_row, "Not in a party.",
 			  NULL);
-		break;
-	case TAB_MAP:
-		page_list("Map", NULL, 0, 0, 0, no_row, "No map yet.", NULL);
 		break;
 	default:
 		draw_info(z, fps, walk_ms, cx, cy, room, near);
@@ -612,7 +616,8 @@ int main(void)
 		if (keysDown() || g_tab_dirty || !(frames & 15)) {
 			g_tab_dirty = 0;
 			near = npc_near(cx, cy, 24);
-			draw_tab(z, fps, (int)walk_ms, cx, cy, room, near);
+			draw_tab(z, zone, fps, (int)walk_ms, cx, cy, room,
+				 near);
 		}
 		cothread_yield_irq(IRQ_VBLANK);
 		npc_vblank();

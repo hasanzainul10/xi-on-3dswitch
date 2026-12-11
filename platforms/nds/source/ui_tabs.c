@@ -56,4 +56,6 @@ void tabs_draw(const char *hint)
 		page_text(TABS_Y, k * TAB_W, cell,
 			  lit ? 0xFFD870FFu : 0xC0C0C0FFu, lit);
 	}
+	/* the columns the tabs leave at the end */
+	page_text(TABS_Y, TABS * TAB_W, "  ", 0xC0C0C0FFu, false);
 }

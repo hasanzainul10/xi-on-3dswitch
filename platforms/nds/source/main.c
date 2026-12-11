@@ -71,6 +71,33 @@ static void setup_video(void)
  */
 static volatile int step;
 static volatile uint32_t loops;
+/* the milliseconds each step took, summed, for the log */
+#define STEPS 13
+static uint32_t step_ms[STEPS];
+static uint64_t step_at;
+
+/* the step begun: the last one's time added to its sum */
+static void step_to(int next)
+{
+	uint64_t now = xi_ms();
+
+	step_ms[step] += (uint32_t)(now - step_at);
+	step_at = now;
+	step = next;
+}
+
+/* the sums to the log, and begun again */
+static void log_steps(void)
+{
+	char line[160];
+	int i, n = 0;
+
+	for (i = 1; i < STEPS; i++)
+		n += snprintf(line + n, sizeof(line) - n, " %d:%lu", i,
+			      (unsigned long)step_ms[i]);
+	log_line("ms a step:%s\n", line);
+	memset(step_ms, 0, sizeof(step_ms));
+}
 
 static void watch(void)
 {
@@ -640,7 +667,7 @@ int main(void)
 		const char *near;
 
 		loops++;
-		step = 1;
+		step_to(1);
 		gear_frame();
 		before = now;
 		now = xi_ms();
@@ -651,9 +678,11 @@ int main(void)
 			fps = shown;
 			shown = 0;
 			second = now;
-			if (++seconds % 10 == 0)
+			if (++seconds % 10 == 0) {
 				log_line("%d fps, %d KB in one piece free\n",
 					 fps, largest_free_kb());
+				log_steps();
+			}
 		}
 		shown++;
 		dt = (float)(now - before) / 1000;
@@ -682,10 +711,10 @@ int main(void)
 
 			if (down & KEY_START && !chat_typing())
 				xi_zone_logout(z);
-			step = 2;
+			step_to(2);
 			if (!net_poll())
 				stop("The zone ended");
-			step = 3;
+			step_to(3);
 			if (z->zone && z->zone != zone) {
 				zone = z->zone;
 				open_zone(zone);
@@ -693,10 +722,10 @@ int main(void)
 			if (z->logged_in) {
 				uint64_t t = xi_ms();
 
-				step = 4;
+				step_to(4);
 				went = walk(z, held, dt);
 				walk_ms = xi_ms() - t;
-				step = 5;
+				step_to(5);
 				lines_check(z);
 				chat_poll(z);
 				battle_poll(z);
@@ -704,7 +733,7 @@ int main(void)
 				death_poll(z);
 				macro_tick(z);
 			}
-			step = 6;
+			step_to(6);
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
@@ -713,7 +742,7 @@ int main(void)
 			scroll(held, &cx, &cy);
 		}
 
-		step = 7;
+		step_to(7);
 		changed = map_show_room(room);
 		zoom = zoom_toward(zoom, room ? INDOOR_ZOOM : 256);
 		if (room && dark < 12)
@@ -723,9 +752,9 @@ int main(void)
 		x = cx - (SCREEN_WIDTH << 7) / zoom;
 		y = cy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);
-		step = 8;
+		step_to(8);
 		npc_draw(x, y, zoom, changed);
-		step = 9;
+		step_to(9);
 		if (!z)
 			draw_cross();
 		if (z)
@@ -737,14 +766,14 @@ int main(void)
 		frames++;
 		if (keysDown() || g_tab_dirty || !(frames & 15)) {
 			g_tab_dirty = 0;
-			step = 10;
+			step_to(10);
 			near = npc_near(cx, cy, 24);
 			draw_tab(z, zone, fps, (int)walk_ms, cx, cy, room,
 				 near);
 		}
-		step = 11;
+		step_to(11);
 		cothread_yield_irq(IRQ_VBLANK);
-		step = 12;
+		step_to(12);
 		npc_vblank();
 		map_vblank();
 		hud_vblank();

@@ -2184,9 +2184,13 @@ static void read_place(struct xi_zone *z, const uint8_t *m, size_t n)
 	e->yaw = (float)m[23] * 6.2831853f / 256.0f;
 }
 
+/*
+ * The packet buffers are static, not on the stack: the DS's stack is 16
+ * KB. xinet runs on one thread on every client.
+ */
 static int take(struct xi_zone *z, uint8_t *p, size_t n)
 {
-	uint8_t body[8192];
+	static uint8_t body[8192];
 	uint16_t id = rd16(p);
 	uint32_t nbits;
 	long len;
@@ -2490,7 +2494,7 @@ int xi_zone_start(struct xi_zone *z, const struct xi_login *l,
 
 int xi_zone_poll(struct xi_zone *z, int wait_ms)
 {
-	uint8_t p[RECV_MOST];
+	static uint8_t p[RECV_MOST];
 	uint64_t until = xi_ms() + wait_ms;
 	long n;
 

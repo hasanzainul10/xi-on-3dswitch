@@ -880,6 +880,7 @@ int main(void)
 			dark++;
 		else if (!room && dark > 0)
 			dark--;
+		map_player(cx, cy);
 		x = vx - (SCREEN_WIDTH << 7) / zoom;
 		y = vy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);
@@ -888,6 +889,7 @@ int main(void)
 		if (!z)
 			demo_effects(cx, cy);
 		fx_draw(z && z->logged_in ? z : NULL, x, y);
+		map_flush();
 		step_to(9);
 		if (z)
 			hud_online(z, layer);

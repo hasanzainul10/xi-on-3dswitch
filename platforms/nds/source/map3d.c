@@ -15,23 +15,37 @@
 
 #define CHUNK 256
 #define HEAD 16
-#define ENTRY 20
-#define VIEW_HEAD 40
+#define ENTRY 24
+#define VIEW_HEAD 48
+/* a list's kind, and a chunk's roof cover: a bit a cell of CELL pixels */
+#define KIND_ROOF 1
+#define CELL 8
+#define CELLS (CHUNK / CELL)
+#define COVER (4 + CELLS * CELLS / 8)
+/* the frames the player is out from under roofs before they show again */
+#define ROOFS_BACK 20
 #define MAX_VIEWS 4
+/* polygon ids: a sprite's, and the see-through copy's, which must differ */
+#define SPRITE_ID 3
+#define GHOST_ID 4
 /* chunks loaded at once, and how far past the screen a chunk is drawn */
 #define CACHE 32
 #define MARGIN 128
 /* how far in front of and behind the view's middle the camera sees */
 #define DEPTH_RANGE 4096
-/* texture memory, banks A to D in LCD mode */
+/*
+ * texture memory, banks A to D in LCD mode: the map's textures fill A to
+ * C, and D is the characters' (npc.c)
+ */
 #define TEXTURE_LCD ((uint16_t *)0x06800000)
-#define TEXTURE_BYTES (512 * 1024)
+#define TEXTURE_BYTES (384 * 1024)
 #define COPY_STEP 4096
 
 struct entry {
 	int16_t col, row;
 	int32_t depth;
 	uint32_t at, n, whole;
+	uint8_t kind;
 };
 
 static char path[96];
@@ -42,7 +56,7 @@ struct view {
 	int turn;
 	int16_t axes[9];
 	int32_t origin[2];
-	uint32_t chunks, at;
+	uint32_t chunks, at, roofed, roofs_at;
 };
 
 static struct view views[MAX_VIEWS];
@@ -51,6 +65,12 @@ static int nviews, scale;
 static int shown, turned;
 static struct entry *entries;
 static int nentries;
+/* the view's chunks with roofs: COVER bytes each, by row then column */
+static uint8_t *cover;
+static int ncover;
+/* whether the roofs are drawn, and frames since the player left them */
+static bool roofs = true;
+static int out_from_under;
 static uint32_t lists_at;
 static bool on;
 /* a loaded list, and the frame it was last drawn in */
@@ -60,6 +80,9 @@ static struct {
 	uint32_t drawn;
 } cache[CACHE];
 static uint32_t frame;
+/* the last view's corner and middle depth, which sprites are drawn by */
+static int at_x, at_y;
+static int32_t at_depth;
 /* the entry the last view wanted and did not have, or -1 */
 static int wanted = -1;
 
@@ -106,6 +129,7 @@ void map3d_close(void)
 	entries = NULL;
 	nentries = 0;
 	REG_DISPCNT &= ~(ENABLE_3D | DISPLAY_BG0_ACTIVE);
+	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
 	vramSetPrimaryBanks(VRAM_A_MAIN_BG_0x06000000,
 			    VRAM_B_MAIN_BG_0x06020000,
 			    VRAM_C_MAIN_BG_0x06040000,
@@ -154,6 +178,7 @@ static void start_3d(void)
 	}
 	REG_BG0CNT = BG_PRIORITY(3);
 	REG_DISPCNT |= ENABLE_3D | DISPLAY_BG0_ACTIVE;
+	vramSetBankF(VRAM_F_TEX_PALETTE);
 }
 
 /* Reads view v's chunk table: it is the one drawn from now on. */
@@ -167,6 +192,9 @@ static int use_view(int v)
 	free(entries);
 	entries = NULL;
 	nentries = 0;
+	free(cover);
+	cover = NULL;
+	ncover = 0;
 	table = malloc((size_t)w->chunks * ENTRY);
 	entries = malloc(sizeof(*entries) * w->chunks);
 	if (!table || !entries || read_at(w->at, w->chunks * ENTRY, table)) {
@@ -187,9 +215,13 @@ static int use_view(int v)
 		entries[i].at = u32_at(p + 8);
 		entries[i].n = u32_at(p + 12);
 		entries[i].whole = u32_at(p + 16);
+		entries[i].kind = p[20];
 	}
 	free(table);
 	lists_at = w->at + w->chunks * ENTRY;
+	cover = w->roofed ? malloc((size_t)w->roofed * COVER) : NULL;
+	if (cover && !read_at(w->roofs_at, w->roofed * COVER, cover))
+		ncover = (int)w->roofed;
 	shown = v;
 	wanted = -1;
 	return 0;
@@ -206,7 +238,7 @@ int map3d_open(const char *dir)
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
 	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 2) {
+	    s16_at(head + 4) != 3) {
 		if (file)
 			fclose(file);
 		file = NULL;
@@ -231,6 +263,8 @@ int map3d_open(const char *dir)
 		w->origin[1] = (int32_t)u32_at(at + 26);
 		w->chunks = u32_at(at + 30);
 		w->at = u32_at(at + 34);
+		w->roofed = u32_at(at + 38);
+		w->roofs_at = u32_at(at + 42);
 	}
 	if (!nviews || use_view(turned % nviews) || load_textures(tex_bytes)) {
 		log_line("%s: did not open\n", path);
@@ -363,6 +397,8 @@ void map3d_view(int x, int y)
 		     i++) {
 			int dx, dy;
 
+			if (entries[i].kind == KIND_ROOF && !roofs)
+				continue;
 			c = cached(i);
 			if (c >= 0) {
 				draw(c, x, y, depth);
@@ -377,7 +413,89 @@ void map3d_view(int x, int y)
 		}
 	}
 	wanted = best;
-	glFlush(0);
+	at_x = x;
+	at_y = y;
+	at_depth = depth;
+}
+
+/* Whether a roof shows over map pixel (x, y) in the view. */
+static bool covered(int x, int y)
+{
+	int col = x >> 8, row = y >> 8, lo = 0, hi = ncover, k;
+
+	if (x < 0 || y < 0)
+		return false;
+	while (lo < hi) {
+		int mid = (lo + hi) / 2;
+		const uint8_t *c = cover + mid * COVER;
+		int r = s16_at(c + 2), cc = s16_at(c);
+
+		if (r < row || (r == row && cc < col))
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	if (lo == ncover || s16_at(cover + lo * COVER) != col ||
+	    s16_at(cover + lo * COVER + 2) != row)
+		return false;
+	k = ((y & (CHUNK - 1)) / CELL) * CELLS + (x & (CHUNK - 1)) / CELL;
+	return cover[lo * COVER + 4 + (k >> 3)] >> (k & 7) & 1;
+}
+
+void map3d_player(int x, int y)
+{
+	if (covered(x, y)) {
+		roofs = false;
+		out_from_under = 0;
+	} else if (!roofs && ++out_from_under >= ROOFS_BACK) {
+		roofs = true;
+	}
+}
+
+void map3d_flush(void)
+{
+	if (on)
+		glFlush(0);
+}
+
+void map3d_sprite(const struct map3d_sprite *s)
+{
+	/* rows from the top, the feet and the bottom, and their depths */
+	int ys[3] = { s->top, s->top + s->feet, s->top + s->h };
+	int32_t ds[3] = { s->depth - s->feet * s->rise / 256,
+			  s->depth,
+			  s->depth - (s->h - s->feet) * s->fall / 256 };
+	int x0 = (s->left - at_x) * 16, x1 = (s->left + s->w - at_x) * 16;
+	int u0 = s->flip ? s->w : 0, u1 = s->flip ? 0 : s->w;
+	int i;
+
+	if (!on)
+		return;
+	glPushMatrix();
+	glScalef32(inttof32(256), inttof32(256), inttof32(-256));
+	GFX_POLY_FORMAT = POLY_ALPHA(s->alpha) | POLY_CULL_NONE |
+			  POLY_ID(s->alpha == 31 ? SPRITE_ID : GHOST_ID);
+	GFX_TEX_FORMAT = s->texture;
+	GFX_PAL_FORMAT = s->palette;
+	glColor3b(255, 255, 255);
+	glBegin(GL_QUADS);
+	for (i = 0; i < 2; i++) {
+		int y0 = (ys[i] - at_y) * 16, y1 = (ys[i + 1] - at_y) * 16;
+		int z0 = (ds[i] - at_depth) * 16;
+		int z1 = (ds[i + 1] - at_depth) * 16;
+		int t0 = (ys[i] - s->top) << 4, t1 = (ys[i + 1] - s->top) << 4;
+
+		glTexCoord2t16(u0 << 4, t0);
+		glVertex3v16(x0, y0, z0);
+		glTexCoord2t16(u1 << 4, t0);
+		glVertex3v16(x1, y0, z0);
+		glTexCoord2t16(u1 << 4, t1);
+		glVertex3v16(x1, y1, z1);
+		glTexCoord2t16(u0 << 4, t1);
+		glVertex3v16(x0, y1, z1);
+	}
+	glEnd();
+	glPopMatrix(1);
 }
 
 bool map3d_work(void)

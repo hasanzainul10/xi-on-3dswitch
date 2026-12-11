@@ -699,6 +699,23 @@ bool map_turn(int step, int *x, int *y, int32_t ground)
 	return true;
 }
 
+bool map_is_3d(void)
+{
+	return three_d;
+}
+
+void map_player(int x, int y)
+{
+	if (three_d)
+		map3d_player(x, y);
+}
+
+void map_flush(void)
+{
+	if (three_d)
+		map3d_flush();
+}
+
 int map_turns(void)
 {
 	return three_d ? map3d_shown() : 0;

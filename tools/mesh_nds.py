@@ -4,10 +4,11 @@ as ready display lists, and its textures shrunk to fit the DS.
   py -3.12 tools/mesh_nds.py <zone dump .xizd> <navmesh .nav> <map.json>
       --out <dir> [--npcs <npc_list.sql> --places <places.tsv> --zone N]
 
-With --cut, it leaves out what is more than the map's cut above the
-floor under it, as the 2D map's rooms do, and clips a triangle across
-that height at it. Without, roofs are kept, as the 2D map's roof layer
-shows them.
+As the 2D map, it splits the zone at the map's cut above the floor, a
+triangle across that height clipped at it: what is over it is roofs.
+Each chunk has a list for its ground, what shows once the roofs are
+gone, and one for its roofs, so the client can leave them out where the
+player is under one.
 
 The map's camera (tools/map_nds.py) is orthographic, and turns only by
 whole views: --turns gives each view's turn. Within a view, whether a
@@ -22,21 +23,26 @@ that the client sends with glCallList(). Its map's pixel (0, 0) is the
 corner of what it shows, as the 2D map's origin is.
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 2), how many views (u16), how many textures
+  "XN3D", version (u16, 3), how many views (u16), how many textures
   (u16), the scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes
   (u32), then the textures, each a DS direct colour picture (BGR555
   with the top bit set where the texel shows) one after another from
   texture memory's start, then for each view, VIEW_HEAD bytes:
     its turn (u16, degrees), 0 (u16), the camera's right, up and forward
     (9 x s16, 4.12 fixed), pixel (0, 0)'s place (2 x s32, as the 2D
-    map's), how many chunks (u32), where its chunks start (u32, from the
-    file's start), 0 (u16)
+    map's, whole chunks), how many chunks (u32), where its chunks start
+    (u32, from the file's start), how many chunks with roofs (u32),
+    where they start (u32), 0 (u16)
   then each view's chunks: for each, by row then column,
     column, row (s16 each), its middle's depth (s32, pixels along the
     camera's forward), where its list starts past the view's chunks
-    (u32), its bytes packed (u32) and unpacked (u32)
+    (u32), its bytes packed (u32) and unpacked (u32), its kind (u32:
+    GROUND or ROOF)
   then that view's lists, LZ11 (tools/lz11.py). Unpacked, a list is its
-  length in words (u32), then the words.
+  length in words (u32), then the words. Then its chunks with roofs, by
+  row then column: column, row (s16 each), then a bit for each
+  ROOF_CELL square cell, row by row, the low bit first: 1 where a roof
+  shows.
 
 A list's vertices are in pixels from its chunk's middle, 16 a pixel
 (VTX_16), with depth along the camera's forward. The client places a
@@ -62,15 +68,21 @@ import sprite_nds
 # for the triangles that show
 SUPERSAMPLE = 2
 TILE = 4096
-# texture memory: banks A to D
-TEXTURE_BYTES = 512 * 1024
+# texture memory: banks A to C, as D holds the characters' (npc.c)
+TEXTURE_BYTES = 384 * 1024
 TEXTURE_SMALLEST, TEXTURE_LARGEST = 8, 256
 # a texture shrinks by this much first, then the largest halve until
 # they all fit
 TEXTURE_SHRINK = 2
 CHUNK = 256
-# a view's head in mesh.bin
-VIEW_HEAD = 40
+# where a roof hides the ground is kept a cell of this many pixels a side
+ROOF_CELL = 8
+CELLS = CHUNK // ROOF_CELL
+# a list's kind: the ground, or what is over the cut
+GROUND, ROOF = 0, 1
+# a view's head in mesh.bin, and a chunk's entry
+VIEW_HEAD = 48
+ENTRY = 24
 # a chunk's triangles are split by depth into bands this deep (pixels),
 # each with its own middle, so all fit VTX_16
 DEPTH_BAND = 1024
@@ -127,23 +139,21 @@ def parse_args(argv=None):
     ap.add_argument('--npcs', help='as tools/map_nds.py')
     ap.add_argument('--places', help='as tools/map_nds.py')
     ap.add_argument('--zone', type=int)
-    ap.add_argument('--cut', action='store_true',
-                    help="leave out what is over the map's cut")
     ap.add_argument('--turns', default='45,135,225,315',
                     help="the camera's turns (degrees clockwise from north), "
                     'a view each')
     return ap.parse_args(argv)
 
 
-def clip_low(points, heights, cut):
+def clip_side(points, heights, cut, low):
     """The polygon of a triangle's corners points (3, k), each a place
-    and what goes with it, that is at most cut above the floor, as
-    Sutherland and Hodgman clip it."""
+    and what goes with it, that is at most cut above the floor (low) or
+    over it, as Sutherland and Hodgman clip it."""
     out = []
     for i in range(3):
         a, b = points[i], points[(i + 1) % 3]
         ha, hb = heights[i], heights[(i + 1) % 3]
-        if ha <= cut:
+        if (ha <= cut) == low:
             out.append(a)
         if (ha <= cut) != (hb <= cut):
             t = (cut - ha) / (hb - ha)
@@ -151,35 +161,40 @@ def clip_low(points, heights, cut):
     return out
 
 
-def cut_triangles(zone, floors, cut):
-    """The zone's triangles with what is above the cut left out."""
+def split_triangles(zone, floors, cut):
+    """The zone's triangles, those across the cut split at it, and which
+    of them are over it: roofs."""
     corners, uv, col, tex, mat = zone
     heights = floors.height_over(corners[..., 0], corners[..., 1],
                                  corners[..., 2])
     low = heights <= cut
-    whole = low.all(axis=1)
-    across = low.any(axis=1) & ~whole
+    whole = low.all(axis=1) | (~low).all(axis=1)
     keep = [arr[whole] for arr in zone]
+    high = [(~low[whole]).all(axis=1)]
     added = [[] for _ in zone]
-    for i in np.flatnonzero(across):
+    for i in np.flatnonzero(~whole):
         points = np.concatenate([corners[i], uv[i], col[i]], axis=1)
-        poly = clip_low(points, heights[i], cut)
-        for k in range(1, len(poly) - 1):
-            tri = np.array([poly[0], poly[k], poly[k + 1]])
-            added[0].append(tri[:, :3])
-            added[1].append(tri[:, 3:5])
-            added[2].append(tri[:, 5:9])
-            added[3].append(tex[i])
-            added[4].append(mat[i])
+        for side in (True, False):
+            poly = clip_side(points, heights[i], cut, side)
+            for k in range(1, len(poly) - 1):
+                tri = np.array([poly[0], poly[k], poly[k + 1]])
+                added[0].append(tri[:, :3])
+                added[1].append(tri[:, 3:5])
+                added[2].append(tri[:, 5:9])
+                added[3].append(tex[i])
+                added[4].append(mat[i])
+                high.append(np.array([not side]))
     if added[0]:
         keep = [np.concatenate([k, np.array(a)]) for k, a in zip(keep, added)]
-    return keep
+    return keep, np.concatenate(high)
 
 
-def seen_triangles(corners, blended, basis, scale):
+def seen_triangles(corners, blended, basis, scale, roof=None):
     """Which triangles cover a pixel, SUPERSAMPLE times as fine. The
     blended ones are looked for over the opaque ones, which they do not
-    hide."""
+    hide. With roof, which triangles are roofs, also the ROOF_CELL map
+    pixel cells (column, row, from the map's 0, 0 without an origin)
+    where an opaque roof shows."""
     ctx, _ = gpu_raster.context()
     prog = ctx.program(vertex_shader=VISIBLE_VS, fragment_shader=VISIBLE_FS)
     right, up, forward = basis
@@ -201,6 +216,7 @@ def seen_triangles(corners, blended, basis, scale):
         vbo = ctx.buffer(corners[order].astype('f4').tobytes())
         arrays.append(ctx.vertex_array(prog, [(vbo, '3f', 'place')]))
     seen = np.zeros(len(corners), bool)
+    cells = set()
     zero = np.zeros(TILE * TILE, np.uint32).tobytes()
     ctx.enable(moderngl.DEPTH_TEST)
     for ty in np.arange(sy.min(), sy.max(), TILE):
@@ -216,8 +232,23 @@ def seen_triangles(corners, blended, basis, scale):
                 vao.render(moderngl.TRIANGLES)
                 got = np.frombuffer(ids.read(), np.uint32)
                 seen[order[np.unique(got[got > 0]) - 1]] = True
+                if roof is not None and k == 0:
+                    cells |= roof_cells(got, order, roof, tx, ty)
             fbo.depth_mask = True
-    return seen
+    return (seen, cells) if roof is not None else seen
+
+
+def roof_cells(got, order, roof, tx, ty):
+    """The cells of a tile drawn from (tx, ty) where a roof shows."""
+    img = got.reshape(TILE, TILE)[::-1]
+    shown = img > 0
+    is_roof = np.zeros(img.shape, bool)
+    is_roof[shown] = roof[order[img[shown] - 1]]
+    rows, cols = np.nonzero(is_roof)
+    step = ROOF_CELL * SUPERSAMPLE
+    cx = np.floor((cols + tx) / step).astype(np.int64)
+    cy = np.floor((rows + ty) / step).astype(np.int64)
+    return set(zip(cx.tolist(), cy.tolist()))
 
 
 def ds_sizes(raw, areas=None):
@@ -333,14 +364,15 @@ def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
     return struct.pack(f'<I{len(words)}I', len(words), *words)
 
 
-def view_lists(kept, turn, pitch, scale, params, sizes):
-    """One view's axes, origin and chunks: (column, row, depth, packed
-    list, its unpacked size) each."""
-    corners, uv, colours, tex, alpha31 = kept
+def view_lists(kept, cover, turn, pitch, scale, params, sizes):
+    """One view's axes, origin, chunks (column, row, depth, kind, packed
+    list, its unpacked size each) and roof cover ({(column, row): bits})."""
+    corners, uv, colours, tex, alpha31, kinds = kept
     right, up, forward = sprite_nds.camera_basis(pitch, turn)
     sx = corners @ right * scale
     sy = -(corners @ up) * scale
-    origin = (int(np.floor(sx.min())), int(np.floor(sy.min())))
+    origin = (int(np.floor(sx.min() / CHUNK)) * CHUNK,
+              int(np.floor(sy.min() / CHUNK)) * CHUNK)
     sx -= origin[0]
     sy -= origin[1]
     sz = corners @ forward * scale
@@ -348,10 +380,10 @@ def view_lists(kept, turn, pitch, scale, params, sizes):
     cell_row = np.floor(sy.mean(axis=1) / CHUNK).astype(int)
     band = np.floor(sz.mean(axis=1) / DEPTH_BAND).astype(int)
     cells = {}
-    for i, key in enumerate(zip(cell_row, cell_col, band)):
+    for i, key in enumerate(zip(cell_row, cell_col, band, kinds)):
         cells.setdefault(key, []).append(i)
     chunks, dropped = [], 0
-    for (row, column, _), tris in sorted(cells.items()):
+    for (row, column, _, kind), tris in sorted(cells.items()):
         tris = np.array(tris)
         depth = int(np.median(sz[tris]))
         place = np.stack([(sx[tris] - column * CHUNK - CHUNK // 2),
@@ -363,13 +395,45 @@ def view_lists(kept, turn, pitch, scale, params, sizes):
         tris, place = tris[fits], place[fits]
         data = chunk_list(tris, place, uv[tris], colours[tris],
                           alpha31[tris], tex[tris], params, sizes)
-        chunks.append((column, row, depth, lz11.compress(data), len(data)))
+        chunks.append((column, row, depth, int(kind), lz11.compress(data),
+                       len(data)))
+    roofs = {}
+    for cx, cy in cover:
+        rx, ry = cx - origin[0] // ROOF_CELL, cy - origin[1] // ROOF_CELL
+        bits = roofs.setdefault((rx // CELLS, ry // CELLS),
+                                bytearray(CELLS * CELLS // 8))
+        k = (ry % CELLS) * CELLS + rx % CELLS
+        bits[k >> 3] |= 1 << (k & 7)
     axes = [fixed12(v) for v in (*right, *up, *forward)]
-    return axes, origin, chunks, dropped
+    return axes, origin, chunks, roofs, dropped
 
 
 def fixed12(v):
     return max(-32768, min(32767, int(round(v * 4096))))
+
+
+def views_seen(zone, high, alpha31, turns, pitch, scale):
+    """For each view, the triangles it keeps and where roofs show. The
+    ground is what shows once the roofs are gone, with what shows over
+    it; the roofs, what shows of them."""
+    corners, _, _, _, mat = zone
+    blended = (mat & map_nds.BLENDED) != 0
+    low = np.flatnonzero(~high)
+    keeps, covers = [], []
+    for turn in turns:
+        basis = sprite_nds.camera_basis(pitch, turn)
+        seen, cover = seen_triangles(corners, blended, basis, scale,
+                                     roof=high & ~blended)
+        under = np.zeros(len(corners), bool)
+        under[low] = seen_triangles(corners[low], blended[low], basis, scale)
+        keep = (seen | under) & (alpha31 > 0)
+        keep &= ~high | seen
+        keeps.append(keep)
+        covers.append(cover)
+        print(f'turn {turn:g}: {int((keep & ~high).sum())} ground and '
+              f'{int((keep & high).sum())} roof triangles, {len(cover)} '
+              'roof cells', flush=True)
+    return keeps, covers
 
 
 def main(argv=None):
@@ -380,10 +444,9 @@ def main(argv=None):
     turns = [float(t) for t in args.turns.split(',')]
     corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump)
     lit = col[..., :3].max(axis=(1, 2)) > 0
-    total = int(lit.sum())
-    zone = (corners[lit], uv[lit], col[lit], tex[lit], mat[lit])
-    if args.cut:
-        zone = cut_triangles(zone, map_nds.floors_of(args), info['cut'])
+    zone, high = split_triangles(
+        (corners[lit], uv[lit], col[lit], tex[lit], mat[lit]),
+        map_nds.floors_of(args), info['cut'])
     corners, uv, col, tex, mat = zone
     blended = (mat & map_nds.BLENDED) != 0
     # a blended ground layer shows as much as its vertices' alpha, four
@@ -391,13 +454,9 @@ def main(argv=None):
     alpha = np.where(blended, np.clip(col[..., 3].mean(axis=1) * 4 / 255,
                                       0, 1), 1.0)
     alpha31 = np.rint(alpha * 31).astype(int)
-    keeps = []
-    for turn in turns:
-        basis = sprite_nds.camera_basis(pitch, turn)
-        keep = seen_triangles(corners, blended, basis, scale) & (alpha31 > 0)
-        keeps.append(keep)
-        print(f'turn {turn:g}: {int(keep.sum())} seen', flush=True)
-    print(f'{total} triangles, {len(corners)} after the cut', flush=True)
+    print(f'{int(lit.sum())} triangles, {len(corners)} split at the cut',
+          flush=True)
+    keeps, covers = views_seen(zone, high, alpha31, turns, pitch, scale)
     any_view = np.any(keeps, axis=0)
     mats_of = {}
     for t, m in zip(tex[any_view], mat[any_view]):
@@ -419,37 +478,44 @@ def main(argv=None):
     # the DS's 31 leaves them as they are
     col5 = np.clip(np.rint(col[..., :3] / 128 * 31), 0, 31).astype(int)
     colours = col5[..., 0] | col5[..., 1] << 5 | col5[..., 2] << 10
+    kinds = np.where(high, ROOF, GROUND)
     views = []
-    for turn, keep in zip(turns, keeps):
+    for turn, keep, cover in zip(turns, keeps, covers):
         kept = (corners[keep], uv[keep], colours[keep], tex[keep],
-                alpha31[keep])
-        axes, origin, chunks, dropped = view_lists(kept, turn, pitch, scale,
-                                                   params, sizes)
-        packed = sum(len(c[3]) for c in chunks)
+                alpha31[keep], kinds[keep])
+        axes, origin, chunks, roofs, dropped = view_lists(
+            kept, cover, turn, pitch, scale, params, sizes)
+        packed = sum(len(c[4]) for c in chunks)
         print(f'turn {turn:g}: {len(chunks)} chunks, {packed >> 10} KB, '
-              f'{dropped} too far from their chunk', flush=True)
-        views.append((turn, axes, origin, chunks))
+              f'{len(roofs)} with roofs, {dropped} too far from their '
+              'chunk', flush=True)
+        views.append((turn, axes, origin, chunks, roofs))
     write_mesh(args.out, scale, blob, len(sizes), views)
 
 
 def write_mesh(out, scale, blob, ntex, views):
-    head = struct.pack('<4sHHHHI', b'XN3D', 2, len(views), ntex,
+    head = struct.pack('<4sHHHHI', b'XN3D', 3, len(views), ntex,
                        fixed8(scale), len(blob))
     at = len(head) + len(blob) + VIEW_HEAD * len(views)
     view_heads, bodies = [], []
-    for turn, axes, origin, chunks in views:
-        view_heads.append(struct.pack('<HH9h2iII', int(round(turn)) % 360, 0,
-                                      *axes, *origin, len(chunks), at) +
-                          bytes(2))
+    for turn, axes, origin, chunks, roofs in views:
         rows, lists, offset = [], [], 0
-        for column, row, depth, packed, whole in chunks:
-            rows.append(struct.pack('<2hiIII', column, row, depth, offset,
-                                    len(packed), whole))
+        for column, row, depth, kind, packed, whole in chunks:
+            rows.append(struct.pack('<2hiIIII', column, row, depth, offset,
+                                    len(packed), whole, kind))
             lists.append(packed)
             offset += len(packed)
+        cover = b''.join(struct.pack('<2h', c, r) + bytes(bits)
+                         for (c, r), bits in sorted(
+                             roofs.items(), key=lambda kv: (kv[0][1],
+                                                            kv[0][0])))
         body = b''.join(rows) + b''.join(lists)
-        bodies.append(body)
-        at += len(body)
+        view_heads.append(struct.pack('<HH9h2iIIII', int(round(turn)) % 360,
+                                      0, *axes, *origin, len(chunks), at,
+                                      len(roofs), at + len(body)) +
+                          bytes(2))
+        bodies.append(body + cover)
+        at += len(body) + len(cover)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, 'mesh.bin'), 'wb') as f:
         f.write(head + blob + b''.join(view_heads) + b''.join(bodies))

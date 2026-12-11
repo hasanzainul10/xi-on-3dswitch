@@ -28,6 +28,7 @@
 #include "pak.h"
 #include "lz11.h"
 #include "map.h"
+#include "map3d.h"
 #include "motion.h"
 #include "npc.h"
 
@@ -80,6 +81,16 @@
 #define LISTED 0x80000000u
 /* how far behind the map a pixel may be and still show, in 1/16 yalm */
 #define SLACK 5
+/*
+ * With a 3D map, each slot's picture is a 256-colour texture in bank D,
+ * texture slot 3, a 128 x 64 one's room each, its palette at its slot in
+ * bank F. The player's see-through copy is drawn this much nearer.
+ */
+#define TEX_BASE 0x60000
+#define TEX_SLOT (SIZE * SIZE * WIDEST)
+#define TEX_256 4
+#define GHOST_NEARER 1024
+#define GHOST_ALPHA 10
 /*
  * How much nearer each sprite row above the feet is, in 1/256 of 1/16
  * yalm: tan(30 degrees), the camera's pitch, over 16 pixels a yalm,
@@ -149,6 +160,9 @@ static uint32_t ghost_id;
 /* the ghost's tiles, as the player's slot was last drawn */
 static uint16_t ghost[FRAME / 2];
 static bool ghost_any;
+/* with a 3D map: the slots' textures, and which ones VRAM is to take */
+static uint8_t tex3d[SHOWN][TEX_SLOT];
+static uint16_t tex_dirty;
 
 static int u16_at(const uint8_t *p)
 {
@@ -576,6 +590,59 @@ static bool draw_dressed(int slot, const struct npc *n, int frame, int facing)
 	return true;
 }
 
+/*
+ * Draws a character into a slot's texture and palette, for a 3D map: as
+ * a picture is, row by row, a byte a pixel.
+ */
+static void draw_texture(int slot, const struct npc *n, int frame)
+{
+	static const uint8_t drawn[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
+	static uint8_t pix[PICTURE * WIDEST];
+	uint8_t *tex = tex3d[slot];
+	const struct cached *c;
+	int i;
+
+	memset(tex, 0, TEX_SLOT);
+	tex_dirty |= 1 << slot;
+	ext_dirty = true;
+	if (n->dressed && frame >= 0 &&
+	    gear_draw(&n->look, n->motion, frame, drawn[n->facing & 7], tex,
+		      ext_pal[slot]))
+		return;
+	c = sprite_file(n->sprite);
+	if (!c || frame < 0 || c->cols != n->cols ||
+	    !picture(c, n->motion, frame, drawn[n->facing & 7], pix))
+		return;
+	for (i = 0; i < 16; i++)
+		ext_pal[slot][i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
+	for (i = 0; i < SIZE * SIZE * n->cols; i++)
+		tex[i] = (pix[i / 2] >> ((i & 1) * 4)) & 15;
+}
+
+/* Stands a character in the 3D map, from its slot's texture. */
+static void stand(int slot, const struct npc *n, bool ghostly)
+{
+	int w = SIZE * n->cols;
+	struct map3d_sprite s = {
+		.left = n->x - w / 2,
+		.top = n->y - n->feet,
+		.w = w,
+		.h = SIZE,
+		.feet = n->feet,
+		.depth = n->depth - SLACK - (ghostly ? GHOST_NEARER : 0),
+		.rise = ROW_NEARER,
+		.fall = FLOOR_NEARER,
+		.texture = (TEX_BASE + slot * TEX_SLOT) >> 3 |
+			   (n->cols == 2 ? 4 : 3) << 20 | 3 << 23 |
+			   TEX_256 << 26 | 1 << 29,
+		.palette = slot * 256 * 2 / 16,
+		.flip = n->facing >= DRAWN,
+		.alpha = ghostly ? GHOST_ALPHA : 31,
+	};
+
+	map3d_sprite(&s);
+}
+
 /* Draws a character into a sprite slot's tiles and palette. */
 static void draw_slot(int slot, const struct npc *n, int frame)
 {
@@ -750,6 +817,7 @@ void npc_draw(int x, int y, int zoom, bool remask)
 {
 	int seen[SHOWN], nseen = 0, total, i, j, p, o = 0, ghost_k = -1;
 	struct npc *ghost_n = NULL;
+	bool three_d = map_is_3d();
 	int w = (SCREEN_WIDTH << 8) / zoom, h = (SCREEN_HEIGHT << 8) / zoom;
 
 	view_x = x;
@@ -800,13 +868,16 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			slots[k].sprite = -1;
 		}
 		s = &slots[k];
-		if (remask || s->x != n->x || s->y != n->y ||
+		if ((!three_d && (remask || s->x != n->x || s->y != n->y)) ||
 		    s->sprite != n->sprite || s->facing != n->facing ||
 		    s->motion != n->motion || s->frame != frame ||
 		    s->dressed != n->dressed ||
 		    (n->dressed &&
 		     memcmp(&s->look, &n->look, sizeof(n->look)))) {
-			draw_slot(k, n, frame);
+			if (three_d)
+				draw_texture(k, n, frame);
+			else
+				draw_slot(k, n, frame);
 			s->x = n->x;
 			s->y = n->y;
 			s->sprite = n->sprite;
@@ -815,6 +886,12 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			s->frame = frame;
 			s->dressed = n->dressed;
 			s->look = n->look;
+		}
+		if (three_d) {
+			stand(k, n, false);
+			if (n->id == ghost_id)
+				stand(k, n, true);
+			continue;
 		}
 		for (p = 0; p < n->cols; p++)
 			place(o++, k, k, n, p, x, y, zoom);
@@ -838,15 +915,29 @@ void npc_draw(int x, int y, int zoom, bool remask)
 void npc_vblank(void)
 {
 	const uint16_t *from = &ext_pal[0][0];
+	bool three_d = map_is_3d();
 	int i;
 
+	if (tex_dirty && three_d) {
+		/* in the vertical blank, before the 3D engine reads them */
+		vramSetBankD(VRAM_D_LCD);
+		for (i = 0; i < SHOWN; i++) {
+			if (!(tex_dirty & 1 << i))
+				continue;
+			DC_FlushRange(tex3d[i], TEX_SLOT);
+			dmaCopyHalfWords(3, tex3d[i],
+					 VRAM_D + i * TEX_SLOT / 2, TEX_SLOT);
+		}
+		vramSetBankD(VRAM_D_TEXTURE_SLOT3);
+	}
+	tex_dirty = 0;
 	if (!ext_dirty)
 		return;
 	/* VRAM takes no single bytes, so not memcpy() */
 	vramSetBankF(VRAM_F_LCD);
 	for (i = 0; i < SHOWN * 256; i++)
 		VRAM_F[i] = from[i];
-	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
+	vramSetBankF(three_d ? VRAM_F_TEX_PALETTE : VRAM_F_SPRITE_EXT_PALETTE);
 	ext_dirty = false;
 }
 

@@ -36,10 +36,38 @@ int map3d_shown(void);
 void map3d_close(void);
 
 /*
- * Draws the chunks in a view from map pixel (x, y), those loaded, and
- * sends the frame to the 3D engine.
+ * Begins a frame with the chunks in a view from map pixel (x, y), those
+ * loaded. map3d_flush() sends it.
  */
 void map3d_view(int x, int y);
+
+/*
+ * Where the player stands, as a map pixel: the roofs are left out while
+ * one shows over it, so the player can be seen under bridges and domes.
+ */
+void map3d_player(int x, int y);
+
+/* Sends the frame to the 3D engine: call it once a frame, last. */
+void map3d_flush(void);
+
+/*
+ * A character's picture standing in the 3D map, so what is in front of
+ * it hides it. Its rows above the feet stand up, nearer to the camera by
+ * rise each (1/256 of a depth unit), and those below lie on the floor,
+ * nearer by fall each. Depths are as map_project()'s.
+ */
+struct map3d_sprite {
+	int left, top, w, h, feet;
+	int32_t depth;
+	int rise, fall;
+	/* TEXIMAGE_PARAM and PLTT_BASE, mirrored, and alpha (31 opaque) */
+	uint32_t texture, palette;
+	bool flip;
+	int alpha;
+};
+
+/* Draws s in the frame map3d_view() began, by its view. */
+void map3d_sprite(const struct map3d_sprite *s);
 
 /* Loads one chunk the last view wanted. False when none was wanted. */
 bool map3d_work(void);

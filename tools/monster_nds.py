@@ -170,6 +170,8 @@ class Model(sprite_nds.Character):
         self.ba = np.array([c[5] for c in corners], np.int32)
         self.bb = np.array([c[6] for c in corners], np.int32)
         self.scales, self.lift, self.width = {}, 0.0, 1.0
+        self.size = None
+        self.stance = self.joints = self.still = None
         self.eyes = self.head = None
         self.motion = self.idle = None
         self.idle = self.use('idl')
@@ -179,7 +181,7 @@ class Model(sprite_nds.Character):
                 raise ValueError('no motion')
             self.idle = {'frames': first['frames'], 'speed': first['speed'],
                          'bones': dict(first['bones'])}
-        self.motion = self.idle
+        self.motion = self.still = self.idle
         rest = xidat.pose(self.skel, [self.idle], 0, char3ds.IDENT,
                           'motion*rest')
         self.unrest = xidat.mat_inverse_rigid(rest[0])
@@ -192,6 +194,8 @@ class Model(sprite_nds.Character):
         fit = next((f for f in fits if f['parents'] == parents), None)
         if fit is None:
             return False
+        self.size = fit['size']
+        self.stance, self.joints = fit['stance'], fit['joints']
         if not fit['scales']:
             return True
         self.scales, self.width = fit['scales'], fit['width']
@@ -229,6 +233,9 @@ class Model(sprite_nds.Character):
         if len(legs) < 2:
             return False
         self.head = int(np.bincount(head).argmax())
+        if profile.get('stance'):
+            self.joints = sprite_nds.find_joints(self, self.bones(0, 0.0, {}))
+            self.stance = profile['stance']
         self.scales = {b: profile.get('legs', 1.0) for b in legs}
         if profile.get('head', 1.0) != 1.0:
             self.scales[self.head] = profile['head']
@@ -289,7 +296,9 @@ class Model(sprite_nds.Character):
 
     def use(self, name):
         """Pose by a motion from now on; None if the model lacks it."""
-        m = motion_of(self.motions, name)
+        # the idle made once, so the stance knows it (Character.bones)
+        m = self.idle if name == 'idl' and self.idle else motion_of(
+            self.motions, name)
         if m is not None:
             self.motion = m
         return m
@@ -326,7 +335,8 @@ def plan(ch, args):
                 x, y = p @ right, p @ up
                 reach = np.maximum(reach, (y.max(), -y.min(),
                                            np.abs(x).max()))
-    reach = np.maximum(reach, 1e-6)
+    # in pixels a yalm before the model's size
+    reach = np.maximum(reach, 1e-6) * (ch.size or 1.0)
     scale = min(args.scale, ROWS / (reach[0] + reach[1]), SIDE / reach[2])
     spare = ROWS - (reach[0] + reach[1]) * scale
     return played, scale, round(1 + reach[0] * scale + spare / 2)
@@ -358,7 +368,9 @@ def race_fits(game, image):
                 sprite_nds.profile_of(sprite_nds.PROPORTIONS, race))
             _FITS.append({'parents': [b[0] for b in ch.skel],
                           'scales': ch.scales, 'width': ch.width,
-                          'head': ch.head, 'eyes': ch.eyes})
+                          'head': ch.head, 'eyes': ch.eyes,
+                          'size': ch.size, 'stance': ch.stance,
+                          'joints': ch.joints})
     return _FITS
 
 
@@ -370,6 +382,8 @@ def drawn_model(game, image, data, npc=False):
     if not ch.take_race(race_fits(game, image)) and npc:
         ch.take_shape(sprite_nds.profile_of(sprite_nds.PROPORTIONS, 0))
     ch.find_eyes()
+    if ch.size is None:
+        ch.size = sprite_nds.size_for(sprite_nds.height_of(ch))
     args = sprite_nds.parse_args([game, '--race', '1', '--look',
                                   '0,0,0,0,0,0,0,0,0', '--image', image,
                                   '--size', str(SIZE), str(SIZE)])

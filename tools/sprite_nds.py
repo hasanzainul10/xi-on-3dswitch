@@ -7,9 +7,10 @@
       [--compare <reference sheet>]
 
 The DS has no stick, so its camera never turns: the map and every sprite
-are drawn from one fixed camera with no perspective. It looks down at
---pitch degrees (30 makes the 2:1 diamond grid of tactics games), turned
---turn degrees clockwise from north. The facings are screen directions:
+are drawn from one fixed camera with no perspective, turned --turn
+degrees clockwise from north. The map looks down 30 degrees, the 2:1
+diamond grid of tactics games. Sprites look down only --pitch (20), so
+faces show under fringes and hats, as hand-drawn tactics sprites do. The facings are screen directions:
 s faces the camera, e faces screen right. s, se, e, ne and n are drawn,
 and sw, w and nw are those mirrored.
 
@@ -27,7 +28,12 @@ The look follows small hand-drawn tactics sprites:
     from the hip. The feet are then put back on the ground. "width"
     widens the character across the screen. "eyes" paints a short dark
     line and its white for each eye the camera sees (tools/eyes_nds.py
-    finds where).
+    finds where), in the eye's own colour from the face's texture.
+  - Size: "size" draws a race larger or smaller than --scale (size_for):
+    small races grow and big ones shrink, as tactics games draw nearly
+    everyone about a tile tall.
+  - Stance: the idle stands as tactics sprites do, from "stance": one
+    leg forward and one back, legs apart, arms in, elbows bent (degrees).
   - Light: from the camera's upper left, cut into three steps, using the
     meshes' own normals. As in the game, light goes up to twice a
     texture's own brightness.
@@ -95,6 +101,11 @@ PROPORTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 STEPS = ((0.45, 2.0), (0.0, 1.6), (-2.0, 1.2))
 OUTLINE_SHADE = 0.45
 INNER_SHADE = 0.75
+# drawn sizes: a character's height in yalms, against a Hume male's, is
+# raised to SIZE_CURVE (1 keeps the game's heights, 0 makes everyone as
+# tall as a Hume)
+SIZE_HUME = 1.78
+SIZE_CURVE = 0.4
 # the added eyes' colour, and how far behind the face in front of them
 # (yalms) an eye still shows
 EYE = (24, 18, 30)
@@ -129,6 +140,12 @@ IRIS_HUE = 40 / 360
 # the face's hair classes: eyes show through a fringe, as drawn sprites
 # keep them
 HAIR = (1, 2)
+# the stance's joints are found on a race's bare body (STANCE_LOOK); the
+# soles are the lowest STANCE_SOLE of the body's height, and an arm
+# reaches STANCE_ARM yalms or more to its side of the head
+STANCE_LOOK = (3, 0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0, 0, 0)
+STANCE_SOLE = 0.06
+STANCE_ARM = 0.02
 # the fewest pixels between two eyes' dark lines, so the whites between
 # them do not meet
 EYE_GAP = 3
@@ -213,6 +230,146 @@ def ancestors(skel, bone):
         bone = skel[bone][0]
         out.append(bone)
     return out
+
+
+def _rows(m):
+    return np.array(m, np.float64).reshape(4, 4)
+
+
+def subtree(skel, bone):
+    """bone and every bone under it."""
+    out = {bone}
+    for k in range(bone + 1, len(skel)):
+        if skel[k][0] in out:
+            out.add(k)
+    return sorted(out)
+
+
+def turn_about(place, axis, degrees):
+    """A row-major matrix turning by degrees about axis through place."""
+    x, y, z = axis / np.linalg.norm(axis)
+    a = math.radians(degrees)
+    c, s, t = math.cos(a), math.sin(a), 1 - math.cos(a)
+    r = np.array([[t * x * x + c, t * x * y - s * z, t * x * z + s * y],
+                  [t * x * y + s * z, t * y * y + c, t * y * z - s * x],
+                  [t * x * z - s * y, t * y * z + s * x, t * z * z + c]])
+    out = np.eye(4)
+    out[:3, :3] = r.T
+    out[3, :3] = place - place @ r.T
+    return out
+
+
+def find_joints(ch, mats):
+    """The joints the stance turns, from ch's shape posed by mats at yaw
+    0: its two hips (where the feet's bone chains part), each arm's
+    shoulder and elbow with its side (1 or -1), the body's forward and
+    side directions. None for a body without two legs and two arms.
+    """
+    skel = ch.skel
+    nb = len(mats)
+    ba, bb = np.minimum(ch.ba, nb - 1), np.minimum(ch.bb, nb - 1)
+    pos = mats[:, 3, :3]
+    tris = (np.einsum('ni,nij->nj', ch.a, mats[ba]) +
+            np.einsum('ni,nij->nj', ch.b, mats[bb]))[:, :3]
+    top, low = tris[:, 1].min(), tris[:, 1].max()
+    sole = tris[:, 1] > low - STANCE_SOLE * (low - top)
+    chains = [ancestors(skel, b)[::-1] for b in set(ba[sole].tolist())]
+    chains = [c for c in chains
+              if not any(len(o) > len(c) and o[:len(c)] == c
+                         for o in chains)]
+    if len(chains) < 2:
+        return None
+    common = 0
+    while all(len(c) > common + 1 and c[common] == chains[0][common]
+              for c in chains):
+        common += 1
+    hips = sorted({c[common] for c in chains})
+    if len(hips) != 2:
+        return None
+    # the toes reach past the ankles: the body faces that way
+    forward = (tris[sole] - pos[ba[sole]]).mean(axis=0)
+    forward[1] = 0
+    if not np.linalg.norm(forward):
+        return None
+    forward /= np.linalg.norm(forward)
+    side = np.cross(forward, (0.0, -1.0, 0.0))
+    head = ch.head if ch.head is not None else int(ba[tris[:, 1].argmin()])
+    path = ancestors(skel, head)
+    legs = {b for h in hips for b in subtree(skel, h)}
+    used = set(ba.tolist())
+    arms = []
+    # the arms: the first bone on the head's path with a long chain to
+    # each side that reaches down past it
+    for at in path[1:]:
+        found = {}
+        for k in range(1, len(skel)):
+            if skel[k][0] != at or k in path or k in legs:
+                continue
+            under = [b for b in subtree(skel, k) if b in used]
+            if len(subtree(skel, k)) < 3 or not under:
+                continue
+            end = max(under, key=lambda b: pos[b][1])
+            lean = (pos[end] - pos[path[-1]]) @ side
+            way = 1 if lean > 0 else -1
+            if abs(lean) > STANCE_ARM and abs(lean) > found.get(
+                    way, (0, 0, 0))[2]:
+                found[way] = (k, end, abs(lean))
+        if len(found) == 2:
+            arms = [(k, end, way) for way, (k, end, _) in found.items()]
+            break
+    elbows = []
+    for k, end, way in arms:
+        chain = ancestors(skel, end)
+        chain = chain[:chain.index(k) + 1][::-1]
+        if len(chain) < 3:
+            continue
+        line = pos[end] - pos[chain[0]]
+
+        def bend(b, line=line, start=pos[chain[0]]):
+            v = pos[b] - start
+            return np.linalg.norm(v - (v @ line) / (line @ line) * line)
+        elbow = max(chain[1:-1], key=bend)
+        # the shoulder: the joint above the elbow, past bones of no length
+        at = elbow
+        while at != k and np.linalg.norm(pos[skel[at][0]] -
+                                         pos[elbow]) < 1e-3:
+            at = skel[at][0]
+        elbows.append((skel[at][0] if at != k else k, elbow, way))
+    return hips, elbows, forward, side
+
+
+def stand(skel, mats, joints, stance):
+    """mats with the tactics stance: one leg forward and the other back,
+    both a little apart, the arms nearer the body and the elbows bent.
+    """
+    hips, arms, forward, side = joints
+    mats = mats.copy()
+
+    def turn(bone, axis, degrees):
+        t = turn_about(mats[bone, 3, :3].copy(), axis, degrees)
+        for b in subtree(skel, bone):
+            mats[b] = mats[b] @ t
+    for n, hip in enumerate(hips):
+        out = np.sign((mats[hip, 3, :3] - mats[0, 3, :3]) @ side) or 1
+        turn(hip, side, stance['stride'] if n == 0 else -stance['back'])
+        turn(hip, forward, -stance['apart'] * out)
+    for shoulder, elbow, way in arms:
+        turn(shoulder, forward, stance['arms_in'] * way)
+        turn(elbow, side, stance['elbow'])
+    return mats
+
+
+_JOINTS = {}
+
+
+def race_joints(game, image, race):
+    """The stance's joints of a race, found once on its bare body so
+    that every piece of gear a race wears turns alike.
+    """
+    if race not in _JOINTS:
+        bare = Character(game, image, race, list(STANCE_LOOK), 'idl', {})
+        _JOINTS[race] = find_joints(bare, bare.bones(0, 0.0, {}))
+    return _JOINTS[race]
 
 
 def head_bone(slots):
@@ -377,6 +534,12 @@ class Character:
         self.scales = proportion_bones(self.skel, slots, profile or {})
         self.head = head_bone(slots)
         self.width = (profile or {}).get('width', 1.0)
+        self.size = (profile or {}).get('size', 1.0)
+        self.stance = (profile or {}).get('stance')
+        self.still = self.motion if motion == 'idl' else None
+        self.joints = None
+        if self.stance:
+            self.joints = race_joints(game, image, race)
 
         names, tris = slot_tris(slots)
         textures = char3ds.find_textures(datas)
@@ -423,12 +586,23 @@ class Character:
         return p
 
     def bones(self, frame, yaw, scales=None):
-        """Every bone's world matrix (n, 4, 4), D3D row-major."""
-        root = xidat.mat_mul(self.unrest,
-                             char3ds.standing((0, 0, 0), yaw, 1.0))
+        """Every bone's world matrix (n, 4, 4), D3D row-major. A still
+        motion stands in the tactics stance, when ch has one.
+        """
         scales = self.scales if scales is None else scales
-        return np.array(pose(self.skel, self.motion, frame, root, scales),
+        standing = getattr(self, 'joints', None) is not None and (
+            self.motion is getattr(self, 'still', None))
+        root = xidat.mat_mul(self.unrest, char3ds.standing(
+            (0, 0, 0), 0.0 if standing else yaw, 1.0))
+        mats = np.array(pose(self.skel, self.motion, frame, root, scales),
                         np.float64).reshape((-1, 4, 4))
+        if not standing:
+            return mats
+        mats = stand(self.skel, mats, self.joints, self.stance)
+        # the stance is set facing yaw 0, then the whole body turned
+        turn = (np.linalg.inv(_rows(char3ds.standing((0, 0, 0), 0.0, 1.0)))
+                @ _rows(char3ds.standing((0, 0, 0), yaw, 1.0)))
+        return mats @ turn
 
     def corners(self, frame, yaw, scales=None):
         """Every triangle corner's place in the game's space and its
@@ -596,6 +770,27 @@ def outline(img, shade=OUTLINE_SHADE):
     return out
 
 
+def height_of(ch):
+    """How tall ch stands in the idle's first frame, in yalms, without
+    proportions.
+    """
+    p = ch.corners(0, 0.0, {})[0][..., 1]
+    return float(p.max() - p.min())
+
+
+def size_for(tall):
+    """The size a character tall yalms is drawn at, against a Hume's:
+    small ones grow and big ones shrink, as tactics games draw nearly
+    everyone about a tile tall, but the order of heights is kept.
+    """
+    return (max(tall, 0.05) / SIZE_HUME) ** (SIZE_CURVE - 1.0)
+
+
+def px_of(ch, args):
+    """Pixels a yalm for ch: the canvas's, times its size."""
+    return args.scale * getattr(ch, 'size', 1.0)
+
+
 def render_full(ch, args, frames):
     """Each drawn facing's frames at full size, in DRAWN order: the
     image, depths and triangles of rasterize.
@@ -613,12 +808,12 @@ def render_full(ch, args, frames):
             tris = tris + across * (ch.width - 1.0)
             if getattr(args, 'cpu', False) or not gpu_raster.available():
                 out.append(rasterize(ch, (tris, normals), (w * k, h * k),
-                                     origin, args.scale * k, basis,
+                                     origin, px_of(ch, args) * k, basis,
                                      args.light))
             else:
                 out.append(gpu_raster.rasterize(
                     ch, (tris, normals), (w * k, h * k), origin,
-                    args.scale * k, basis, args.light, STEPS))
+                    px_of(ch, args) * k, basis, args.light, STEPS))
     return out
 
 
@@ -647,8 +842,8 @@ def eye_spots(ch, args, frames, full):
             middle = head @ right * ch.width
             spots = []
             for eye in eyes:
-                x = int(origin[0] + eye @ right * args.scale * k)
-                y = int(origin[1] - eye @ up * args.scale * k)
+                x = int(origin[0] + eye @ right * px_of(ch, args) * k)
+                y = int(origin[1] - eye @ up * px_of(ch, args) * k)
                 if not (0 <= x < w * k and 0 <= y < h * k):
                     continue
                 # some hair textures have holes that the depth shows
@@ -832,11 +1027,11 @@ def parse_args(argv=None):
     ap.add_argument('--motion', default='idl')
     ap.add_argument('--frames', type=int, default=1,
                     help='frames taken evenly from the motion')
-    ap.add_argument('--pitch', type=float, default=30.0,
+    ap.add_argument('--pitch', type=float, default=20.0,
                     help='how far the camera looks down, in degrees')
     ap.add_argument('--turn', type=float, default=45.0,
                     help='the camera\'s turn clockwise from north')
-    ap.add_argument('--scale', type=float, default=16.0,
+    ap.add_argument('--scale', type=float, default=14.5,
                     help='pixels a yalm')
     ap.add_argument('--size', type=int, nargs=2, default=(48, 64),
                     metavar=('W', 'H'))

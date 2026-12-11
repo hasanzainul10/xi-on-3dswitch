@@ -1,7 +1,7 @@
 """Where each race's eyes are, for the eyes tools/sprite_nds.py paints.
 
   py -3.12 tools/eyes_nds.py <game folder> [--races 1 2 3 4 5 6 7 8]
-      [--image <FFXiMain>] [--sheet <png>]
+      [--image <FFXiMain>] [--sheet <png>] [--sizes]
 
 The game paints its eyes on the face texture. In a sprite 26 pixels tall
 they come out under a pixel and are lost, so tools/sprite_nds.py paints a
@@ -22,6 +22,10 @@ to the race's "eyes" in tools/nds_proportions.json.
 --sheet saves each race's face with the eyes found, marked in red, to
 check them. Where the search misses, --at gives a race's eyes as pixels
 of that close-up (RACE=X,Y,X,Y).
+
+--sizes writes each race's drawn size instead (tools/sprite_nds.py
+size_for): measured on the bare body, so every piece of gear of a race
+is drawn at the same size and its layers line up.
 
 Made from your own game files.
 """
@@ -175,6 +179,8 @@ def main():
     ap.add_argument('--image', default=xifiles.IMAGE)
     ap.add_argument('--proportions', default=sprite_nds.PROPORTIONS)
     ap.add_argument('--sheet')
+    ap.add_argument('--sizes', action='store_true',
+                    help="write each race's drawn size, not its eyes")
     ap.add_argument('--at', nargs='*', default=[], metavar='RACE=X,Y,X,Y',
                     help='eyes as pixels of a race close-up, '
                     'where the search misses them')
@@ -187,7 +193,14 @@ def main():
     with open(args.proportions, encoding='utf-8') as f:
         table = json.load(f)
     shots = []
-    for race in args.races:
+    for race in args.races if args.sizes else []:
+        ch = sprite_nds.Character(args.game, args.image, race,
+                                  xifiles.parse_look(BARE), 'idl', {})
+        tall = sprite_nds.height_of(ch)
+        size = round(sprite_nds.size_for(tall), 3)
+        table.setdefault(str(race), {})['size'] = size
+        print(f'race {race}: {tall:.2f} yalms, size {size}')
+    for race in [] if args.sizes else args.races:
         eyes, shot = find(args.game, args.image, race, given.get(race))
         table.setdefault(str(race), {})['eyes'] = {'at': eyes}
         shots.append(shot)

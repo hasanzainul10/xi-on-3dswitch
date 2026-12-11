@@ -9,27 +9,34 @@ floor under it, as the 2D map's rooms do, and clips a triangle across
 that height at it. Without, roofs are kept, as the 2D map's roof layer
 shows them.
 
-The map's camera (tools/map_nds.py) is orthographic and never turns, so
-whether a triangle shows does not change as it pans. The zone is drawn
-once from that camera, a tile at a time on the GPU, and only the
-triangles that cover a pixel are kept. That leaves a few hundred in a
-screen where the zone has thousands.
+The map's camera (tools/map_nds.py) is orthographic, and turns only by
+whole views: --turns gives each view's turn. Within a view, whether a
+triangle shows does not change as the camera pans. The zone is drawn
+once from each view, a tile at a time on the GPU, and only the
+triangles that cover a pixel are kept for it. That leaves a few hundred
+in a screen where the zone has thousands.
 
-The triangles go into the map's 256 x 256 pixel chunks by their middle,
-each chunk a list of the DS geometry engine's packed commands that the
-client sends with glCallList().
+A view's triangles go into 256 x 256 pixel chunks of its map by their
+middle, each chunk a list of the DS geometry engine's packed commands
+that the client sends with glCallList(). Its map's pixel (0, 0) is the
+corner of what it shows, as the 2D map's origin is.
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 1), how many chunks (u16), how many textures
-  (u16), 0 (u16), the textures' bytes (u32), then the textures, each a
-  DS direct colour picture (BGR555 with the top bit set where the texel
-  shows) one after another from texture memory's start, then for each
-  chunk, by row then column:
+  "XN3D", version (u16, 2), how many views (u16), how many textures
+  (u16), the scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes
+  (u32), then the textures, each a DS direct colour picture (BGR555
+  with the top bit set where the texel shows) one after another from
+  texture memory's start, then for each view, VIEW_HEAD bytes:
+    its turn (u16, degrees), 0 (u16), the camera's right, up and forward
+    (9 x s16, 4.12 fixed), pixel (0, 0)'s place (2 x s32, as the 2D
+    map's), how many chunks (u32), where its chunks start (u32, from the
+    file's start), 0 (u16)
+  then each view's chunks: for each, by row then column,
     column, row (s16 each), its middle's depth (s32, pixels along the
-    camera's forward), where its list starts past the chunks' table
+    camera's forward), where its list starts past the view's chunks
     (u32), its bytes packed (u32) and unpacked (u32)
-  then the lists, LZ11 (tools/lz11.py). Unpacked, a list is its length
-  in words (u32), then the words.
+  then that view's lists, LZ11 (tools/lz11.py). Unpacked, a list is its
+  length in words (u32), then the words.
 
 A list's vertices are in pixels from its chunk's middle, 16 a pixel
 (VTX_16), with depth along the camera's forward. The client places a
@@ -62,6 +69,8 @@ TEXTURE_SMALLEST, TEXTURE_LARGEST = 8, 256
 # they all fit
 TEXTURE_SHRINK = 2
 CHUNK = 256
+# a view's head in mesh.bin
+VIEW_HEAD = 40
 # a chunk's triangles are split by depth into bands this deep (pixels),
 # each with its own middle, so all fit VTX_16
 DEPTH_BAND = 1024
@@ -120,6 +129,9 @@ def parse_args(argv=None):
     ap.add_argument('--zone', type=int)
     ap.add_argument('--cut', action='store_true',
                     help="leave out what is over the map's cut")
+    ap.add_argument('--turns', default='45,135,225,315',
+                    help="the camera's turns (degrees clockwise from north), "
+                    'a view each')
     return ap.parse_args(argv)
 
 
@@ -162,11 +174,6 @@ def cut_triangles(zone, floors, cut):
     if added[0]:
         keep = [np.concatenate([k, np.array(a)]) for k, a in zip(keep, added)]
     return keep
-
-
-def basis_of(info):
-    return (np.array(info['right']), np.array(info['up']),
-            np.array(info['forward']))
 
 
 def seen_triangles(corners, blended, basis, scale):
@@ -326,60 +333,24 @@ def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
     return struct.pack(f'<I{len(words)}I', len(words), *words)
 
 
-def main(argv=None):
-    args = parse_args(argv)
-    with open(args.map, encoding='utf-8') as f:
-        info = json.load(f)
-    basis = basis_of(info)
-    scale = info['scale']
-    corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump)
-    lit = col[..., :3].max(axis=(1, 2)) > 0
-    total = int(lit.sum())
-    zone = (corners[lit], uv[lit], col[lit], tex[lit], mat[lit])
-    if args.cut:
-        zone = cut_triangles(zone, map_nds.floors_of(args), info['cut'])
-    corners, uv, col, tex, mat = zone
-    blended = (mat & map_nds.BLENDED) != 0
-    seen = seen_triangles(corners, blended, basis, scale)
-    # a blended ground layer shows as much as its vertices' alpha, four
-    # times over, as the game's
-    alpha = np.where(blended, np.clip(col[..., 3].mean(axis=1) * 4 / 255,
-                                      0, 1), 1.0)
-    alpha31 = np.rint(alpha * 31).astype(int)
-    keep = seen & (alpha31 > 0)
-    print(f'{total} triangles, {len(corners)} after the cut, '
-          f'{int(seen.sum())} seen, '
-          f'{int(keep.sum())} kept', flush=True)
-    corners, uv, col, tex, mat, alpha31 = (corners[keep], uv[keep],
-                                           col[keep], tex[keep], mat[keep],
-                                           alpha31[keep])
-    mats_of = {}
-    for t, m in zip(tex, mat):
-        mats_of[int(t)] = mats_of.get(int(t), 0) | int(m)
-    right, up, forward = basis
+def view_lists(kept, turn, pitch, scale, params, sizes):
+    """One view's axes, origin and chunks: (column, row, depth, packed
+    list, its unpacked size) each."""
+    corners, uv, colours, tex, alpha31 = kept
+    right, up, forward = sprite_nds.camera_basis(pitch, turn)
     sx = corners @ right * scale
     sy = -(corners @ up) * scale
-    area = np.abs((sx[:, 1] - sx[:, 0]) * (sy[:, 2] - sy[:, 0]) -
-                  (sx[:, 2] - sx[:, 0]) * (sy[:, 1] - sy[:, 0])) / 2
-    areas = [float(area[tex == i].sum()) for i in range(len(raw))]
-    blob, params, sizes = pack_textures(raw, mats_of, areas)
-    print(f'textures: {", ".join(f"{w}x{h}" for w, h in sizes)}', flush=True)
-    origin = info['origin']
-    sx = corners @ right * scale - origin[0]
-    sy = -(corners @ up) * scale - origin[1]
+    origin = (int(np.floor(sx.min())), int(np.floor(sy.min())))
+    sx -= origin[0]
+    sy -= origin[1]
     sz = corners @ forward * scale
-    # vertex colours light textures up to twice over, 128 for as they are;
-    # the DS's 31 leaves them as they are
-    col5 = np.clip(np.rint(col[..., :3] / 128 * 31), 0, 31).astype(int)
-    colours = col5[..., 0] | col5[..., 1] << 5 | col5[..., 2] << 10
-    mid_x, mid_y = sx.mean(axis=1), sy.mean(axis=1)
-    cell_col = np.floor(mid_x / CHUNK).astype(int)
-    cell_row = np.floor(mid_y / CHUNK).astype(int)
-    cells = {}
+    cell_col = np.floor(sx.mean(axis=1) / CHUNK).astype(int)
+    cell_row = np.floor(sy.mean(axis=1) / CHUNK).astype(int)
     band = np.floor(sz.mean(axis=1) / DEPTH_BAND).astype(int)
+    cells = {}
     for i, key in enumerate(zip(cell_row, cell_col, band)):
         cells.setdefault(key, []).append(i)
-    table, lists, dropped = [], [], 0
+    chunks, dropped = [], 0
     for (row, column, _), tris in sorted(cells.items()):
         tris = np.array(tris)
         depth = int(np.median(sz[tris]))
@@ -392,23 +363,103 @@ def main(argv=None):
         tris, place = tris[fits], place[fits]
         data = chunk_list(tris, place, uv[tris], colours[tris],
                           alpha31[tris], tex[tris], params, sizes)
-        packed = lz11.compress(data)
-        table.append((column, row, depth, len(packed), len(data)))
-        lists.append(packed)
-    os.makedirs(args.out, exist_ok=True)
-    head = struct.pack('<4sHHHHI', b'XN3D', 1, len(table), len(sizes), 0,
-                       len(blob))
-    rows, at = [], 0
-    for (column, row, depth, n, unpacked), _ in zip(table, lists):
-        rows.append(struct.pack('<2hiIII', column, row, depth, at, n,
-                                unpacked))
-        at += n
-    with open(os.path.join(args.out, 'mesh.bin'), 'wb') as f:
-        f.write(head + blob + b''.join(rows) + b''.join(lists))
-    unpacked = sum(t[4] for t in table)
-    print(f'{len(table)} chunks, textures {len(blob) >> 10} KB, lists '
-          f'{at >> 10} KB packed, {unpacked >> 10} KB whole, '
-          f'{dropped} too far from their chunk', flush=True)
+        chunks.append((column, row, depth, lz11.compress(data), len(data)))
+    axes = [fixed12(v) for v in (*right, *up, *forward)]
+    return axes, origin, chunks, dropped
+
+
+def fixed12(v):
+    return max(-32768, min(32767, int(round(v * 4096))))
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    with open(args.map, encoding='utf-8') as f:
+        info = json.load(f)
+    scale, pitch = info['scale'], info['pitch']
+    turns = [float(t) for t in args.turns.split(',')]
+    corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump)
+    lit = col[..., :3].max(axis=(1, 2)) > 0
+    total = int(lit.sum())
+    zone = (corners[lit], uv[lit], col[lit], tex[lit], mat[lit])
+    if args.cut:
+        zone = cut_triangles(zone, map_nds.floors_of(args), info['cut'])
+    corners, uv, col, tex, mat = zone
+    blended = (mat & map_nds.BLENDED) != 0
+    # a blended ground layer shows as much as its vertices' alpha, four
+    # times over, as the game's
+    alpha = np.where(blended, np.clip(col[..., 3].mean(axis=1) * 4 / 255,
+                                      0, 1), 1.0)
+    alpha31 = np.rint(alpha * 31).astype(int)
+    keeps = []
+    for turn in turns:
+        basis = sprite_nds.camera_basis(pitch, turn)
+        keep = seen_triangles(corners, blended, basis, scale) & (alpha31 > 0)
+        keeps.append(keep)
+        print(f'turn {turn:g}: {int(keep.sum())} seen', flush=True)
+    print(f'{total} triangles, {len(corners)} after the cut', flush=True)
+    any_view = np.any(keeps, axis=0)
+    mats_of = {}
+    for t, m in zip(tex[any_view], mat[any_view]):
+        mats_of[int(t)] = mats_of.get(int(t), 0) | int(m)
+    # the screen each texture covers, over all the views
+    areas = np.zeros(len(raw))
+    for turn, keep in zip(turns, keeps):
+        right, up, _ = sprite_nds.camera_basis(pitch, turn)
+        sx = corners[keep] @ right * scale
+        sy = -(corners[keep] @ up) * scale
+        area = np.abs((sx[:, 1] - sx[:, 0]) * (sy[:, 2] - sy[:, 0]) -
+                      (sx[:, 2] - sx[:, 0]) * (sy[:, 1] - sy[:, 0])) / 2
+        t = tex[keep]
+        ok = (t >= 0) & (t < len(raw))
+        np.add.at(areas, t[ok], area[ok])
+    blob, params, sizes = pack_textures(raw, mats_of, list(areas))
+    print(f'textures: {", ".join(f"{w}x{h}" for w, h in sizes)}', flush=True)
+    # vertex colours light textures up to twice over, 128 for as they are;
+    # the DS's 31 leaves them as they are
+    col5 = np.clip(np.rint(col[..., :3] / 128 * 31), 0, 31).astype(int)
+    colours = col5[..., 0] | col5[..., 1] << 5 | col5[..., 2] << 10
+    views = []
+    for turn, keep in zip(turns, keeps):
+        kept = (corners[keep], uv[keep], colours[keep], tex[keep],
+                alpha31[keep])
+        axes, origin, chunks, dropped = view_lists(kept, turn, pitch, scale,
+                                                   params, sizes)
+        packed = sum(len(c[3]) for c in chunks)
+        print(f'turn {turn:g}: {len(chunks)} chunks, {packed >> 10} KB, '
+              f'{dropped} too far from their chunk', flush=True)
+        views.append((turn, axes, origin, chunks))
+    write_mesh(args.out, scale, blob, len(sizes), views)
+
+
+def write_mesh(out, scale, blob, ntex, views):
+    head = struct.pack('<4sHHHHI', b'XN3D', 2, len(views), ntex,
+                       fixed8(scale), len(blob))
+    at = len(head) + len(blob) + VIEW_HEAD * len(views)
+    view_heads, bodies = [], []
+    for turn, axes, origin, chunks in views:
+        view_heads.append(struct.pack('<HH9h2iII', int(round(turn)) % 360, 0,
+                                      *axes, *origin, len(chunks), at) +
+                          bytes(2))
+        rows, lists, offset = [], [], 0
+        for column, row, depth, packed, whole in chunks:
+            rows.append(struct.pack('<2hiIII', column, row, depth, offset,
+                                    len(packed), whole))
+            lists.append(packed)
+            offset += len(packed)
+        body = b''.join(rows) + b''.join(lists)
+        bodies.append(body)
+        at += len(body)
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, 'mesh.bin'), 'wb') as f:
+        f.write(head + blob + b''.join(view_heads) + b''.join(bodies))
+    size = os.path.getsize(os.path.join(out, 'mesh.bin'))
+    print(f'{out}/mesh.bin: {len(views)} views, textures '
+          f'{len(blob) >> 10} KB, {size >> 10} KB in all', flush=True)
+
+
+def fixed8(v):
+    return int(round(v * 256))
 
 
 if __name__ == '__main__':

@@ -209,6 +209,8 @@ int map_open(const char *dir)
 	open_rooms();
 	three_d = !map3d_open(dir);
 	if (three_d) {
+		map3d_camera(axes, origin, &scale);
+		coarse = 0;
 		REG_DISPCNT &= ~(DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
 		return 0;
 	}
@@ -664,6 +666,52 @@ void map_project(const int32_t pos[3], int *x, int *y, int *depth)
 	*x = (int)((along(pos, axes) * scale) >> 28) - origin[0];
 	*y = (int)((-along(pos, axes + 3) * scale) >> 28) - origin[1];
 	*depth = (int)(along(pos, axes + 6) >> 16);
+}
+
+bool map_turn(int step, int *x, int *y, int32_t ground)
+{
+	float px = scale / 256.0f, a, b, r0, r1, r2, u0, u1, u2, det, gy;
+	int32_t at[3];
+	int depth;
+
+	if (!three_d || map3d_turn(step))
+		return false;
+	/* the place at (x, y) on the ground, by the view before */
+	a = (*x + origin[0]) / px;
+	b = -(*y + origin[1]) / px;
+	r0 = axes[0] / 4096.0f;
+	r1 = axes[1] / 4096.0f;
+	r2 = axes[2] / 4096.0f;
+	u0 = axes[3] / 4096.0f;
+	u1 = axes[4] / 4096.0f;
+	u2 = axes[5] / 4096.0f;
+	gy = ground / 256.0f;
+	a -= r1 * gy;
+	b -= u1 * gy;
+	det = r0 * u2 - r2 * u0;
+	map3d_camera(axes, origin, &scale);
+	if (det == 0)
+		return true;
+	at[0] = (int32_t)((a * u2 - b * r2) / det * 256);
+	at[1] = ground;
+	at[2] = (int32_t)((r0 * b - u0 * a) / det * 256);
+	map_project(at, x, y, &depth);
+	return true;
+}
+
+int map_turns(void)
+{
+	return three_d ? map3d_shown() : 0;
+}
+
+void map_ground(float right[2], float ahead[2])
+{
+	float len = sqrtf((float)axes[6] * axes[6] + (float)axes[8] * axes[8]);
+
+	right[0] = axes[0] / 4096.0f;
+	right[1] = axes[2] / 4096.0f;
+	ahead[0] = len ? axes[6] / len : 0;
+	ahead[1] = len ? axes[8] / len : 1;
 }
 
 int map_facing(float yaw)

@@ -8,12 +8,29 @@
 #define XINDS_MAP3D_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /*
  * Opens dir's mesh.bin and puts its textures in texture memory. -1
  * when there is none, and the 2D map is used.
  */
 int map3d_open(const char *dir);
+
+/*
+ * Turns the camera by step views (one a quarter turn clockwise): the
+ * next view's chunks are drawn from now on, in this zone and the next.
+ * -1 when there is no other view.
+ */
+int map3d_turn(int step);
+
+/*
+ * The view's camera, for map_project(): its right, up and forward (4.12
+ * fixed), pixel (0, 0)'s place and the pixels a yalm (8.8 fixed).
+ */
+void map3d_camera(int16_t axes[9], int32_t origin[2], int *px_scale);
+
+/* The view drawn, from 0 for the first. */
+int map3d_shown(void);
 
 /* Lets go of the open zone's 3D map, and gives the 2D map its layers. */
 void map3d_close(void);

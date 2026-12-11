@@ -18,6 +18,12 @@
 int npc_open(const char *dir);
 
 /* Whether the pack's own list of NPCs is drawn: offline it is. */
+/*
+ * Places the zone's own NPCs again after the camera turned step quarter
+ * turns clockwise: each turn moves what they face two eighths round.
+ */
+void npc_turned(int step);
+
 void npc_show_listed(bool show);
 
 /*

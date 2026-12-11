@@ -218,7 +218,8 @@ int npc_open(const char *dir)
 
 		n->id = LISTED | i;
 		memcpy(n->pos, rec, 12);
-		n->facing = rec[12];
+		/* the file's facing is the first view's */
+		n->facing = (rec[12] + 2 * map_turns()) & 7;
 		n->sprite = u16_at(rec + 14);
 		n->feet = FEET_Y;
 		n->cols = 1;
@@ -229,6 +230,18 @@ int npc_open(const char *dir)
 	nlisted = i;
 	fclose(f);
 	return 0;
+}
+
+void npc_turned(int step)
+{
+	int i;
+
+	for (i = 0; i < nlisted; i++) {
+		struct npc *n = &listed[i];
+
+		n->facing = (n->facing + 2 * step) & 7;
+		map_project(n->pos, &n->x, &n->y, &n->depth);
+	}
 }
 
 void npc_show_listed(bool show)

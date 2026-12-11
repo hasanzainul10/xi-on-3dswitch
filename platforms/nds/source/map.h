@@ -42,6 +42,23 @@ void map_vblank(void);
  * The facing, as tools/sprite_nds.py's DIRECTIONS (0 s, 1 se ... 7 sw),
  * nearest a yaw (radians, the game's: 0 east) on this map's screen.
  */
+/*
+ * Turns a 3D map's camera by step quarter turns, clockwise. (x, y), a
+ * map pixel on the ground at height ground (1/256 yalm, the game's y),
+ * becomes where that place is in the new view. False when the map does
+ * not turn.
+ */
+bool map_turn(int step, int *x, int *y, int32_t ground);
+
+/*
+ * The camera's right and ahead along the ground, as (x, z) of length 1:
+ * the D-pad walks along them.
+ */
+void map_ground(float right[2], float ahead[2]);
+
+/* How many quarter turns the camera is from the first view. */
+int map_turns(void);
+
 int map_facing(float yaw);
 
 /* A place (1/256 yalm) as a map pixel and a depth (1/16 yalm). */

@@ -16,6 +16,8 @@
 #define CHUNK 256
 #define HEAD 16
 #define ENTRY 20
+#define VIEW_HEAD 40
+#define MAX_VIEWS 4
 /* chunks loaded at once, and how far past the screen a chunk is drawn */
 #define CACHE 32
 #define MARGIN 128
@@ -35,6 +37,18 @@ struct entry {
 static char path[96];
 /* mesh.bin, open while its zone is: a chunk is read with one seek */
 static FILE *file;
+/* a view: the camera's turn, axes and origin, and its chunks' table */
+struct view {
+	int turn;
+	int16_t axes[9];
+	int32_t origin[2];
+	uint32_t chunks, at;
+};
+
+static struct view views[MAX_VIEWS];
+static int nviews, scale;
+/* the view drawn, and the one the player turned to, kept across zones */
+static int shown, turned;
 static struct entry *entries;
 static int nentries;
 static uint32_t lists_at;
@@ -142,35 +156,28 @@ static void start_3d(void)
 	REG_DISPCNT |= ENABLE_3D | DISPLAY_BG0_ACTIVE;
 }
 
-int map3d_open(const char *dir)
+/* Reads view v's chunk table: it is the one drawn from now on. */
+static int use_view(int v)
 {
-	uint8_t head[HEAD], *table;
-	uint32_t tex_bytes;
+	const struct view *w = &views[v];
+	uint8_t *table;
 	int i;
 
-	uint64_t t = xi_ms();
-
-	map3d_close();
-	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
-	file = fopen(path, "rb");
-	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4)) {
-		if (file)
-			fclose(file);
-		file = NULL;
-		return -1;
-	}
-	nentries = (uint16_t)s16_at(head + 6);
-	tex_bytes = u32_at(head + 12);
-	table = malloc((size_t)nentries * ENTRY);
-	entries = malloc(sizeof(*entries) * nentries);
-	if (!table || !entries ||
-	    read_at(HEAD + tex_bytes, (uint32_t)nentries * ENTRY, table)) {
-		log_line("%s: no room for its %d chunks\n", path, nentries);
+	free_cache();
+	free(entries);
+	entries = NULL;
+	nentries = 0;
+	table = malloc((size_t)w->chunks * ENTRY);
+	entries = malloc(sizeof(*entries) * w->chunks);
+	if (!table || !entries || read_at(w->at, w->chunks * ENTRY, table)) {
+		log_line("%s: no room for view %d's %lu chunks\n", path, v,
+			 (unsigned long)w->chunks);
 		free(table);
 		free(entries);
 		entries = NULL;
 		return -1;
 	}
+	nentries = (int)w->chunks;
 	for (i = 0; i < nentries; i++) {
 		const uint8_t *p = table + i * ENTRY;
 
@@ -182,21 +189,96 @@ int map3d_open(const char *dir)
 		entries[i].whole = u32_at(p + 16);
 	}
 	free(table);
-	lists_at = HEAD + tex_bytes + (uint32_t)nentries * ENTRY;
-	if (load_textures(tex_bytes)) {
-		log_line("%s: its textures did not load\n", path);
+	lists_at = w->at + w->chunks * ENTRY;
+	shown = v;
+	wanted = -1;
+	return 0;
+}
+
+int map3d_open(const char *dir)
+{
+	uint8_t head[HEAD], at[VIEW_HEAD];
+	uint32_t tex_bytes;
+	uint64_t t = xi_ms();
+	int i, k;
+
+	map3d_close();
+	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
+	file = fopen(path, "rb");
+	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
+	    s16_at(head + 4) != 2) {
+		if (file)
+			fclose(file);
+		file = NULL;
+		return -1;
+	}
+	nviews = s16_at(head + 6);
+	scale = (uint16_t)s16_at(head + 10);
+	tex_bytes = u32_at(head + 12);
+	if (nviews < 1 || nviews > MAX_VIEWS)
+		nviews = 0;
+	for (i = 0; i < nviews; i++) {
+		struct view *w = &views[i];
+
+		if (read_at(HEAD + tex_bytes + i * VIEW_HEAD, VIEW_HEAD, at)) {
+			nviews = 0;
+			break;
+		}
+		w->turn = s16_at(at);
+		for (k = 0; k < 9; k++)
+			w->axes[k] = s16_at(at + 4 + 2 * k);
+		w->origin[0] = (int32_t)u32_at(at + 22);
+		w->origin[1] = (int32_t)u32_at(at + 26);
+		w->chunks = u32_at(at + 30);
+		w->at = u32_at(at + 34);
+	}
+	if (!nviews || use_view(turned % nviews) ||
+	    load_textures(tex_bytes)) {
+		log_line("%s: did not open\n", path);
+		fclose(file);
+		file = NULL;
 		free(entries);
 		entries = NULL;
 		return -1;
 	}
 	on = true;
-	for (i = 0; i < CACHE; i++)
-		cache[i].e = -1;
 	start_3d();
-	log_line("%s: %d chunks, %lu KB of textures, %lu ms\n", path,
-		 nentries, (unsigned long)(tex_bytes >> 10),
+	log_line("%s: %d views, %lu KB of textures, %lu ms\n", path, nviews,
+		 (unsigned long)(tex_bytes >> 10),
 		 (unsigned long)(xi_ms() - t));
 	return 0;
+}
+
+int map3d_turn(int step)
+{
+	int v;
+
+	if (!on || nviews < 2)
+		return -1;
+	v = ((shown + step) % nviews + nviews) % nviews;
+	if (use_view(v)) {
+		/* the view before, which fitted then */
+		use_view(turned);
+		return -1;
+	}
+	turned = v;
+	log_line("view %d: turn %d\n", v, views[v].turn);
+	return 0;
+}
+
+int map3d_shown(void)
+{
+	return shown;
+}
+
+void map3d_camera(int16_t axes[9], int32_t origin[2], int *px_scale)
+{
+	const struct view *w = &views[shown];
+
+	memcpy(axes, w->axes, sizeof(w->axes));
+	origin[0] = w->origin[0];
+	origin[1] = w->origin[1];
+	*px_scale = scale;
 }
 
 /* The first entry at or after (row, col), in the table's order. */

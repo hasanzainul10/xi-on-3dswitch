@@ -193,6 +193,7 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
 	const float step = (z->speed ? z->speed : 40) * 0.1f * dt;
 	const float half = 0.70710678f;
 	float sx = 0, sy = 0, mx, mz, x = z->pos[0], w = z->pos[2];
+	float right[2], ahead[2];
 
 	if (held & KEY_LEFT)
 		sx -= 1;
@@ -208,9 +209,9 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
 		sx *= half;
 		sy *= half;
 	}
-	/* the camera turns 45 degrees: right (1, -1), ahead (1, 1), halved */
-	mx = (sx + sy) * half * step;
-	mz = (sy - sx) * half * step;
+	map_ground(right, ahead);
+	mx = (sx * right[0] + sy * ahead[0]) * step;
+	mz = (sx * right[1] + sy * ahead[1]) * step;
 	move_step(z->pos, mx, mz);
 	z->yaw = atan2f(-mz, mx);
 	return hypotf(z->pos[0] - x, z->pos[2] - w);
@@ -731,6 +732,7 @@ int main(void)
 	int x, y, cx, cy, vx, vy, depth, frames = 0, fps = 0, shown = 0;
 	int room = 0;
 	int zoom = 256, zone = 0, seconds = 0;
+	bool turned = false;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
 
@@ -813,6 +815,14 @@ int main(void)
 					     held, keysUp());
 		if (menu_open() || dialog_open() || death_open())
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
+		/* SELECT turns a 3D map's camera a quarter turn */
+		else if (down & KEY_SELECT && !chat_typing() &&
+			 map_turn(1, &cx, &cy,
+				  z ? (int32_t)(z->pos[1] * 256) : start[1])) {
+			sound_play(SOUND_MOVE);
+			npc_turned(1);
+			turned = true;
+		}
 		if (z) {
 			int32_t at[3];
 
@@ -847,6 +857,9 @@ int main(void)
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
 			room = room_for(at);
 			/* the camera follows us as the settings say */
+			if (turned)
+				camera_snap(cx, cy);
+			turned = false;
 			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		} else {
 			scroll(held, &cx, &cy);

@@ -277,6 +277,26 @@ void page_list(const char *title, const char *corner, int n, int at, int top,
 		page_keys(keys);
 }
 
+int page_wrap(int row, int rows, int skip, const char *text,
+	      uint32_t colour)
+{
+	char line[PAGE_COLS + 1];
+	int lines = 0, n, cut;
+
+	while (*text) {
+		n = strcspn(text, "\n");
+		cut = n <= PAGE_COLS ? n : cut_at(text, PAGE_COLS);
+		snprintf(line, sizeof(line), "%.*s", cut, text);
+		if (lines >= skip && lines - skip < rows)
+			page_text(row + lines - skip, 0, line, colour, false);
+		lines++;
+		text += cut;
+		if (*text == ' ' || *text == '\n')
+			text++;
+	}
+	return lines;
+}
+
 int page_row_at(int py, int n, int top)
 {
 	int r = py / 8 - ROWS_Y;

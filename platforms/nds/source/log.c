@@ -7,6 +7,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "data.h"
 #include "page.h"
@@ -39,7 +40,9 @@ void log_line(const char *fmt, ...)
 	vfprintf(log, fmt, ap);
 	va_end(ap);
 	if (xi_ms() - flushed >= FLUSH_MS) {
+		/* the file's size reaches the card's FAT only with a sync */
 		fflush(log);
+		fsync(fileno(log));
 		flushed = xi_ms();
 	}
 }

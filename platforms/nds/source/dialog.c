@@ -1,0 +1,290 @@
+/* SPDX-License-Identifier: MIT */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <nds.h>
+
+#include "../../3ds/battletext.h"
+#include "../../3ds/chatlog.h"
+#include "../../3ds/event.h"
+#include "../../3ds/names.h"
+#include "../../3ds/talk.h"
+#include "data.h"
+#include "dialog.h"
+#include "page.h"
+
+#define WHITE 0xFFFFFFFFu
+#define GOLD 0xFFD870FFu
+#define TEXT_ROWS (TAB_ROWS - 2)
+
+static struct xi_zone *zone;
+static struct names zone_names;
+static struct far_names item_one, item_many;
+static u32 events_seen, talks_seen;
+/* the choice at the cursor, and the first shown */
+static int at, top;
+/* the line's first row shown, for one longer than the tab */
+static int skip;
+/* how many, while an event asks for a number */
+static long number;
+/* what was asked last, so that new choices start at their default */
+static char asked[160];
+
+int ev_actor_busy(uint32_t who)
+{
+	(void)who;
+	return 0;
+}
+
+const char *ev_name_of(uint32_t id)
+{
+	return name_of(id);
+}
+
+const char *ev_name_in(int table, long number)
+{
+	/*
+	 * 0x25 names items too, in the lines that count them, and 0x23 in
+	 * the lists of 0xD4's
+	 */
+	if (table >= EV_ITEMS - 1 && table <= EV_ITEMS + 1 && number > 0 &&
+	    number < 0x10000)
+		return item_name((u16)number);
+	if (table == EV_KEY_ITEMS && number >= 0 && number < 0x10000)
+		return name_in(&g_key_item_names, (u16)number);
+	if (table == EV_ZONES && number >= 0 && number < 0x10000)
+		return name_in(&zone_names, (u16)number);
+	return "";
+}
+
+const char *ev_item_counted(long item, long count)
+{
+	const char *name;
+
+	if (item <= 0 || item >= 0x10000)
+		return "";
+	name = far_name(count == 1 ? &item_one : &item_many, (u16)item);
+	return name[0] && strcmp(name, "?") ? name : item_name((u16)item);
+}
+
+/*
+ * Room for an event's script blocks (up to about 54 KB a block), kept
+ * while no event runs: the caches fill the DS's 4 MB otherwise
+ */
+#define RESERVE (96 * 1024)
+static void *reserve;
+
+static void keep_reserve(bool keep)
+{
+	if (keep && !reserve)
+		reserve = malloc(RESERVE);
+	if (!keep) {
+		free(reserve);
+		reserve = NULL;
+	}
+}
+
+void dialog_init(void)
+{
+	char path[64];
+
+	keep_reserve(true);
+
+	snprintf(path, sizeof(path), "%s/zones.bin", data_dir());
+	load_names(&zone_names, path);
+	snprintf(path, sizeof(path), "%s/items_one.bin", data_dir());
+	open_far_names(&item_one, path);
+	snprintf(path, sizeof(path), "%s/items_many.bin", data_dir());
+	open_far_names(&item_many, path);
+}
+
+void dialog_zone(int zone_id)
+{
+	load_npc_names((u16)zone_id);
+	log_line("zone %d: %s\n", zone_id,
+		 ev_zone(zone_id) ? "events" : "no events");
+}
+
+/* the lines NPCs say outside events */
+static void talks(struct xi_zone *z)
+{
+	char by[32], text[400], line[440];
+
+	if (z->ntalks - talks_seen > XI_TALKS)
+		talks_seen = z->ntalks - XI_TALKS;
+	for (; talks_seen < z->ntalks; talks_seen++) {
+		const struct xi_talk *t = &z->talk[talks_seen % XI_TALKS];
+		char *c;
+
+		talk_line(t, by, sizeof(by), text, sizeof(text));
+		snprintf(line, sizeof(line), "%s%s%s", by, by[0] ? ": " : "",
+			 text);
+		for (c = line; *c; c++)
+			if (*c == '\n' || *c == '\v')
+				*c = ' ';
+		chat_line(0, line);
+	}
+}
+
+/* new choices start where the script says, as the game's do */
+static void choices_came(void)
+{
+	const char *list = NULL, *question;
+	char now[sizeof(asked)];
+	int n, start;
+
+	question = ev_choice(&list, &n, &start);
+	snprintf(now, sizeof(now), "%.79s|%.79s", question ? question : "",
+		 list ? list : "");
+	if (!strcmp(now, asked))
+		return;
+	snprintf(asked, sizeof(asked), "%s", now);
+	at = start >= 0 && start < n ? start : 0;
+	top = at >= PAGE_ROWS ? at - PAGE_ROWS + 1 : 0;
+	g_tab_dirty = 1;
+}
+
+void dialog_poll(struct xi_zone *z)
+{
+	static int was = EV_OFF;
+
+	zone = z;
+	if (z->events != events_seen) {
+		events_seen = z->events;
+		skip = 0;
+		asked[0] = 0;
+		log_line("event %u from %08lx\n", z->event.id,
+			 (unsigned long)z->event.npc);
+		keep_reserve(false);
+		if (!talk_start(z, name_of(z->login->character),
+				z->self_index < XI_ENTITIES ?
+					z->entity[z->self_index].race :
+					0)) {
+			log_line("event %u: no script\n", z->event.id);
+			xi_zone_event_reply(z, 0, 0);
+		}
+	} else if (ev_state() != EV_OFF) {
+		talk_run(z);
+	}
+	if (ev_state() == EV_ASK)
+		choices_came();
+	if (ev_state() != was) {
+		was = ev_state();
+		keep_reserve(was == EV_OFF);
+		skip = 0;
+		number = 0;
+		g_tab_dirty = 1;
+	}
+	talks(z);
+}
+
+bool dialog_open(void)
+{
+	int s = ev_state();
+
+	return zone && s != EV_OFF && s != EV_RUN;
+}
+
+static void pick(int k)
+{
+	ev_pick(k);
+	asked[0] = 0;
+	talk_run(zone);
+}
+
+uint32_t dialog_input(uint32_t down, int touch_y)
+{
+	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_UP |
+			      KEY_DOWN | KEY_LEFT | KEY_RIGHT;
+	const char *list;
+	int n, start, k;
+
+	if (!dialog_open())
+		return down;
+	if (down)
+		g_tab_dirty = 1;
+	switch (ev_state()) {
+	case EV_TEXT:
+		if (down & KEY_A &&
+		    page_wrap(0, 0, 0, ev_text(), WHITE) > skip + TEXT_ROWS)
+			skip += TEXT_ROWS;
+		else if (down & (KEY_A | KEY_B))
+			ev_next();
+		break;
+	case EV_ASK:
+		ev_choice(&list, &n, &start);
+		if (down & KEY_TOUCH) {
+			k = page_row_at(touch_y, n, top);
+			if (k >= 0 && k == at)
+				pick(k);
+			else if (k >= 0)
+				at = k;
+			break;
+		}
+		list_move(down, n, PAGE_ROWS, &at, &top);
+		if (down & KEY_A)
+			pick(at);
+		else if (down & KEY_B)
+			pick(-1);
+		break;
+	case EV_NUMBER:
+		if (down & KEY_UP)
+			number++;
+		if (down & KEY_DOWN && number > 0)
+			number--;
+		if (down & KEY_RIGHT)
+			number += 10;
+		if (down & KEY_LEFT)
+			number = number > 10 ? number - 10 : 0;
+		if (down & KEY_A)
+			ev_give_number(number);
+		else if (down & KEY_B)
+			ev_give_number(0);
+		break;
+	case EV_STRING:
+		/* typing for an event is not offered: an empty answer */
+		if (down & (KEY_A | KEY_B))
+			ev_give_string("");
+		break;
+	}
+	return down & ~mine;
+}
+
+static void choice_row(int k, struct row *r)
+{
+	talk_choice(k, r->left, sizeof(r->left));
+}
+
+void dialog_draw(void)
+{
+	const char *list, *question;
+	char line[PAGE_COLS + 1];
+	int n, start;
+
+	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
+	switch (ev_state()) {
+	case EV_TEXT:
+		page_text(TAB_Y, 0,
+			  ev_speaker() ? ev_name_of(ev_speaker()) : "", GOLD,
+			  false);
+		page_wrap(TAB_Y + 2, TEXT_ROWS, skip, ev_text(), WHITE);
+		page_keys("A next");
+		break;
+	case EV_ASK:
+		question = ev_choice(&list, &n, &start);
+		page_list(question && question[0] ? question : "Choose", NULL,
+			  n, at, top, choice_row, NULL, "A choose  B cancel");
+		break;
+	case EV_NUMBER:
+		page_text(TAB_Y, 0, "How many?", GOLD, false);
+		snprintf(line, sizeof(line), "< %ld >", number);
+		page_text(TAB_Y + 3, 12, line, WHITE, false);
+		page_keys("Up/Down 1  Left/Right 10  A give  B none");
+		break;
+	case EV_STRING:
+		page_text(TAB_Y, 0, "The event asks for text.", GOLD, false);
+		page_keys("A or B answers nothing");
+		break;
+	}
+}

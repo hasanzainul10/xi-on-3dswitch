@@ -23,10 +23,10 @@
 #define SWING_MS 700
 #define SWINGS 16
 /*
- * "Ahead", for the first target picked: the screen's up, as the camera
- * looks along (1, 1) on the ground (main.c's walk())
+ * No "ahead" for the first target picked (target.h): from above, the
+ * nearest is the one meant
  */
-#define SCREEN_UP 0.78539816f
+#define NO_AHEAD NAN
 
 static struct xi_zone *zone;
 /* items are many, so their names are read from the card as needed */
@@ -111,6 +111,9 @@ const char *name_of(u32 id)
 	for (i = 0; id == self_id() && i < zone->login->ncharacters; i++)
 		if (zone->login->characters[i].id == id)
 			return zone->login->characters[i].name;
+	/* an NPC's as the game names it: the server's have underscores */
+	if (npc_name(id) && npc_name(id)[0])
+		return npc_name(id);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &zone->entity[i];
 
@@ -325,22 +328,26 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (!z)
 		return 0;
 	if (up & lr && !layer_used && xi_ms() - since < TAP_MS)
-		target_step(z, z->pos, SCREEN_UP, up & KEY_R ? 1 : -1);
+		target_step(z, z->pos, NO_AHEAD, up & KEY_R ? 1 : -1);
 	if (held & lr)
 		return 0;
 	if (down & KEY_B && g_target >= 0) {
 		if (g_engaged)
-			target_fight(z, z->pos, SCREEN_UP, 0);
+			target_fight(z, z->pos, NO_AHEAD, 0);
 		g_target = -1;
 	}
 	if (down & KEY_A) {
 		if (g_engaged)
-			target_fight(z, z->pos, SCREEN_UP, 0);
+			target_fight(z, z->pos, NO_AHEAD, 0);
 		else if (g_target < 0)
-			target_step(z, z->pos, SCREEN_UP, 1);
+			target_step(z, z->pos, NO_AHEAD, 1);
 		else if (target_is_monster(z, g_target)) {
 			face_target(z);
-			target_fight(z, z->pos, SCREEN_UP, 1);
+			target_fight(z, z->pos, NO_AHEAD, 1);
+		} else if (!z->entity[g_target].is_player) {
+			face_target(z);
+			xi_zone_act(z, z->entity[g_target].id, (u16)g_target,
+				    XI_TALK);
 		}
 	}
 	return 0;

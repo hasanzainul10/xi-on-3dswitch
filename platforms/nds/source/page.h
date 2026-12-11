@@ -54,6 +54,12 @@ const u16 *page_glyph(char ch);
  * and the rest dark
  */
 void page_bar(int row, int col, int cells, int percent, uint32_t colour);
+/*
+ * text wrapped at spaces and line breaks, its lines from skip on, at
+ * most rows of them from row. Returns how many lines it makes in all.
+ */
+int page_wrap(int row, int rows, int skip, const char *text,
+	      uint32_t colour);
 /* the row of page_list()'s under a touch at pixel y, or -1 */
 int page_row_at(int py, int n, int top);
 

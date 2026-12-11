@@ -16,12 +16,14 @@
 #include <filesystem.h>
 #include <nds.h>
 
+#include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
 #include "../../3ds/target.h"
 #include "../../3ds/walk.h"
 #include "data.h"
 #include "battle.h"
 #include "chat.h"
+#include "dialog.h"
 #include "gear.h"
 #include "hud.h"
 #include "lines.h"
@@ -304,7 +306,7 @@ static int largest_free_kb(void)
 
 	while (lo < hi) {
 		int mid = (lo + hi + 1) / 2;
-		void *p = malloc((size_t)mid << 10);
+		void *volatile p = malloc((size_t)mid << 10);
 
 		if (p)
 			lo = mid;
@@ -343,6 +345,19 @@ static void open_zone(int zone)
 	log_line("zone %d open, %d KB in one piece free\n", zone,
 		 largest_free_kb());
 	lines_open(zone);
+	dialog_zone(zone);
+}
+
+/* how many characters are near enough to target */
+static int targets_near(const struct xi_zone *z)
+{
+	int i, n = 0;
+
+	for (i = 0; i < XI_ENTITIES; i++)
+		if (target_ok(z, i) &&
+		    target_distance(z, z->pos, i) <= TARGET_REACH)
+			n++;
+	return n;
 }
 
 /* the Info tab: how the client is doing */
@@ -357,8 +372,8 @@ static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 	snprintf(line, sizeof(line), "pixel %d %d  room %d", cx, cy, room);
 	page_text(y++, 0, line, 0xFFFFFFFFu, false);
 	page_text(y++, 0, near ? near : "", 0xFFFFFFFFu, false);
-	snprintf(line, sizeof(line), "%s, %d KB free", data_dir(),
-		 largest_free_kb());
+	snprintf(line, sizeof(line), "%s, %s, %d KB free", data_dir(),
+		 isDSiMode() ? "DSi" : "DS", largest_free_kb());
 	page_text(y++, 0, line, 0x9090A0FFu, false);
 	if (!z)
 		return;
@@ -374,6 +389,9 @@ static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 	snprintf(line, sizeof(line), "not sent %lu (%d)",
 		 (unsigned long)z->not_sent, z->send_error);
 	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	snprintf(line, sizeof(line), "target %d, %d near, ev %lu",
+		 g_target, targets_near(z), (unsigned long)z->events);
+	page_text(y++, 0, line, 0xFFFFFFFFu, false);
 }
 
 static void no_row(int k, struct row *r)
@@ -386,9 +404,15 @@ static void no_row(int k, struct row *r)
 static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 		     int room, const char *near)
 {
-	const char *hint = "A fight  L/R target  Y chat  X menu";
+	const char *hint = "A fight or talk  L/R target  Y chat  X menu";
 
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
+	if (dialog_open()) {
+		dialog_draw();
+		party_draw(z);
+		tabs_draw(NULL);
+		return;
+	}
 	switch (tab_shown()) {
 	case TAB_LOG:
 		chat_draw();
@@ -424,10 +448,14 @@ static void hud_online(const struct xi_zone *z, int layer)
 	static const char *const none[4] = { NULL, NULL, NULL, NULL };
 	static const bool ready[4] = { true, true, true, true };
 	const struct xi_entity *e = g_target >= 0 ? &z->entity[g_target] : NULL;
+	int32_t at[3];
 	int x, y;
 
-	if (e && npc_head(e->id, &x, &y))
-		hud_label(e->name, e->monster || e->is_player ? e->hpp : -1,
+	if (e)
+		to_fixed(e->pos, at);
+	if (e && (npc_head(e->id, &x, &y) || npc_at(at, &x, &y)))
+		hud_label(e->is_player ? e->name : name_of(e->id),
+			  e->monster || e->is_player ? e->hpp : -1,
 			  target_colour(z, e), x, y);
 	else
 		hud_label(NULL, 0, 0, 0, 0);
@@ -469,7 +497,7 @@ int main(void)
 {
 	struct xi_zone *z = NULL;
 	int x, y, cx, cy, depth, frames = 0, fps = 0, shown = 0, room = 0;
-	int zoom = 256, zone = 0;
+	int zoom = 256, zone = 0, seconds = 0;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
 
@@ -480,6 +508,7 @@ int main(void)
 		stop("NitroFS did not start");
 	printf("data in %s\n", data_dir());
 	battle_init();
+	dialog_init();
 	if (net_configured()) {
 		z = net_start();
 		if (!z)
@@ -508,6 +537,9 @@ int main(void)
 			fps = shown;
 			shown = 0;
 			second = now;
+			if (++seconds % 10 == 0)
+				log_line("%d fps, %d KB in one piece free\n",
+					 fps, largest_free_kb());
 		}
 		shown++;
 		dt = (float)(now - before) / 1000;
@@ -518,7 +550,8 @@ int main(void)
 		if (down & KEY_TOUCH)
 			touchRead(&touch);
 		tabs_input(down, touch.px, touch.py);
-		if (!chat_typing())
+		down = dialog_input(down, touch.py);
+		if (!chat_typing() && !dialog_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  touch.py);
 		chat_input(z, down);
@@ -526,7 +559,7 @@ int main(void)
 		if (!chat_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
-		if (menu_open())
+		if (menu_open() || dialog_open())
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		if (z) {
 			int32_t at[3];
@@ -547,6 +580,7 @@ int main(void)
 				lines_check(z);
 				chat_poll(z);
 				battle_poll(z);
+				dialog_poll(z);
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);

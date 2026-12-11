@@ -594,6 +594,17 @@ static int frame_of(struct npc *n)
 /* the last npc_draw()'s view, for npc_head() */
 static int view_x, view_y, view_zoom = 256;
 
+bool npc_at(const int32_t pos[3], int *sx, int *sy)
+{
+	int x, y, depth;
+
+	map_project(pos, &x, &y, &depth);
+	*sx = (x - view_x) * view_zoom >> 8;
+	*sy = (y - SIZE / 4 - view_y) * view_zoom >> 8;
+	return *sx >= 0 && *sx < SCREEN_WIDTH && *sy >= 0 &&
+	       *sy < SCREEN_HEIGHT;
+}
+
 bool npc_head(uint32_t id, int *sx, int *sy)
 {
 	int total = (show_listed ? nlisted : 0) + nadded, i;

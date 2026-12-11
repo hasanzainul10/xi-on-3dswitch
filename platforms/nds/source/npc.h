@@ -65,6 +65,11 @@ int npc_cycle_ms(int sprite, int motion);
  * Where character id's head was on the screen at the last npc_draw():
  * false when it was not drawn or is off the screen.
  */
+/*
+ * Where a place in the zone shows on the top screen, for something with
+ * no sprite: false when it is off the screen
+ */
+bool npc_at(const int32_t pos[3], int *sx, int *sy);
 bool npc_head(uint32_t id, int *sx, int *sy);
 
 /* The name of the character whose feet are nearest map pixel (x, y). */

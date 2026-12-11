@@ -75,3 +75,6 @@ int equip_picks(const struct xi_zone *z, int slot, struct pick *p,
  * linkshell put on or taken off. 0 when it is not gear we can wear.
  */
 int item_wear(struct xi_zone *z, int slot);
+
+/* /equip's slot word ("main", "lring"...) as an equipment slot, or -1 */
+int equip_word(const char *word);

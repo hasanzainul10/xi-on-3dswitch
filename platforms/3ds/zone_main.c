@@ -18050,26 +18050,7 @@ static int macro_target(const char *t)
 	return -2;
 }
 
-/* among the ids we know (bits), the one named name in any case; or -1 */
-static int known_named(const u8 *bits, int nbits, const struct names *t,
-		       u16 names_at, const char *name)
-{
-	for (int i = 1; i < nbits; ++i)
-		if (bit_of(bits, nbits, i) &&
-		    !strcasecmp(name_in(t, (u16)(names_at + i)), name))
-			return i;
-	return -1;
-}
 
-/* the first inventory slot of the item named name, or -1 */
-static int item_named(const char *name)
-{
-	for (int i = 1; i < XI_BAG_SLOTS; ++i)
-		if (g_zone.bag[0][i].id && g_zone.bag[0][i].count &&
-		    !strcasecmp(item_name(g_zone.bag[0][i].id), name))
-			return i;
-	return -1;
-}
 
 /* a sub-target's tag in chat ("stpc" of "Raising <stpc>"), or "" */
 static void chat_tag(const char *s, char *tag, size_t size)
@@ -18196,7 +18177,7 @@ static void macro_act(const struct hb_cmd *c, int t)
 	int id = -1, k = 0;
 
 	if (c->verb == HB_USE) {
-		id = item_named(c->what);
+		id = item_named(&g_zone, c->what);
 		if (id >= 0)
 			item_on(&g_zone, id, t);
 	} else {
@@ -18215,33 +18196,12 @@ static void macro_act(const struct hb_cmd *c, int t)
 		macro_bad("Macro: you have no \"%s\".", c->what);
 }
 
-/*
- * /equip's slot words, as the game's, to the equipment slots 0x050
- * numbers (g_slot_name's order)
- */
-static const struct {
-	const char *word;
-	u8 slot;
-} g_equip_word[] = {
-	{ "main", 0 },	 { "sub", 1 },	  { "range", 2 },
-	{ "ranged", 2 }, { "ammo", 3 },	  { "head", 4 },
-	{ "body", 5 },	 { "hands", 6 },  { "legs", 7 },
-	{ "feet", 8 },	 { "neck", 9 },	  { "waist", 10 },
-	{ "ear1", 11 },	 { "lear", 11 },  { "left_ear", 11 },
-	{ "ear2", 12 },	 { "rear", 12 },  { "right_ear", 12 },
-	{ "ring1", 13 }, { "lring", 13 }, { "left_ring", 13 },
-	{ "ring2", 14 }, { "rring", 14 }, { "right_ring", 14 },
-	{ "back", 15 },
-};
 
 /* /equip: the named gear from the inventory or a wardrobe */
 static void macro_equip(const struct hb_cmd *c)
 {
-	int to = -1;
+	int to = equip_word(c->slot);
 
-	for (u32 k = 0; k < ARRAY_SIZE(g_equip_word); ++k)
-		if (!strcmp(c->slot, g_equip_word[k].word))
-			to = g_equip_word[k].slot;
 	if (to < 0) {
 		macro_bad("Macro: no slot \"%s\".", c->slot);
 		return;

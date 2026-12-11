@@ -9,6 +9,7 @@
 #include <3ds.h>
 
 #include "hotbar.h"
+#include "names.h"
 #include "net/xinet.h"
 
 /* a slot's name: the spell's, the ability's, the item's or the macro's */
@@ -28,3 +29,9 @@ enum { XBAR_USED, XBAR_EMPTY, XBAR_NO_ITEM, XBAR_MACRO };
  * is one of our party. A macro is left to the client (XBAR_MACRO).
  */
 int xbar_use(struct xi_zone *z, const struct hb_slot *s, int t, int on_us);
+
+/* among the ids we know (bits), the one named name in any case; or -1 */
+int known_named(const u8 *bits, int nbits, const struct names *t,
+		u16 names_at, const char *name);
+/* the first inventory slot of the item named name, or -1 */
+int item_named(const struct xi_zone *z, const char *name);

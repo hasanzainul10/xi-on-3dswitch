@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <string.h>
+#include <strings.h>
 
 #include "commands.h"
 #include "items.h"
@@ -97,4 +98,23 @@ int xbar_use(struct xi_zone *z, const struct hb_slot *s, int t, int on_us)
 	default:
 		return XBAR_EMPTY;
 	}
+}
+
+int known_named(const u8 *bits, int nbits, const struct names *t,
+		u16 names_at, const char *name)
+{
+	for (int i = 1; i < nbits; ++i)
+		if (bit_of(bits, nbits, i) &&
+		    !strcasecmp(name_in(t, (u16)(names_at + i)), name))
+			return i;
+	return -1;
+}
+
+int item_named(const struct xi_zone *z, const char *name)
+{
+	for (int i = 1; i < XI_BAG_SLOTS; ++i)
+		if (z->bag[0][i].id && z->bag[0][i].count &&
+		    !strcasecmp(item_name(z->bag[0][i].id), name))
+			return i;
+	return -1;
 }

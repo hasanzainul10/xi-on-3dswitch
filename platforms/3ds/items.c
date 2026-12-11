@@ -290,3 +290,28 @@ int item_wear(struct xi_zone *z, int slot)
 	log_line("equip %d from 0/%d\n", to, slot);
 	return 1;
 }
+
+/* the game's words, to the equipment slots 0x050 numbers */
+static const struct {
+	const char *word;
+	u8 slot;
+} equip_words[] = {
+	{ "main", 0 },	 { "sub", 1 },	  { "range", 2 },
+	{ "ranged", 2 }, { "ammo", 3 },	  { "head", 4 },
+	{ "body", 5 },	 { "hands", 6 },  { "legs", 7 },
+	{ "feet", 8 },	 { "neck", 9 },	  { "waist", 10 },
+	{ "ear1", 11 },	 { "lear", 11 },  { "left_ear", 11 },
+	{ "ear2", 12 },	 { "rear", 12 },  { "right_ear", 12 },
+	{ "ring1", 13 }, { "lring", 13 }, { "left_ring", 13 },
+	{ "ring2", 14 }, { "rring", 14 }, { "right_ring", 14 },
+	{ "back", 15 },
+};
+
+int equip_word(const char *word)
+{
+	for (size_t k = 0; k < sizeof(equip_words) / sizeof(*equip_words);
+	     ++k)
+		if (!strcmp(word, equip_words[k].word))
+			return equip_words[k].slot;
+	return -1;
+}

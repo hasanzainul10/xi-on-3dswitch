@@ -136,6 +136,17 @@ class Views:
             counts = np.stack([(blocks == q).sum(axis=(1, 3)) for q in keys])
             owner = keys[np.argmax(counts, axis=0)]
             solid = sprite_nds.shrink(img, k)[..., 3] == 255
+            # a protected part takes a pixel it covers enough of, as
+            # sprite_nds.keep_parts does for a whole sprite
+            kept = sprite_nds.find_protected(self.ch)
+            if kept.any():
+                on = ((ids >= 0) & kept[tri])[:h * k, :w * k].reshape(
+                    h, k, w, k)
+                held = np.stack([((blocks == q) & on).sum(axis=(1, 3))
+                                 for q in keys])
+                take = on.mean(axis=(1, 3)) >= sprite_nds.PROTECT_COVER
+                owner = np.where(take, keys[np.argmax(held, axis=0)], owner)
+                solid |= take
             self.split[view] = (owner, solid, key)
         return self.split[view]
 

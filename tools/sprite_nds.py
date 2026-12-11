@@ -150,6 +150,10 @@ NOSE_SIDE = 0.25
 NOSE_DOWN = 1.2
 NOSE_DISC = 0.12
 MARK_VIVID = 0.4
+# a protected part takes a sprite pixel it covers this share of; ears
+# are the head's triangles reaching EAR_REACH of its farthest corner
+PROTECT_COVER = 0.25
+EAR_REACH = 0.8
 # the close-up the colour is read from: its size in pixels and in the
 # eyes' distance, the disc read around each eye's middle as a share of
 # that distance. The colour is read from the disc's pixels darker than
@@ -609,6 +613,8 @@ class Character:
         self.eye_band = features.get('eye_band')
         self.mark_specs = features.get('marks', [])
         self.marks = None
+        self.protect_specs = features.get('protect', [])
+        self.protected = None
 
     def eye_points(self, frame, yaw):
         """The eyes' places in the game's space (n, 3), posed like
@@ -1144,10 +1150,81 @@ def inner_lines(ch, full, k, shade=INNER_SHADE, jump=0.25):
 
 
 def render(ch, args, full):
-    """render_full's views, shrunk."""
+    """render_full's views, shrunk, the protected parts kept."""
+    k = args.supersample
     if args.no_inner_lines:
-        return [shrink(img, args.supersample) for img, _, _ in full]
-    return [inner_lines(ch, f, args.supersample) for f in full]
+        small = [shrink(img, k) for img, _, _ in full]
+    else:
+        small = [inner_lines(ch, f, k) for f in full]
+    return [keep_parts(ch, s, f, k) for s, f in zip(small, full)]
+
+
+def find_protected(ch):
+    """Which triangles are protected parts (protect_specs): the bones
+    listed and all under them, and with "ears" the head's triangles
+    reaching farthest across or up from its middle. Made once a
+    character.
+    """
+    if ch.protected is not None:
+        return ch.protected
+    ch.protected = np.zeros(len(ch.slot), bool)
+    first = ch.ba.reshape(-1, 3)[:, 0]
+    for spec in ch.protect_specs:
+        if 'bones' in spec:
+            bones = {b for top in spec['bones'] for b in subtree(ch.skel, top)
+                     if top < len(ch.skel)}
+            ch.protected |= np.isin(first, list(bones))
+        elif spec.get('what') == 'ears' and ch.head is not None:
+            ch.protected |= ears_of(ch)
+    return ch.protected
+
+
+def ears_of(ch):
+    """The head's triangles whose middles reach EAR_REACH or more of the
+    farthest any of its corners reaches across or up from the middle of
+    the head (the face slot's, for a player): long ears and the like.
+    """
+    tris = ch.corners(0, 0.0, {})[0]
+    under = [b for b in range(len(ch.skel))
+             if ch.head in ancestors(ch.skel, b)]
+    on = np.isin(ch.ba.reshape(-1, 3), under).all(axis=1)
+    face = xifiles.SLOTS.index('face')
+    if (ch.slot == face).any():
+        on &= ch.slot == face
+    if not on.any():
+        return on
+    corners = tris[on].reshape(-1, 3)
+    centre = corners.mean(axis=0)
+    # across and up only: depth along the face does not count; the
+    # game's y grows downward, the face looks along x at yaw 0
+    def reach(p):
+        v = p - centre
+        return np.hypot(v[..., 2], np.minimum(v[..., 1], 0))
+    far = reach(corners).max()
+    return on & (reach(tris.mean(axis=1)) >= EAR_REACH * far)
+
+
+def keep_parts(ch, small, full, k):
+    """small with each pixel a protected part covers PROTECT_COVER of
+    or more in full taking that part's colour, so thin ears, tails and
+    wings last at sprite size.
+    """
+    mask = find_protected(ch)
+    if not mask.any():
+        return small
+    img, _, ids = full
+    h, w = small.shape[:2]
+    on = (ids >= 0) & mask[np.maximum(ids, 0)]
+    on = on[:h * k, :w * k].reshape(h, k, w, k)
+    cover = on.mean(axis=(1, 3))
+    rgb = img[:h * k, :w * k, :3].reshape(h, k, w, k, 3).astype(np.float64)
+    total = (rgb * on[..., None]).sum(axis=(1, 3))
+    take = cover >= PROTECT_COVER
+    out = small.copy()
+    out[take, :3] = (total[take] /
+                     on.sum(axis=(1, 3))[take, None]).astype(np.uint8)
+    out[take, 3] = 255
+    return out
 
 
 def all_facings(drawn, count):

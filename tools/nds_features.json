@@ -1,10 +1,91 @@
 {
  "races": {
-  "5": {"eye_style": "round", "marks": [{"what": "nose", "style": "dot"}]},
-  "6": {"eye_style": "round", "marks": [{"what": "nose", "style": "dot"}]}
+  "5": {
+   "eye_style": "round",
+   "marks": [
+    {
+     "what": "nose",
+     "style": "dot"
+    }
+   ],
+   "protect": [
+    {
+     "what": "ears"
+    }
+   ]
+  },
+  "6": {
+   "eye_style": "round",
+   "marks": [
+    {
+     "what": "nose",
+     "style": "dot"
+    }
+   ],
+   "protect": [
+    {
+     "what": "ears"
+    }
+   ]
+  },
+  "3": {
+   "protect": [
+    {
+     "what": "ears"
+    }
+   ]
+  },
+  "4": {
+   "protect": [
+    {
+     "what": "ears"
+    }
+   ]
+  },
+  "7": {
+   "protect": [
+    {
+     "what": "ears"
+    },
+    {
+     "bones": [
+      28
+     ]
+    }
+   ]
+  },
+  "8": {
+   "protect": [
+    {
+     "bones": [
+      18
+     ]
+    }
+   ]
+  }
  },
  "models": {
-  "82": {"eye_style": "closed", "eye_band": [0.5, 0.8],
-         "marks": [{"what": "nose", "style": "dot2"}]}
+  "82": {
+   "eye_style": "closed",
+   "eye_band": [
+    0.5,
+    0.8
+   ],
+   "marks": [
+    {
+     "what": "nose",
+     "style": "dot2"
+    }
+   ],
+   "protect": [
+    {
+     "bones": [
+      20,
+      22,
+      24
+     ]
+    }
+   ]
+  }
  }
 }

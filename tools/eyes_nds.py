@@ -46,15 +46,21 @@ FRONT = 0.05
 INNER = (0.12, 0.8)
 # how far to each side an eye's iris is compared, in pixels
 SIDE = 7
+# where down the head, from its top, the face's own texture is looked for
+SKIN_AT = 0.7
 
 
-def face_only(ch):
-    keep = ch.slot == xifiles.SLOTS.index('face')
+def keep_only(ch, keep):
+    """ch with only the triangles keep marks."""
     corners = np.repeat(keep, 3)
     for name in ('a', 'b', 'na', 'nb', 'uv', 'ba', 'bb'):
         setattr(ch, name, getattr(ch, name)[corners])
     for name in ('slot', 'tex', 'cls'):
         setattr(ch, name, getattr(ch, name)[keep])
+
+
+def face_only(ch):
+    keep_only(ch, ch.slot == xifiles.SLOTS.index('face'))
 
 
 def blur(a):
@@ -73,6 +79,19 @@ def find(game, image, race, given=None):
     ch = sprite_nds.Character(game, image, race,
                               xifiles.parse_look(BARE), 'idl', {})
     face_only(ch)
+    found, shot = eyes_on(ch, given)
+    if found is None:
+        raise SystemExit(f'race {race}: no face in the band')
+    return found, shot
+
+
+def eyes_on(ch, given=None, skin=False):
+    """The two eyes of ch, which holds a face alone, in its head bone's
+    space, and the close-up with them marked; None, None without a face.
+    With skin, the band the eyes are looked for in is measured on the
+    texture at the face's middle, so a hat or headband above the face
+    does not move it.
+    """
     basis = sprite_nds.camera_basis(0, 0)
     right, up, forward = basis
     yaw = sprite_nds.facing_yaw('s', basis)
@@ -82,12 +101,25 @@ def find(game, image, race, given=None):
         ch, (tris - centre, normals), (SIZE, SIZE), (SIZE / 2, SIZE / 2),
         PX, basis)
     solid = ids >= 0
+    face = solid
+    if skin and solid.any():
+        rows = np.nonzero(solid.any(axis=1))[0]
+        cols = np.nonzero(solid.any(axis=0))[0]
+        y = int(rows[0] + SKIN_AT * (rows[-1] - rows[0]))
+        x = int((cols[0] + cols[-1]) / 2)
+        if not solid[y, x]:
+            return None, None
+        face = solid & (ch.tex[np.maximum(ids, 0)] == ch.tex[ids[y, x]])
     lum = img[..., :3] @ np.array([0.299, 0.587, 0.114])
-    rows = np.nonzero(solid.any(axis=1))[0]
+    rows = np.nonzero(face.any(axis=1))[0]
+    if len(rows) < 2:
+        return None, None
     top, height = rows[0], rows[-1] - rows[0]
     band = np.zeros_like(solid)
     band[int(top + BAND[0] * height):int(top + BAND[1] * height)] = True
     # the front of the face: hair at the sides and ears are farther back
+    if not (solid & band).any():
+        return None, None
     front = depth[solid & band].min()
     near = solid & band & (depth <= front + FRONT)
     xs_near = np.nonzero(near)[1]
@@ -108,7 +140,7 @@ def find(game, image, race, given=None):
             if best is None or score > best[0]:
                 best = (score, y, xl, xr)
     if best is None:
-        raise SystemExit(f'race {race}: no face in the band')
+        return None, None
     _, y, xl, xr = best
     pixels = given or [(xl, y), (xr, y)]
     found, marks = [], []

@@ -40,6 +40,7 @@ A model with no skeleton or mesh gets no file. Sprites are made from
 your own game files. Keep them on your own device.
 """
 import argparse
+import copy
 import multiprocessing
 import os
 import re
@@ -50,6 +51,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import char3ds  # noqa: E402  pylint: disable=wrong-import-position
+import eyes_nds  # noqa: E402  pylint: disable=wrong-import-position
 import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
 import lz11  # noqa: E402  pylint: disable=wrong-import-position
 import model3ds  # noqa: E402  pylint: disable=wrong-import-position
@@ -57,6 +59,11 @@ import npcpack_nds  # noqa: E402  pylint: disable=wrong-import-position
 import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
 import xidat  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
+
+# an eyelid bone's triangle corners at most, and how far apart, in yalms,
+# a mirrored pair of them may be
+LID_CORNERS = 40
+LID_MISS = 0.02
 
 SIZE = npcpack_nds.SIZE
 # the motions, and how many frames each is cut into
@@ -230,6 +237,56 @@ class Model(sprite_nds.Character):
         self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
         return True
 
+    def find_eyes(self):
+        """Its own eyes: on the eyelids' bones where the head has a
+        mirrored pair of them, else searched for on the head's triangles
+        as tools/eyes_nds.py does for a race's face. Kept as they were
+        when neither finds them.
+        """
+        if self.head is None:
+            return
+        # the eyelids hang on bones under the head's
+        under = [b for b in range(len(self.skel))
+                 if self.head in sprite_nds.ancestors(self.skel, b)]
+        found = self.lids(under)
+        if found is None:
+            face = copy.copy(self)
+            eyes_nds.keep_only(face, np.isin(self.ba, under).reshape(-1, 3)
+                               .all(axis=1))
+            if len(face.ba):
+                found, _ = eyes_nds.eyes_on(face, skin=True)
+        if found is not None:
+            self.eyes = np.array(found, np.float64)
+
+    def lids(self, under):
+        """The eyes, in the head bone's space, from two small bones under
+        the head whose triangles mirror each other across the face; None
+        without them.
+        """
+        pos = self.corners(0, 0.0, {})[0].reshape(-1, 3)
+        head = np.linalg.inv(self.bones(0, 0.0, {})[self.head])
+        places = {}
+        for b in under[1:]:
+            sel = self.ba == b
+            if 0 < sel.sum() <= LID_CORNERS:
+                at = pos[sel].mean(axis=0)
+                places[b] = (np.r_[at, 1.0] @ head)[:3]
+        best = None
+        for i, p in places.items():
+            for j, q in places.items():
+                if i >= j or p[2] * q[2] >= 0:
+                    continue
+                miss = (abs(p[0] - q[0]) + abs(p[1] - q[1]) +
+                        abs(abs(p[2]) - abs(q[2])))
+                if miss < LID_MISS and (best is None or miss < best[0]):
+                    best = (miss, p, q)
+        if best is None:
+            return None
+        _, p, q = best
+        x, y = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+        z = (abs(p[2]) + abs(q[2])) / 2
+        return [[x, y, z], [x, y, -z]]
+
     def use(self, name):
         """Pose by a motion from now on; None if the model lacks it."""
         m = motion_of(self.motions, name)
@@ -312,12 +369,13 @@ def drawn_model(game, image, data, npc=False):
     ch = Model(data)
     if not ch.take_race(race_fits(game, image)) and npc:
         ch.take_shape(sprite_nds.profile_of(sprite_nds.PROPORTIONS, 0))
+    ch.find_eyes()
     args = sprite_nds.parse_args([game, '--race', '1', '--look',
                                   '0,0,0,0,0,0,0,0,0', '--image', image,
                                   '--size', str(SIZE), str(SIZE)])
     played, args.scale, feet = plan(ch, args)
     args.feet = SIZE - feet
-    drawn, heads = [], []
+    drawn, spots, heads = [], [], []
     for name, m, frames in played:
         if m is None:
             heads.append((name, 0, 0))
@@ -325,13 +383,16 @@ def drawn_model(game, image, data, npc=False):
         ch.motion = m
         full = sprite_nds.render_full(ch, args, frames)
         views = sprite_nds.render(ch, args, full)
+        eyes = sprite_nds.eye_spots(ch, args, frames, full)
         count = len(frames)
         # render_full goes facing by facing; the file frame by frame
-        drawn += [views[d * count + f] for f in range(count)
-                  for d in range(len(sprite_nds.DRAWN))]
+        order = [d * count + f for f in range(count)
+                 for d in range(len(sprite_nds.DRAWN))]
+        drawn += [views[i] for i in order]
+        spots += [eyes[i] for i in order]
         cycle = m['frames'] / (m['speed'] * npcpack_nds.TICKS)
         heads.append((name, count, round(cycle * 1000)))
-    drawn = sprite_nds.finish(drawn, args)
+    drawn = sprite_nds.finish(drawn, args, spots)
     colours, pictures = {}, []
     for img in drawn:
         idx = np.zeros((SIZE, SIZE), np.uint8)

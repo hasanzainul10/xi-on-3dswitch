@@ -29,6 +29,10 @@ reach past the canvas' edge and are cut there.
   tools/npcpack_nds.py: LZ11 of 64 x 64 4-bit colour indexes, the feet
   in column 32 of the feet's row.
 
+A model whose skeleton is a player race's, bone for bone (a Hume or
+Elvaan NPC of its own model), is drawn in that race's proportions, as
+the players are (tools/nds_proportions.json).
+
 A model with no skeleton or mesh gets no file. Sprites are made from
 your own game files. Keep them on your own device.
 """
@@ -157,6 +161,18 @@ class Model(sprite_nds.Character):
                           'motion*rest')
         self.unrest = xidat.mat_inverse_rigid(rest[0])
 
+    def take_race(self, fits):
+        """A race's proportions, when the skeleton is that race's."""
+        parents = [b[0] for b in self.skel]
+        fit = next((f for f in fits if f['parents'] == parents), None)
+        if fit is None or not fit['scales']:
+            return
+        self.scales, self.width = fit['scales'], fit['width']
+        self.head, self.eyes = fit['head'], fit['eyes']
+        # the feet lifted as the proportions lift them, as a player's
+        plain = self.corners(0, 0.0, {})[0][..., 1].max()
+        self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
+
     def use(self, name):
         """Pose by a motion from now on; None if the model lacks it."""
         m = motion_of(self.motions, name)
@@ -216,9 +232,26 @@ def draw(job):
         return None, 0, f'{type(e).__name__}: {e}'
 
 
+_FITS = []
+
+
+def race_fits(game, image):
+    """Each player race's skeleton and proportions, made once a process."""
+    if not _FITS:
+        for race in range(1, 9):
+            ch = sprite_nds.Character(
+                game, image, race, [0x0101] + [0] * 8, 'idl',
+                sprite_nds.profile_of(sprite_nds.PROPORTIONS, race))
+            _FITS.append({'parents': [b[0] for b in ch.skel],
+                          'scales': ch.scales, 'width': ch.width,
+                          'head': ch.head, 'eyes': ch.eyes})
+    return _FITS
+
+
 def drawn_model(game, image, data):
     """draw's result for a model file's bytes."""
     ch = Model(data)
+    ch.take_race(race_fits(game, image))
     args = sprite_nds.parse_args([game, '--race', '1', '--look',
                                   '0,0,0,0,0,0,0,0,0', '--image', image,
                                   '--size', str(SIZE), str(SIZE)])

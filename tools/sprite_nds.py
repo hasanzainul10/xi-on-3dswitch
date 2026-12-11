@@ -100,10 +100,6 @@ PROPORTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # the light's steps, times the texture (2 is the game's brightest)
 STEPS = ((0.45, 2.0), (0.0, 1.6), (-2.0, 1.2))
 OUTLINE_SHADE = 0.45
-# colours darker than DARK_TOE (a share of full brightness) are lifted,
-# black by DARK_LIFT, less the brighter they are
-DARK_TOE = 0.4
-DARK_LIFT = 0.18
 INNER_SHADE = 0.75
 # a texel shows when its alpha is above this, as the 3DS client's
 # characters test it: the game's textures count 128 as opaque, and fur
@@ -1327,18 +1323,11 @@ def parse_args(argv=None):
 
 
 def saturate(img, amount):
-    """Colours moved away from their grey by amount (1 leaves them), and
-    the darkest lifted a little (DARK_LIFT): black gear keeps a few
-    shades to show its shape, while the outline drawn after stays dark.
-    """
+    """Colours moved away from their grey by amount (1 leaves them)."""
     rgb = img[..., :3].astype(np.float64)
     grey = rgb.mean(axis=-1, keepdims=True)
-    rgb = grey + (rgb - grey) * amount
-    lum = np.maximum(rgb @ np.array([0.299, 0.587, 0.114]), 0)[..., None]
-    toe = DARK_TOE * 255
-    lift = np.where(lum < toe, DARK_LIFT * 255 * (1 - lum / toe), 0)
     out = img.copy()
-    out[..., :3] = np.clip(rgb + lift, 0, 255)
+    out[..., :3] = np.clip(grey + (rgb - grey) * amount, 0, 255)
     return out
 
 

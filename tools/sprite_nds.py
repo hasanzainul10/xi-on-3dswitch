@@ -578,6 +578,8 @@ class Character:
         self.stance = (profile or {}).get('stance')
         self.still = self.motion if motion == 'idl' else None
         self.take_features(features_of('races', race))
+        # a face's colours are read once for every motion drawn of it
+        self.face_key = (race, look[0])
         self.joints = None
         if self.stance:
             self.joints = race_joints(game, image, race)
@@ -896,11 +898,8 @@ def eye_spots(ch, args, frames, full):
     right, up, forward = basis
     iris = iris_of(ch)
     eye = dict(zip(('top', 'low'), iris)) if iris else {}
-    view = close_up(ch)
-    if view is not None:
-        img, ids = view[0], view[1]
-        skin = np.median(img[ids >= 0][:, :3], axis=0)
-        eye['lid'] = tuple(int(c * LID_SHADE) for c in skin)
+    if lid_of(ch) is not None:
+        eye['lid'] = lid_of(ch)
     marks = find_marks(ch)
     views = iter(full)
     out = []
@@ -957,6 +956,35 @@ def features_of(kind, key):
         return json.load(f).get(kind, {}).get(str(key), {})
 
 
+_FACES = {}
+
+
+def face_known(ch):
+    """What was read of ch's face before, by its race and face, so every
+    motion of a face is painted alike; a fresh dict for a face of no key
+    (a model, drawn once).
+    """
+    key = getattr(ch, 'face_key', None)
+    if key is None:
+        return {}
+    return _FACES.setdefault(key, {})
+
+
+def lid_of(ch):
+    """A shut eye's colour: the face's middle colour times LID_SHADE,
+    read once a face; None without a close-up.
+    """
+    known = face_known(ch)
+    if 'lid' not in known:
+        view = close_up(ch)
+        known['lid'] = None
+        if view is not None:
+            img, ids = view[0], view[1]
+            skin = np.median(img[ids >= 0][:, :3], axis=0)
+            known['lid'] = tuple(int(c * LID_SHADE) for c in skin)
+    return known['lid']
+
+
 def close_up(ch):
     """A close-up of the face from in front, the eyes a fixed distance
     apart in it: the image, its triangle ids, the eyes' places, a
@@ -1005,7 +1033,11 @@ def find_marks(ch):
     """
     if ch.marks is not None:
         return ch.marks
-    ch.marks = []
+    known = face_known(ch)
+    if 'marks' in known:
+        ch.marks = known['marks']
+        return ch.marks
+    ch.marks = known['marks'] = []
     view = close_up(ch) if ch.mark_specs else None
     if view is None:
         return ch.marks
@@ -1071,7 +1103,11 @@ def iris_of(ch):
     """
     if hasattr(ch, 'iris'):
         return ch.iris
-    ch.iris = None
+    known = face_known(ch)
+    if 'iris' in known:
+        ch.iris = known['iris']
+        return ch.iris
+    ch.iris = known['iris'] = None
     view = close_up(ch)
     if view is None:
         return None
@@ -1098,8 +1134,9 @@ def iris_of(ch):
     hue = np.arctan2((np.sin(turn) * hsv[:, 1]).sum(),
                      (np.cos(turn) * hsv[:, 1]).sum()) / (2 * np.pi) % 1
     sat = max(hsv[:, 1].mean(), IRIS_SATURATION)
-    ch.iris = tuple(tuple(round(c * 255) for c in colorsys.hsv_to_rgb(
-        hue, sat, v)) for v in (IRIS_TOP, IRIS_LOW))
+    ch.iris = known['iris'] = tuple(
+        tuple(round(c * 255) for c in colorsys.hsv_to_rgb(hue, sat, v))
+        for v in (IRIS_TOP, IRIS_LOW))
     return ch.iris
 
 

@@ -401,10 +401,16 @@ static void mask(uint16_t *tiles, uint16_t *hid, const struct npc *n,
 			if (!c)
 				continue;
 			if (covered(d, mx, my)) {
-				if (!hid)
+				/*
+				 * the others show through what hides them as
+				 * every other pixel, which reads as see-through
+				 */
+				if (!hid && ((mx + my) & 1))
 					continue;
-				to = hid;
-				ghost_any = true;
+				if (hid) {
+					to = hid;
+					ghost_any = true;
+				}
 			}
 			at = ((y >> 3) * 8 + (x >> 3)) * 32 + (y & 7) * 4 +
 			     ((x & 7) >> 1);
@@ -432,10 +438,16 @@ static void mask8(uint8_t *tiles, uint8_t *hid, const struct npc *n,
 			if (!c)
 				continue;
 			if (covered(d, mx, my)) {
-				if (!hid)
+				/*
+				 * the others show through what hides them as
+				 * every other pixel, which reads as see-through
+				 */
+				if (!hid && ((mx + my) & 1))
 					continue;
-				to = hid;
-				ghost_any = true;
+				if (hid) {
+					to = hid;
+					ghost_any = true;
+				}
 			}
 			to[((y >> 3) * 8 + (x >> 3)) * 64 + (y & 7) * 8 +
 			   (x & 7)] = c;

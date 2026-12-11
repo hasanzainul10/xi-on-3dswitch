@@ -73,7 +73,7 @@ static const u16 palette[16] = {
 enum box_id { CAST, LOG, SLOT_UP, SLOT_LEFT, SLOT_RIGHT,
 	      SLOT_DOWN, LABEL, BOXES };
 
-#define LOGS 3
+#define LOGS 4
 
 struct box {
 	int16_t x, y;

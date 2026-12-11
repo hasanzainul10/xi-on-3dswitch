@@ -25,12 +25,19 @@ enum {
 	PAGE_ITEMS,
 	PAGE_WORN,
 	PAGE_STATUS,
+	/* what may be worn in a slot, from Equipment */
+	PAGE_PICK,
 	PAGES
 };
+/* the pages the first lists */
+#define LISTED (PAGE_STATUS - PAGE_TOP)
 static const char *const page_name[PAGES] = {
 	"Menu",	 "Magic",     "Abilities", "Weapon Skills",
-	"Items", "Equipment", "Status",
+	"Items", "Equipment", "Status",	   "Equipment",
 };
+#define PICKS (GEAR_BAGS * XI_BAG_SLOTS + 1)
+static struct pick picks[PICKS];
+static int pick_slot;
 
 static bool open;
 static int page;
@@ -77,7 +84,7 @@ static void count(void)
 
 	n = 0;
 	if (page == PAGE_TOP) {
-		n = PAGES - 1;
+		n = LISTED;
 		return;
 	}
 	if (!zone)
@@ -101,6 +108,9 @@ static void count(void)
 		break;
 	case PAGE_WORN:
 		n = 16;
+		break;
+	case PAGE_PICK:
+		n = equip_picks(zone, pick_slot, picks, PICKS);
 		break;
 	}
 }
@@ -140,6 +150,31 @@ static void ability_row_of(int k, struct row *r)
 		wait_text(r->right, sizeof(r->right), wait);
 	if (wait || kind == ABIL_TRAIT ||
 	    (kind == ABIL_SKILL && (zone->tp < 1000 || !g_engaged)))
+		r->colour = GREY;
+}
+
+/* a piece that may be worn: where it is worn now, grey if not by us */
+static void pick_row(int k, struct row *r)
+{
+	const struct pick *p = &picks[k];
+	u16 id;
+	int at;
+
+	if (p->bag == PICK_REMOVE) {
+		snprintf(r->left, sizeof(r->left), "Remove");
+		r->colour = GREY;
+		return;
+	}
+	id = zone->bag[p->bag][p->slot].id;
+	at = worn_in(zone, p->bag, p->slot);
+	snprintf(r->left, sizeof(r->left), "%s", item_name(id));
+	if (at == pick_slot)
+		snprintf(r->right, sizeof(r->right), "Now");
+	else if (at >= 0)
+		snprintf(r->right, sizeof(r->right), "%s", g_slot_name[at]);
+	else if (p->bag)
+		snprintf(r->right, sizeof(r->right), "Wardrobe");
+	if (at != pick_slot && !we_can_wear(zone, id, pick_slot))
 		r->colour = GREY;
 }
 
@@ -188,6 +223,9 @@ static void menu_row(int k, struct row *r)
 		if (!it)
 			r->colour = GREY;
 		return;
+	case PAGE_PICK:
+		pick_row(k, r);
+		return;
 	}
 }
 
@@ -204,6 +242,34 @@ static void enter_kind(int k)
 	kind = k;
 	count();
 	list_move(0, n, PAGE_ROWS, cursor(), first());
+}
+
+/* Equipment's slot k: what may be worn there, the cursor on what is */
+static void enter_pick(int k)
+{
+	const struct xi_worn *w = &zone->worn[k];
+	int i;
+
+	pick_slot = k;
+	enter(PAGE_PICK);
+	at[PAGE_PICK] = top[PAGE_PICK] = 0;
+	for (i = 1; i < n && w->slot; i++)
+		if (picks[i].bag == w->bag && picks[i].slot == w->slot)
+			at[PAGE_PICK] = i;
+	list_move(0, n, PAGE_ROWS, &at[PAGE_PICK], &top[PAGE_PICK]);
+}
+
+/* pick k worn, or what is in the slot taken off, and back */
+static void wear(int k)
+{
+	const struct pick *p = &picks[k];
+
+	if (p->bag == PICK_REMOVE)
+		xi_zone_equip(zone, 0, 0, pick_slot);
+	else
+		xi_zone_equip(zone, p->bag, p->slot, pick_slot);
+	log_line("equip %d from %u/%u\n", pick_slot, p->bag, p->slot);
+	enter(PAGE_WORN);
 }
 
 /* a spell, ability or weapon skill on the target, or on us */
@@ -239,6 +305,13 @@ static void choose(int k, bool on_us)
 		use(XI_JOB_ABILITY, ids[k], on_us);
 	else if (page == PAGE_ABILITY && kind == ABIL_PET)
 		use(XI_JOB_ABILITY, ids[k] + 512, on_us);
+	else if (page == PAGE_WORN)
+		enter_pick(k);
+	else if (page == PAGE_PICK)
+		wear(k);
+	/* gear with A is worn or taken off, as the game's Items does */
+	else if (page == PAGE_ITEMS && !on_us && item_wear(zone, ids[k]))
+		return;
 	/* an item goes on us, or with Y on the target if one of our party */
 	else if (page == PAGE_ITEMS)
 		item_on(zone, ids[k],
@@ -252,6 +325,8 @@ static void back(void)
 {
 	if (page == PAGE_TOP)
 		open = false;
+	else if (page == PAGE_PICK)
+		enter(PAGE_WORN);
 	else if (in_kind())
 		enter_kind(-1);
 	else
@@ -381,8 +456,12 @@ static const char *keys_of(void)
 	if (page == PAGE_TOP)
 		return "A choose  B close";
 	if (page == PAGE_ITEMS)
-		return "A use  Y on target  B back";
-	if (page == PAGE_WORN || (page == PAGE_ABILITY && kind == ABIL_TRAIT))
+		return "A use or wear  Y on target  B back";
+	if (page == PAGE_WORN)
+		return "A change  B back";
+	if (page == PAGE_PICK)
+		return "A wear  B back";
+	if (page == PAGE_ABILITY && kind == ABIL_TRAIT)
 		return "B back";
 	if (choosing_kind())
 		return "A choose  B back";
@@ -394,7 +473,7 @@ void menu_draw(void)
 	char title[32], corner[24] = "";
 
 	if (!open) {
-		page_list("Menu", NULL, PAGES - 1, -1, 0, menu_row, NULL,
+		page_list("Menu", NULL, LISTED, -1, 0, menu_row, NULL,
 			  "X or a touch opens");
 		return;
 	}
@@ -411,11 +490,12 @@ void menu_draw(void)
 	snprintf(title, sizeof(title), "%s",
 		 page == PAGE_MAGIC && kind >= 0   ? magic_kind_name[kind] :
 		 page == PAGE_ABILITY && kind >= 0 ? ability_kind_name[kind] :
+		 page == PAGE_PICK		   ? g_slot_name[pick_slot] :
 						     page_name[page]);
 	if (page == PAGE_ITEMS)
 		snprintf(corner, sizeof(corner), "%d/%d", n,
 			 zone->bag_size[0] ? zone->bag_size[0] - 1 : 80);
-	else if (page != PAGE_TOP && page != PAGE_WORN)
+	else if (page != PAGE_TOP && page != PAGE_WORN && page != PAGE_PICK)
 		snprintf(corner, sizeof(corner), "MP %lu TP %lu",
 			 (unsigned long)zone->mp, (unsigned long)zone->tp);
 	page_list(title, corner, n, *cursor(), *first(), menu_row, "None known.",

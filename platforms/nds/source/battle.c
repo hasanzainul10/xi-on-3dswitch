@@ -9,6 +9,7 @@
 #include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
 #include "../../3ds/commands.h"
+#include "../../3ds/items.h"
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "battle.h"
@@ -91,6 +92,10 @@ void battle_init(void)
 	open_far_names(&item_names, path);
 	g_spell_info = whole("spellinfo.bin", &g_spell_info_size);
 	g_ability_info = whole("abilityinfo.bin", &g_ability_info_size);
+	snprintf(path, sizeof(path), "%s/equip.bin", data_dir());
+	open_gear(path);
+	if (!g_gear_row)
+		log_line("%s: not read\n", path);
 }
 
 const char *item_name(u16 id)

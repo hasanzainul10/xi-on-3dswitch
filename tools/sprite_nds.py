@@ -182,9 +182,9 @@ HAIR = (1, 2)
 STANCE_LOOK = (3, 0x1000, 0x2000, 0x3000, 0x4000, 0x5000, 0, 0, 0)
 STANCE_SOLE = 0.06
 STANCE_ARM = 0.02
-# the fewest pixels between two eyes' dark lines, so the whites between
-# them do not meet
-EYE_GAP = 3
+# the fewest pixels between two eyes' dark lines, so a pixel of the face
+# stays between their whites and they read as two eyes
+EYE_GAP = 4
 EYE_DEPTH = 0.08
 
 

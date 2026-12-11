@@ -14,7 +14,8 @@
  * client adds every character the server tells of, each frame.
  * Monsters and NPCs of one model share the data folder's m/ sprites
  * (tools/monster_nds.py), which name their motions and say where the
- * feet are.
+ * feet are. A model too long for 64 x 64 (a dragon) is 128 x 64: two
+ * sprites side by side, from the two halves of its slot.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +38,8 @@
 #define FRAME (SIZE * SIZE)
 /* a picture's bytes: 4 bits a pixel */
 #define PICTURE (FRAME / 2)
+/* the most 64 x 64 sprites a picture is shown with, side by side */
+#define WIDEST 2
 /* where a sprite file's motions, then its pictures' places, start */
 #define MOTIONS_AT 40
 /* a motion's entry in an XNS2 file (no name) and an XNS3 one */
@@ -47,6 +50,8 @@
  * player's ghost: the pixels the map hides, drawn see-through on top.
  */
 #define SHOWN 15
+/* the OAM entries characters take, the nearest first: up to two each */
+#define CHAR_OAM (SHOWN * WIDEST)
 #define GHOST_SLOT 15
 #define GHOST_OAM (SPRITE_COUNT - 2)
 #define SLOT_GFX(k) (SPRITE_GFX + (k) * (FRAME / 2))
@@ -74,7 +79,8 @@
 struct npc {
 	uint32_t id;
 	int32_t pos[3];
-	uint8_t facing, motion, feet;
+	/* cols: how many 64 x 64 sprites wide its picture is */
+	uint8_t facing, motion, feet, cols;
 	uint16_t phase;
 	int sprite;
 	bool dressed;
@@ -98,8 +104,8 @@ struct cached {
 	unsigned int used;
 	uint8_t *data;
 	long len;
-	/* its motion entries' size, and the feet's row */
-	int entry, feet;
+	/* its motion entries' size, the feet's row, 64 x 64 sprites wide */
+	int entry, feet, cols;
 };
 
 /* each sprite's race and Look: face, then the eight slots */
@@ -196,6 +202,7 @@ int npc_open(const char *dir)
 		n->facing = rec[12];
 		n->sprite = u16_at(rec + 14);
 		n->feet = FEET_Y;
+		n->cols = 1;
 		memcpy(n->name, rec + 16, 24);
 		n->name[23] = 0;
 		map_project(n->pos, &n->x, &n->y, &n->depth);
@@ -254,9 +261,11 @@ static bool sane(struct cached *c)
 	if (!memcmp(d, "XNS2", 4)) {
 		c->entry = ENTRY2;
 		c->feet = FEET_Y;
-	} else if (!memcmp(d, "XNS3", 4) && d[6] < SIZE) {
+		c->cols = 1;
+	} else if (!memcmp(d, "XNS3", 4) && d[6] < SIZE && d[7] < WIDEST) {
 		c->entry = ENTRY3;
 		c->feet = d[6];
+		c->cols = d[7] + 1;
 	} else {
 		return false;
 	}
@@ -363,7 +372,7 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
 	at = u32_at(places + 4 * k);
 	end = u32_at(places + 4 * k + 4);
 	return at < end && end <= (uint32_t)c->len &&
-	       lz11_size(d + at, end - at) == PICTURE &&
+	       lz11_size(d + at, end - at) == PICTURE * c->cols &&
 	       !lz11_decode(d + at, end - at, out);
 }
 
@@ -376,23 +385,25 @@ static bool covered(int32_t d, int x, int y)
 }
 
 /*
- * Puts the pixels of a picture that the map does not cover into 64 x 64
- * 4-bit tiles: 8 x 8 tiles, two pixels a byte, the left one low. Those
- * it covers go into hid, when there is one.
+ * Puts the pixels of a picture that the map does not cover into 4-bit
+ * tiles, a 64 x 64 sprite's after another's for a wide one: 8 x 8 tiles,
+ * two pixels a byte, the left one low. Those it covers go into hid,
+ * when there is one.
  */
 static void mask(uint16_t *tiles, uint16_t *hid, const struct npc *n,
 		 const uint8_t *pix, bool flip)
 {
-	int left = n->x - FEET_X, x, y;
+	int w = SIZE * n->cols, left = n->x - w / 2, x, y;
 
 	for (y = 0; y < SIZE; y++) {
 		int nearer = y < n->feet ? ROW_NEARER : -FLOOR_NEARER;
 		int32_t d = n->depth - (n->feet - y) * nearer / 256;
 		int my = n->y - n->feet + y;
 
-		for (x = 0; x < SIZE; x++) {
-			int c = pix[(y * SIZE + x) / 2];
-			int mx = left + (flip ? SIZE - 1 - x : x);
+		for (x = 0; x < w; x++) {
+			int c = pix[(y * w + x) / 2];
+			int mx = left + (flip ? w - 1 - x : x);
+			int sx = x & (SIZE - 1);
 			int at;
 
 			uint16_t *to = tiles;
@@ -412,8 +423,9 @@ static void mask(uint16_t *tiles, uint16_t *hid, const struct npc *n,
 					ghost_any = true;
 				}
 			}
-			at = ((y >> 3) * 8 + (x >> 3)) * 32 + (y & 7) * 4 +
-			     ((x & 7) >> 1);
+			at = x / SIZE * PICTURE +
+			     ((y >> 3) * 8 + (sx >> 3)) * 32 + (y & 7) * 4 +
+			     ((sx & 7) >> 1);
 			to[at >> 1] |= c << ((at & 1) * 8 + (x & 1) * 4);
 		}
 	}
@@ -479,8 +491,8 @@ static void draw_slot(int slot, const struct npc *n, int frame)
 {
 	/* nw, w and sw are ne, e and se mirrored */
 	static const uint8_t drawn[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
-	static uint8_t pix[PICTURE];
-	uint16_t tiles[FRAME / 4];
+	static uint8_t pix[PICTURE * WIDEST];
+	static uint16_t tiles[FRAME / 4 * WIDEST];
 	uint16_t *vram = SLOT_GFX(slot);
 	uint16_t *pal = SPRITE_PALETTE + slot * 16;
 	const struct cached *c;
@@ -495,14 +507,15 @@ static void draw_slot(int slot, const struct npc *n, int frame)
 		goto done;
 	c = sprite_file(n->sprite);
 	memset(tiles, 0, sizeof(tiles));
-	if (c && frame >= 0 &&
+	if (c && frame >= 0 && c->cols == n->cols &&
 	    picture(c, n->motion, frame, drawn[n->facing & 7], pix)) {
 		for (i = 0; i < 16; i++)
 			pal[i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
-		mask(tiles, n->id == ghost_id ? ghost : NULL, n, pix,
-		     n->facing >= DRAWN);
+		/* the player is never wide: the ghost has one sprite's room */
+		mask(tiles, n->id == ghost_id && n->cols == 1 ? ghost : NULL, n,
+		     pix, n->facing >= DRAWN);
 	}
-	for (i = 0; i < FRAME / 4; i++)
+	for (i = 0; i < FRAME / 4 * n->cols; i++)
 		vram[i] = tiles[i];
 done:
 	if (n->id == ghost_id && ghost_any) {
@@ -515,33 +528,39 @@ done:
 /* Whether any of a sprite shows on a screen of w x h map pixels at x, y. */
 static bool in_view(const struct npc *n, int x, int y, int w, int h)
 {
-	int left = n->x - FEET_X - x, top = n->y - n->feet - y;
+	int wide = SIZE * n->cols;
+	int left = n->x - wide / 2 - x, top = n->y - n->feet - y;
 
-	return left > -SIZE && left < w && top > -SIZE && top < h;
+	return left > -wide && left < w && top > -SIZE && top < h;
 }
 
 /*
- * Puts a sprite in OAM entry j from slot k. Zoomed, it is scaled by the
- * affine matrices npc_draw sets (0 as it is, 1 mirrored) in a box twice
- * its size, about its middle.
+ * Puts part p of a sprite (0, or 1 for a wide one's right half) in OAM
+ * entry j from slot k. Mirrored, each half is mirrored and the halves
+ * change places. Zoomed, it is scaled by the affine matrices npc_draw
+ * sets (0 as it is, 1 mirrored) in a box twice its size, about its
+ * middle.
  */
-static void place(int j, int k, int gfx, const struct npc *n, int x, int y,
-		  int zoom)
+static void place(int j, int k, int gfx, const struct npc *n, int p, int x,
+		  int y, int zoom)
 {
 	SpriteColorFormat format = n->dressed ? SpriteColorFormat_256Color :
 						SpriteColorFormat_16Color;
 	bool flip = n->facing >= DRAWN;
-	int mx = n->x - FEET_X + SIZE / 2, my = n->y - n->feet + SIZE / 2;
+	int col = flip ? n->cols - 1 - p : p;
+	int mx = n->x - SIZE * n->cols / 2 + col * SIZE + SIZE / 2;
+	int my = n->y - n->feet + SIZE / 2;
+	uint16_t *tiles = SLOT_GFX(gfx) + p * (FRAME / 4);
 
 	if (zoom == 256) {
 		oamSet(&oamMain, j, mx - SIZE / 2 - x, my - SIZE / 2 - y, 1, k,
-		       SpriteSize_64x64, format, SLOT_GFX(gfx), -1, false,
-		       false, flip, false, false);
+		       SpriteSize_64x64, format, tiles, -1, false, false, flip,
+		       false, false);
 		return;
 	}
 	oamSet(&oamMain, j, ((mx - x) * zoom >> 8) - SIZE,
 	       ((my - y) * zoom >> 8) - SIZE, 1, k, SpriteSize_64x64, format,
-	       SLOT_GFX(gfx), flip, true, false, false, false, false);
+	       tiles, flip, true, false, false, false, false);
 }
 
 void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
@@ -564,6 +583,7 @@ void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
 	n->motion = motion;
 	n->phase = phase;
 	n->feet = FEET_Y;
+	n->cols = 1;
 	n->dressed = look && gear_ready(look);
 	if (n->dressed)
 		n->look = *look;
@@ -595,6 +615,7 @@ static int frame_of(struct npc *n)
 	if (!c)
 		return -1;
 	n->feet = c->feet;
+	n->cols = c->cols;
 	if (!frames_of(c, n->motion))
 		n->motion = MOTION_IDLE;
 	frames = frames_of(c, n->motion);
@@ -637,7 +658,7 @@ bool npc_head(uint32_t id, int *sx, int *sy)
 
 void npc_draw(int x, int y, int zoom, bool remask)
 {
-	int seen[SHOWN], nseen = 0, total, i, j, ghost_k = -1;
+	int seen[SHOWN], nseen = 0, total, i, j, p, o = 0, ghost_k = -1;
 	struct npc *ghost_n = NULL;
 	int w = (SCREEN_WIDTH << 8) / zoom, h = (SCREEN_HEIGHT << 8) / zoom;
 
@@ -705,7 +726,8 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			s->dressed = n->dressed;
 			s->look = n->look;
 		}
-		place(j, k, k, n, x, y, zoom);
+		for (p = 0; p < n->cols; p++)
+			place(o++, k, k, n, p, x, y, zoom);
 		if (n->id == ghost_id) {
 			ghost_k = k;
 			ghost_n = n;
@@ -713,10 +735,10 @@ void npc_draw(int x, int y, int zoom, bool remask)
 	}
 	oamRotateScale(&oamMain, 0, 0, (1 << 16) / zoom, (1 << 16) / zoom);
 	oamRotateScale(&oamMain, 1, 0, -(1 << 16) / zoom, (1 << 16) / zoom);
-	for (j = nseen; j < SHOWN; j++)
-		oamClearSprite(&oamMain, j);
+	for (; o < CHAR_OAM; o++)
+		oamClearSprite(&oamMain, o);
 	if (ghost_n && ghost_any) {
-		place(GHOST_OAM, ghost_k, GHOST_SLOT, ghost_n, x, y, zoom);
+		place(GHOST_OAM, ghost_k, GHOST_SLOT, ghost_n, 0, x, y, zoom);
 		oamSetBlendMode(&oamMain, GHOST_OAM, SpriteMode_Blended);
 	} else {
 		oamClearSprite(&oamMain, GHOST_OAM);

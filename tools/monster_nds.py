@@ -12,22 +12,25 @@ has. The models come from --model, from the Looks in --mobs (zone and
 Look a line, as the LSB tables give them), and from the NPCs of
 --npcs.
 
-A model is drawn at sprite_nds's 16 pixels a yalm when its stance
-motions (FIT) fit the 64 x 64 canvas. A larger one is drawn smaller
-until they do, and its scale is printed. Its feet go where the room
-above and below them is shared out evenly. The other motions may
-reach past the canvas' edge and are cut there.
+A model is drawn at sprite_nds's pixels a yalm times its size
+(sprite_nds.size_for) when its stance motions (FIT) fit the 64 x 64
+canvas. One too long for it (a dragon, seen from the side) gets a
+128 x 64 canvas, which the client shows as two sprites side by side. A
+model still too large is drawn smaller until it fits. Its feet go where
+the room above and below them is shared out evenly. The other motions
+may reach past the canvas' edge and are cut there.
 
 <out>/m/<model>.bin, little-endian:
   "XNS3", how many motions (u8), the scale it was drawn at (u8, pixels
-  a yalm), the feet's row (u8), a pad byte, 16 colours (BGR555; 0 is see-through), then
+  a yalm), the feet's row (u8), 1 for a 128 x 64 canvas else 0 (u8),
+  16 colours (BGR555; 0 is see-through), then
   each motion: its name (4 bytes, NUL padded), its frames (u8, 0 when
   the model lacks it, a pad byte) and how long one cycle takes (u16,
   ms). Then where each picture starts (u32 from the file's start),
   motion by motion, frame by frame, facing by facing (the five of
   sprite_nds.DRAWN), and where the last ends. A picture is as in
-  tools/npcpack_nds.py: LZ11 of 64 x 64 4-bit colour indexes, the feet
-  in column 32 of the feet's row.
+  tools/npcpack_nds.py: LZ11 of the canvas' 4-bit colour indexes, row
+  by row, the feet in its middle column of the feet's row.
 
 A model whose skeleton is a player race's, bone for bone (a Hume or
 Elvaan NPC of its own model), is drawn in that race's proportions, as
@@ -74,9 +77,11 @@ MOTIONS = (('idl', 4), ('wlk', 8), ('run', 8), ('btl', 4), ('at0', 6),
            ('ma0', 2), ('ma1', 4), ('ma2', 2))
 # the motions a model's size is fitted to
 FIT = ('idl', 'wlk', 'run', 'btl')
-# the canvas' rows and half its columns, one pixel kept clear at each
-# edge for the outline
-ROWS, SIDE = SIZE - 2, SIZE // 2 - 1
+# the canvas' rows, one pixel kept clear at each edge for the outline;
+# its columns are SIZE, or WIDE for a model too long to keep its size in
+# SIZE (a dragon): the client shows it as two sprites side by side
+ROWS = SIZE - 2
+WIDE = 2 * SIZE
 NPC_ROW = re.compile(r"INSERT INTO `npc_list` VALUES \(\d+,'[^']*','[^']*',"
                      r'\d+,[-\d.]+,[-\d.]+,[-\d.]+,.*?,0x([0-9A-Fa-f]{40}),')
 
@@ -330,9 +335,19 @@ def frames_of(ch, count):
     return [round(i * ch.frames / count) for i in range(count)]
 
 
-def plan(ch, args):
+def plan(ch, args, width=SIZE):
     """Each motion's frames, the walk and run the idle where missing,
-    the scale the motions of FIT fit the canvas at, and the feet's row.
+    the scale the motions of FIT fit a canvas width wide at, and the
+    feet's row.
+    """
+    played, reach = reach_of(ch, args)
+    return (played,) + fit(reach, args.scale, width)
+
+
+def reach_of(ch, args):
+    """Each motion's frames, as plan, and how far the motions of FIT
+    reach in yalms times the model's size: up and down from the feet,
+    and to either side.
     """
     basis = sprite_nds.camera_basis(args.pitch, args.turn)
     right, up, _ = basis
@@ -356,11 +371,17 @@ def plan(ch, args):
                 x, y = p @ right, p @ up
                 reach = np.maximum(reach, (y.max(), -y.min(),
                                            np.abs(x).max()))
-    # in pixels a yalm before the model's size
-    reach = np.maximum(reach, 1e-6) * (ch.size or 1.0)
-    scale = min(args.scale, ROWS / (reach[0] + reach[1]), SIDE / reach[2])
+    return played, np.maximum(reach, 1e-6) * (ch.size or 1.0)
+
+
+def fit(reach, scale, width):
+    """The scale, at most scale, at which reach fits a canvas width wide,
+    and the feet's row.
+    """
+    side = width // 2 - 1
+    scale = min(scale, ROWS / (reach[0] + reach[1]), side / reach[2])
     spare = ROWS - (reach[0] + reach[1]) * scale
-    return played, scale, round(1 + reach[0] * scale + spare / 2)
+    return scale, round(1 + reach[0] * scale + spare / 2)
 
 
 def draw(job):
@@ -416,8 +437,13 @@ def drawn_model(game, image, data, npc=False, model=None):
     args = sprite_nds.parse_args([game, '--race', '1', '--look',
                                   '0,0,0,0,0,0,0,0,0', '--image', image,
                                   '--size', str(SIZE), str(SIZE)])
-    played, args.scale, feet = plan(ch, args)
-    args.feet = SIZE - feet
+    played, reach = reach_of(ch, args)
+    width = SIZE
+    scale, feet = fit(reach, args.scale, SIZE)
+    if scale < args.scale and fit(reach, args.scale, WIDE)[0] > scale:
+        width = WIDE
+        scale, feet = fit(reach, args.scale, WIDE)
+    args.scale, args.size, args.feet = scale, (width, SIZE), SIZE - feet
     drawn, spots, heads = [], [], []
     for name, m, frames in played:
         if m is None:
@@ -438,7 +464,7 @@ def drawn_model(game, image, data, npc=False, model=None):
     drawn = sprite_nds.finish(drawn, args, spots)
     colours, pictures = {}, []
     for img in drawn:
-        idx = np.zeros((SIZE, SIZE), np.uint8)
+        idx = np.zeros((SIZE, width), np.uint8)
         for y, x in zip(*np.nonzero(img[..., 3] == 255)):
             key = tuple(int(c) >> 3 for c in img[y, x, :3])
             if key not in colours:
@@ -449,8 +475,10 @@ def drawn_model(game, image, data, npc=False, model=None):
     pal = [0] * 16
     for (r, g, b), i in colours.items():
         pal[i] = r | g << 5 | b << 10
-    out = b'XNS3' + struct.pack('<3Bx16H', len(heads),
-                                max(1, round(args.scale)), feet, *pal)
+    # the byte after the feet: 1 for a WIDE canvas
+    out = b'XNS3' + struct.pack('<4B16H', len(heads),
+                                max(1, round(args.scale)), feet,
+                                int(width == WIDE), *pal)
     for name, count, ms in heads:
         out += struct.pack('<4sBxH', name.encode(), count, ms)
     at = len(out) + 4 * (len(pictures) + 1)

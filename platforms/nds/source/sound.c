@@ -100,6 +100,9 @@ static struct kept *room_for(size_t size)
 	}
 }
 
+/* why the last effect asked for did not play, for the log */
+static const char *why_not;
+
 /* Effect n, read if it is not kept; NULL when it cannot be. */
 static struct kept *effect(uint32_t n)
 {
@@ -116,6 +119,10 @@ static struct kept *effect(uint32_t n)
 	}
 	snprintf(path, sizeof(path), "%s/se/%lu.xse", data_dir(),
 		 (unsigned long)n);
+	why_not = "not on the card";
+	if (card_size(path) < 0)
+		return NULL;
+	why_not = "no memory to read it into";
 	file = card_read(path, &size);
 	if (!file || size < XSE_HEAD || memcmp(file, "XSE1", 4)) {
 		free(file);
@@ -161,7 +168,7 @@ void sound_play(uint32_t n)
 	if (logged < 8 && n) {
 		logged++;
 		log_line("sound %lu: %s\n", (unsigned long)n,
-			 k ? "played" : "not on the card");
+			 k ? "played" : why_not);
 	}
 	if (!k)
 		return;
@@ -187,51 +194,51 @@ void sound_later(uint32_t n, uint32_t ms)
 	}
 }
 
-/* the cries' table, read once; NULL without one */
-static const uint8_t *cries(uint32_t *rows)
+/*
+ * The cries' table's rows (as many as its head says), read from the
+ * card row by row: it is 250 KB, too much for a DS's heap. 0 without
+ * one.
+ */
+static uint32_t cries(const char **path)
 {
-	static uint8_t *table;
-	static size_t size;
+	static char where[96];
+	static uint32_t rows;
 	static bool read;
-	char path[96];
+	uint8_t head[12];
+	long size;
 
-	if (!read) {
-		read = true;
-		snprintf(path, sizeof(path), "%s/monster_sounds.bin",
-			 data_dir());
-		table = card_read(path, &size);
-		if (table && (size < 12 || memcmp(table, "XM3S0001", 8))) {
-			free(table);
-			table = NULL;
-		}
-	}
-	if (!table)
-		return NULL;
-	*rows = u32_at(table + 8);
-	return 12 + (size_t)*rows * ROW <= size ? table : NULL;
+	*path = where;
+	if (read)
+		return rows;
+	read = true;
+	snprintf(where, sizeof(where), "%s/monster_sounds.bin", data_dir());
+	size = card_size(where);
+	if (size >= 12 && !card_part(where, 0, 12, head) &&
+	    !memcmp(head, "XM3S0001", 8) &&
+	    12 + (long)u32_at(head + 8) * ROW <= size)
+		rows = u32_at(head + 8);
+	return rows;
 }
 
 /* One of a model's choices for an action, each of its rows, in time. */
 static void cry(uint16_t model, int action)
 {
-	uint32_t rows, lo = 0, hi;
-	const uint8_t *table = cries(&rows);
+	const char *path;
+	uint32_t rows = cries(&path), lo = 0, hi = rows;
+	uint8_t row[ROW];
 
-	if (!table)
-		return;
 	/* the model's first row */
-	hi = rows;
 	while (lo < hi) {
 		uint32_t mid = (lo + hi) / 2;
-		const uint8_t *row = table + 12 + mid * ROW;
 
+		if (card_part(path, 12 + mid * ROW, 2, row))
+			return;
 		if ((row[0] | row[1] << 8) < model)
 			lo = mid + 1;
 		else
 			hi = mid;
 	}
-	for (; lo < rows; lo++) {
-		const uint8_t *row = table + 12 + lo * ROW;
+	for (; lo < rows && !card_part(path, 12 + lo * ROW, ROW, row); lo++) {
 		uint32_t se;
 
 		if ((row[0] | row[1] << 8) != model)

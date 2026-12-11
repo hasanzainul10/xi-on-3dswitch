@@ -3,6 +3,9 @@
   py -3.12 tools/vfx_nds.py <spells folder> <out folder> [--jobs N]
       [--only N ...] [--sheet <png>]
 
+The sounds are those recorded with each (the spells folder's
+sounds.bin, tools/fxrec3ds.py).
+
 The effects are the 3DS client's recordings of the PC client's drawing
 (tools/fxrec3ds.py's spells/<n>.rfx, n the action's animation): frames
 of textured, coloured triangles, each batch with its blending and its
@@ -28,8 +31,10 @@ second are kept 10 a second.
 
   <out>/fx/<n>.xfx, little-endian:
     "XFX1", frames a second (u8, a pad byte), the frames (u16), the glow's
-    16 colours and the dark's (BGR555 each), then where each frame's
-    record starts (u32, from the file's start) and where the last ends.
+    16 colours and the dark's (BGR555 each), its sounds (u16, 2 pad
+    bytes) and each: milliseconds after it starts and the effect (u32
+    each, tools/sfx_nds.py's se), then where each frame's record starts
+    (u32, from the file's start) and where the last ends.
     A frame's record: its cells (u16, 2 pad bytes), then each cell: its
     step on the line (u8: 0 the caster, 20 the target), its layer (u8:
     0 glow, 1 dark), 2 pad bytes, its top left from the step's place
@@ -37,8 +42,6 @@ second are kept 10 a second.
     starts and how long it is (u32 each). A picture is LZ11 of 64 x 64
     4-bit colour indexes, rows top first, two pixels a byte, the left
     one low.
-  <out>/fx/sounds.bin   the recordings' sounds, as tools/fxrec3ds.py
-    wrote them, copied
 
 tools/cardpack_nds.py packs fx/ into fx.pak. The triangle loop runs in
 C (tools/vfx_fast.c, by tools/cbuild.py) when a compiler is there.
@@ -54,7 +57,6 @@ import ctypes
 import glob
 import math
 import os
-import shutil
 import struct
 import sys
 
@@ -272,9 +274,28 @@ def cells_of(idx, on):
     return out
 
 
+def read_sounds(path):
+    """Each animation's recorded sounds: {number: [(ms, effect)]}."""
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, 'rb') as f:
+        d = f.read()
+    if d[:8] != b'XS3S0001':
+        return out
+    at = 12
+    for _ in range(struct.unpack_from('<I', d, 8)[0]):
+        number, many = struct.unpack_from('<2H', d, at)
+        at += 4
+        out[number] = [struct.unpack_from('<2I', d, at + 8 * k)
+                       for k in range(many)]
+        at += 8 * many
+    return out
+
+
 def convert(job):
     """One effect into an .xfx: its number and what was written."""
-    path, out = job
+    path, out, sounds = job
     number = int(os.path.basename(path)[:-4])
     read = read_rfx(path)
     if read is None:
@@ -322,8 +343,11 @@ def convert(job):
     head = b'XFX1' + struct.pack('<BxH', fps, len(records))
     head += struct.pack('<16H', *bgr555(pals[0]))
     head += struct.pack('<16H', *bgr555(pals[1]))
-    table_at = len(head)
-    at = table_at + 4 * (len(records) + 1)
+    heard = sounds.get(number, [])
+    head += struct.pack('<H2x', len(heard))
+    for ms, se in heard:
+        head += struct.pack('<2I', ms, se)
+    at = len(head) + 4 * (len(records) + 1)
     bodies, starts = [], []
     for cells in records:
         starts.append(at)
@@ -351,7 +375,8 @@ def sheet(path, out_png, frames_shown=6):
         d = f.read()
     nframes = struct.unpack_from('<H', d, 6)[0]
     pals = [struct.unpack_from('<16H', d, 8 + 32 * k) for k in (0, 1)]
-    starts = struct.unpack_from(f'<{nframes + 1}I', d, 72)
+    heard = struct.unpack_from('<H', d, 72)[0]
+    starts = struct.unpack_from(f'<{nframes + 1}I', d, 76 + 8 * heard)
     picks = np.linspace(0, nframes - 1, min(frames_shown, nframes)).astype(int)
     size = (CANVAS, CANVAS)
     img = Image.new('RGB', (len(picks) * size[0], 2 * size[1]), (60, 60, 60))
@@ -390,13 +415,11 @@ def main():
         paths = [p for p in paths
                  if int(os.path.basename(p)[:-4]) in args.only]
     os.makedirs(os.path.join(args.out, 'fx'), exist_ok=True)
-    sounds = os.path.join(args.spells, 'sounds.bin')
-    if os.path.exists(sounds):
-        shutil.copy(sounds, os.path.join(args.out, 'fx', 'sounds.bin'))
+    sounds = read_sounds(os.path.join(args.spells, 'sounds.bin'))
     fast()
     with concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         for i, (number, what) in enumerate(pool.map(
-                convert, [(p, args.out) for p in paths])):
+                convert, [(p, args.out, sounds) for p in paths])):
             print(f'{i + 1}/{len(paths)}: effect {number}: {what}',
                   flush=True)
     if args.sheet and paths:

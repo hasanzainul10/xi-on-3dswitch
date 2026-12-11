@@ -37,7 +37,10 @@ static FILE *file;
 static int playing, channels, block, part;
 static uint32_t rate, lengths[2], starts[2], done_in_part;
 /* the ring: frames, channels interleaved; read and write counts */
-static int16_t ring[RING * MOST_CHANNELS];
+static int16_t *ring;
+static int ring_channels;
+/* the track last asked for that is not on the card: not asked again */
+static int missing;
 static uint32_t ring_read, ring_write;
 /* frames the stream wanted and the ring did not have, for the log */
 static uint32_t short_frames;
@@ -129,7 +132,7 @@ void music_play(int n)
 	uint8_t head[HEAD];
 	uint32_t blocks;
 
-	if (n == playing)
+	if (n == playing || (n && n == missing))
 		return;
 	stop();
 	if (!n || !started)
@@ -141,6 +144,7 @@ void music_play(int n)
 	    memcmp(head, "XMU1", 4)) {
 		log_line("music %d: not on the card\n", n);
 		stop();
+		missing = n;
 		return;
 	}
 	rate = u32_at(head + 4);
@@ -158,6 +162,15 @@ void music_play(int n)
 	starts[1] = HEAD + blocks * channels * (4 + block / 2);
 	part = lengths[0] ? 0 : 1;
 	done_in_part = 0;
+	/* the ring for the set's channels, made once: a DS's is mono */
+	if (!ring_channels) {
+		ring = malloc(RING * channels * sizeof(*ring));
+		ring_channels = ring ? channels : 0;
+	}
+	if (channels != ring_channels) {
+		stop();
+		return;
+	}
 	ring_read = ring_write = 0;
 	playing = n;
 	if (fseek(file, starts[part], SEEK_SET)) {

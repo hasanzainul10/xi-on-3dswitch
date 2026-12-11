@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The effects (fx.h). An .xfx is a head (frames a second, frames, the
- * glow's and the dark's 16 colours), where each frame's record is, and
+ * glow's and the dark's 16 colours), its sounds, where each frame's
+ * record is, and
  * the records: each frame's 64 x 64 cells, each on a step of the line
  * from the caster (0) to the target (STEPS), its layer and its place
  * from that step, drawn with the caster to the left. The head stays in
@@ -23,6 +24,7 @@
 #include "lz11.h"
 #include "map.h"
 #include "npc.h"
+#include "page.h"
 #include "pak.h"
 #include "sound.h"
 
@@ -81,48 +83,33 @@ static void stop(int i)
 	}
 }
 
-/* The recorded sounds of animation n, each in its time (fx/sounds.bin). */
-static void recorded(int n)
+/*
+ * An effect's recorded sounds, after its head: each its milliseconds
+ * and effect, played in its time. The frames' table follows them (at
+ * *table). False when they cannot be read.
+ */
+static bool recorded(const char *path, int n, uint32_t *table)
 {
-	static uint8_t *table;
-	static size_t size;
-	static bool read;
-	char path[96];
-	uint32_t count, i;
-	size_t at = 12;
+	uint8_t sound[8];
+	int i;
 
-	if (!read) {
-		read = true;
-		snprintf(path, sizeof(path), "%s/fx/sounds.bin", data_dir());
-		table = card_read(path, &size);
-		if (table && (size < 12 || memcmp(table, "XS3S0001", 8))) {
-			free(table);
-			table = NULL;
-		}
+	for (i = 0; i < n; i++) {
+		if (card_part(path, HEAD + 4 + 8 * i, 8, sound))
+			return false;
+		sound_later(u32_at(sound + 4), u32_at(sound));
 	}
-	if (!table)
-		return;
-	count = u32_at(table + 8);
-	for (i = 0; i < count && at + 4 <= size; i++) {
-		int number = table[at] | table[at + 1] << 8;
-		int many = table[at + 2] | table[at + 3] << 8, k;
-
-		at += 4;
-		if (number != n) {
-			at += 8 * many;
-			continue;
-		}
-		for (k = 0; k < many && at + 8 <= size; k++, at += 8)
-			sound_later(u32_at(table + at + 4), u32_at(table + at));
-		return;
-	}
+	*table = HEAD + 4 + 8 * n;
+	return true;
 }
 
 void fx_play(int n, uint32_t caster, uint32_t target, int cx, int cy, int tx,
 	     int ty)
 {
+	/* the first few effects asked for, logged */
+	static int logged;
 	struct play *p = &plays[0];
-	uint8_t head[HEAD];
+	uint8_t head[HEAD + 4];
+	uint32_t table;
 	int i;
 
 	for (i = 0; i < PLAYS; i++) {
@@ -136,15 +123,22 @@ void fx_play(int n, uint32_t caster, uint32_t target, int cx, int cy, int tx,
 	i = (int)(p - plays);
 	stop(i);
 	snprintf(p->path, sizeof(p->path), "%s/fx/%d.xfx", data_dir(), n);
-	if (card_part(p->path, 0, HEAD, head) || memcmp(head, "XFX1", 4))
+	if (card_part(p->path, 0, HEAD + 4, head) || memcmp(head, "XFX1", 4)) {
+		if (logged < 8 && ++logged)
+			log_line("effect %d: not on the card\n", n);
 		return;
+	}
+	if (logged < 8 && ++logged)
+		log_line("effect %d: played\n", n);
 	p->fps = head[4];
 	p->frames = head[6] | head[7] << 8;
 	if (!p->fps || !p->frames || p->frames > MOST_FRAMES)
 		return;
 	p->starts = malloc(4 * (p->frames + 1));
-	if (!p->starts || card_part(p->path, HEAD, 4 * (p->frames + 1),
-				    (uint8_t *)p->starts)) {
+	if (!p->starts ||
+	    !recorded(p->path, head[HEAD] | head[HEAD + 1] << 8, &table) ||
+	    card_part(p->path, table, 4 * (p->frames + 1),
+		      (uint8_t *)p->starts)) {
 		stop(i);
 		return;
 	}
@@ -159,7 +153,6 @@ void fx_play(int n, uint32_t caster, uint32_t target, int cx, int cy, int tx,
 	p->shown = -1;
 	p->ncells = 0;
 	p->on = true;
-	recorded(n);
 }
 
 bool fx_playing(void)

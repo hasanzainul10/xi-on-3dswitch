@@ -491,7 +491,7 @@ static const char *keys_of(void)
 		return "A choose  B close";
 	if (page == PAGE_ITEMS)
 		return "A use or wear  Y on target  B back";
-	if (page == PAGE_WORN)
+	if (page == PAGE_WORN || page == PAGE_OPTIONS)
 		return "A change  B back";
 	if (page == PAGE_PICK)
 		return "A wear  B back";

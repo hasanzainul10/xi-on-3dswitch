@@ -11,9 +11,11 @@
 
 #include <nds.h>
 
+#include "../../3ds/net/xinet.h"
 #include "data.h"
 #include "gear.h"
 #include "lz11.h"
+#include "pak.h"
 #include "motion.h"
 
 #define SLOTS 6
@@ -21,11 +23,11 @@
 #define CACHED_DSI 256
 #define CACHED_DS 48
 /*
- * Files read from the card in a frame at the most. A zone's crowd needs
- * hundreds, and reading them all at once stops the game; a character
- * whose files wait shows when they come.
+ * How long files are read from the card in a frame, after the first. A
+ * zone's crowd needs hundreds, and reading them all at once stops the
+ * game; a character whose files wait shows when they come.
  */
-#define LOADS 2
+#define LOAD_MS 3
 #define DRAWN 5
 #define SIZE 64
 /* where a file's motions, then its views' places, start */
@@ -69,9 +71,25 @@ struct set {
 	bool full;
 };
 
+/*
+ * A set's frames as gear_draw() last put them together, to copy again
+ * while the same frame shows: a DSi keeps DRAWINGS, a DS none
+ */
+#define DRAWINGS 96
+struct drawing {
+	const struct set *set;
+	uint8_t motion, frame, facing;
+	unsigned int used;
+	uint8_t pix[SIZE * SIZE];
+	uint16_t pal[256];
+};
+
+static struct drawing *drawings;
+static int ndrawings;
 static struct file *cache;
 static struct set *sets;
-static int ncache, nsets, loads;
+static int ncache, nsets;
+static uint64_t load_until;
 static unsigned int ticks;
 
 static int u16_at(const uint8_t *p)
@@ -105,23 +123,16 @@ static bool sane(const uint8_t *d, long len)
 static void load(struct file *f)
 {
 	char path[96];
-	FILE *in;
+	size_t len = 0;
 
 	snprintf(path, sizeof(path), "%s/g/%d/%d/%d.bin", data_dir(), f->race,
 		 f->slot, f->model);
-	in = fopen(path, "rb");
-	if (!in)
-		return;
-	fseek(in, 0, SEEK_END);
-	f->len = ftell(in);
-	fseek(in, 0, SEEK_SET);
-	f->data = malloc(f->len);
-	if (f->data && (fread(f->data, 1, f->len, in) != (size_t)f->len ||
-			!sane(f->data, f->len))) {
+	f->data = card_read(path, &len);
+	f->len = (long)len;
+	if (f->data && !sane(f->data, f->len)) {
 		free(f->data);
 		f->data = NULL;
 	}
-	fclose(in);
 }
 
 /* A slot's file, loaded if it is not kept; NULL when it is not there. */
@@ -161,12 +172,16 @@ static int model_of(const struct gear_look *look, int slot)
 
 void gear_frame(void)
 {
-	loads = 0;
+	load_until = 0;
 }
 
 bool gear_may_load(void)
 {
-	return loads < LOADS && ++loads;
+	uint64_t now = xi_ms();
+
+	if (!load_until)
+		load_until = now + LOAD_MS;
+	return now < load_until;
 }
 
 static bool same_look(const struct gear_look *a, const struct gear_look *b)
@@ -179,6 +194,9 @@ static void let_go(struct set *t)
 {
 	int s;
 
+	for (s = 0; s < ndrawings; s++)
+		if (drawings[s].set == t)
+			drawings[s].set = NULL;
 	for (s = 0; s < SLOTS; s++)
 		if (t->files[s]) {
 			t->files[s]->sets--;
@@ -203,6 +221,11 @@ static struct set *set_of(const struct gear_look *look)
 		nsets = dsi ? SETS_DSI : SETS_DS;
 		cache = calloc(ncache, sizeof(*cache));
 		sets = calloc(nsets, sizeof(*sets));
+		ndrawings = dsi ? DRAWINGS : 0;
+		drawings = ndrawings ? calloc(ndrawings, sizeof(*drawings)) :
+				       NULL;
+		if (!drawings)
+			ndrawings = 0;
 		if (!cache || !sets)
 			return NULL;
 	}
@@ -356,10 +379,24 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 	const struct set *t = set_of(look);
 	struct file *const *files = t ? t->files : NULL;
 	struct piece pieces[PIECES];
+	struct drawing *d = NULL;
 	int hides = 0, n = 0, s, i, j;
 
 	if (!t)
 		return false;
+	for (i = 0; i < ndrawings; i++) {
+		struct drawing *k = &drawings[i];
+
+		if (k->set == t && k->motion == motion && k->frame == frame &&
+		    k->facing == facing) {
+			k->used = ++ticks;
+			memcpy(pix, k->pix, sizeof(k->pix));
+			memcpy(pal, k->pal, sizeof(k->pal));
+			return true;
+		}
+		if (!d || k->used < d->used)
+			d = k;
+	}
 	for (s = 0; s < SLOTS; s++)
 		hides |= u16_at(files[s]->data + 6);
 	for (s = 0; s < SLOTS; s++) {
@@ -402,6 +439,15 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 			pal[s * 15 + i] = c;
 			pal[GEAR_SHADE + s * 15 + i] = shade(c);
 		}
+	}
+	if (d) {
+		d->set = t;
+		d->motion = (uint8_t)motion;
+		d->frame = (uint8_t)frame;
+		d->facing = (uint8_t)facing;
+		d->used = ++ticks;
+		memcpy(d->pix, pix, sizeof(d->pix));
+		memcpy(d->pal, pal, sizeof(d->pal));
 	}
 	return true;
 }

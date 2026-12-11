@@ -18,8 +18,9 @@ struct gear_look {
 /* each frame, first: the frame's budget of files read from the card */
 void gear_frame(void);
 /*
- * Whether a file may still be read from the card this frame, taking one
- * of the frame's reads (sprites share them)
+ * Whether a file may still be read from the card this frame: the first
+ * may, the rest while the frame's time for reading lasts (sprites share
+ * it)
  */
 bool gear_may_load(void);
 bool gear_ready(const struct gear_look *look);

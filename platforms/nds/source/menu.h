@@ -14,10 +14,13 @@ struct xi_zone;
 
 /*
  * X opens it; the D-pad, A, B, Y and touches work it while it is open.
+ * L or R held and a face button puts the entry at the cursor on the
+ * cross bar.
  * z is NULL before we are in a zone. Returns down without the buttons
  * it took.
  */
-uint32_t menu_input(struct xi_zone *z, uint32_t down, int touch_y);
+uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
+		    int touch_y);
 void menu_draw(void);
 
 #endif

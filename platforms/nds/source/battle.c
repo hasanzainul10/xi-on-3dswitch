@@ -12,6 +12,7 @@
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "battle.h"
+#include "crossbar.h"
 #include "data.h"
 #include "hud.h"
 #include "motion.h"
@@ -321,8 +322,14 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		layer_used = false;
 	}
 	/* a face button with L or R held is the cross bar's */
-	if (held & lr && down & (KEY_A | KEY_B | KEY_X | KEY_Y))
+	if (held & lr && down & (KEY_A | KEY_B | KEY_X | KEY_Y)) {
+		int layer = held & KEY_L ? 1 : 2;
+		int k = crossbar_slot(layer, down);
+
 		layer_used = true;
+		if (z && k >= 0)
+			crossbar_use(z, layer, k);
+	}
 	if (held & lr && (layer_used || xi_ms() - since >= TAP_MS))
 		return held & KEY_L ? 1 : 2;
 	if (!z)

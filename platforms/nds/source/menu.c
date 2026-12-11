@@ -8,6 +8,7 @@
 #include "../../3ds/items.h"
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
+#include "crossbar.h"
 #include "menu.h"
 #include "page.h"
 #include "ui_tabs.h"
@@ -257,7 +258,32 @@ static void back(void)
 		enter(PAGE_TOP);
 }
 
-uint32_t menu_input(struct xi_zone *z, uint32_t down, int touch_y)
+/* the entry at the cursor as a cross bar slot; HB_EMPTY for none */
+static struct hb_slot menu_slot(int k)
+{
+	struct hb_slot s = { HB_EMPTY, 0 };
+
+	if (k >= n || choosing_kind() || !zone)
+		return s;
+	s.id = ids[k];
+	if (page == PAGE_MAGIC)
+		s.kind = HB_MAGIC;
+	else if (page == PAGE_SKILL)
+		s.kind = HB_SKILL;
+	else if (page == PAGE_ABILITY)
+		s.kind = kind == ABIL_JOB   ? HB_ABILITY :
+			 kind == ABIL_SKILL ? HB_SKILL :
+			 kind == ABIL_PET   ? HB_PET :
+					      HB_EMPTY;
+	else if (page == PAGE_ITEMS) {
+		s.kind = HB_ITEM;
+		s.id = zone->bag[0][ids[k]].id;
+	}
+	return s;
+}
+
+uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
+		    int touch_y)
 {
 	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_UP |
 			      KEY_DOWN | KEY_LEFT | KEY_RIGHT;
@@ -287,8 +313,19 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, int touch_y)
 	}
 	if (!open)
 		return down;
+	if (held & (KEY_L | KEY_R)) {
+		int layer = held & KEY_L ? 1 : 2;
+		int slot = crossbar_slot(layer, down);
+		struct hb_slot s = menu_slot(*c);
+
+		if (slot < 0 || !s.kind)
+			return down;
+		crossbar_set(layer, slot, s);
+		return down & ~mine;
+	}
 	if (down & KEY_X) {
 		open = false;
+		page = PAGE_TOP;
 		return down & ~mine;
 	}
 	list_move(down, n, PAGE_ROWS, c, first());

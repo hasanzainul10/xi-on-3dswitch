@@ -23,6 +23,7 @@
 #include "data.h"
 #include "battle.h"
 #include "chat.h"
+#include "crossbar.h"
 #include "dialog.h"
 #include "gear.h"
 #include "hud.h"
@@ -445,8 +446,6 @@ static void draw_tab(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
  */
 static void hud_online(const struct xi_zone *z, int layer)
 {
-	static const char *const none[4] = { NULL, NULL, NULL, NULL };
-	static const bool ready[4] = { true, true, true, true };
 	const struct xi_entity *e = g_target >= 0 ? &z->entity[g_target] : NULL;
 	int32_t at[3];
 	int x, y;
@@ -459,7 +458,7 @@ static void hud_online(const struct xi_zone *z, int layer)
 			  target_colour(z, e), x, y);
 	else
 		hud_label(NULL, 0, 0, 0, 0);
-	hud_slots(layer ? none : NULL, ready, layer == 2);
+	crossbar_draw(z, layer);
 }
 
 /* the HUD with made-up values, to see it in the offline viewer */
@@ -509,6 +508,7 @@ int main(void)
 	printf("data in %s\n", data_dir());
 	battle_init();
 	dialog_init();
+	crossbar_init();
 	if (net_configured()) {
 		z = net_start();
 		if (!z)
@@ -553,7 +553,7 @@ int main(void)
 		down = dialog_input(down, touch.py);
 		if (!chat_typing() && !dialog_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
-					  touch.py);
+					  held, touch.py);
 		chat_input(z, down);
 		layer = 0;
 		if (!chat_typing())

@@ -119,20 +119,23 @@ EYE_SHADOW = (150, 144, 150)
 # own pixel, x away from the middle of the head.
 #   open: an upright dark line with the white on its inner side, its top
 #     in the lid's shadow, as hand-drawn tactics sprites have
-#   closed: a short dark line, for a face whose eyes are shut (a Moogle)
+#   closed: a short line in the face's own colour darkened (LID_SHADE),
+#     for a face whose eyes are shut (a Moogle)
 #   round: a 2x2 eye with a white glint, for eyes large for the face
 #   dot, dot2: a mark (a nose) of one or two pixels
 STYLES = {
     'open': ((0, 0, 'top'), (0, 1, 'low'), (-1, 0, 'shadow'),
              (-1, 1, 'white')),
-    'closed': ((0, 0, 'top'), (-1, 0, 'top')),
+    'closed': ((0, 0, 'lid'), (-1, 0, 'lid')),
     'round': ((0, 0, 'top'), (-1, 0, 'white'), (0, 1, 'low'),
               (-1, 1, 'top')),
     'dot': ((0, 0, 'mark'),),
     'dot2': ((0, 0, 'mark'), (1, 0, 'mark')),
 }
 PAINT = {'top': EYE, 'low': EYE, 'shadow': EYE_SHADOW, 'white': EYE_WHITE,
-         'mark': EYE}
+         'mark': EYE, 'lid': EYE_SHADOW}
+# a shut eye's line: the face's own colour times this, softer than black
+LID_SHADE = 0.5
 # each race's and model's own eye style and marks
 FEATURES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         'nds_features.json')
@@ -880,6 +883,11 @@ def eye_spots(ch, args, frames, full):
     right, up, forward = basis
     iris = iris_of(ch)
     eye = dict(zip(('top', 'low'), iris)) if iris else {}
+    view = close_up(ch)
+    if view is not None:
+        img, ids = view[0], view[1]
+        skin = np.median(img[ids >= 0][:, :3], axis=0)
+        eye['lid'] = tuple(int(c * LID_SHADE) for c in skin)
     marks = find_marks(ch)
     views = iter(full)
     out = []

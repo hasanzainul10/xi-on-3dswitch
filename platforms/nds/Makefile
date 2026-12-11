@@ -19,9 +19,10 @@ $(error set NITROFSDIR to the folder tools/mappack_nds.py wrote)
 endif
 
 BLOCKSDSEXT	?= /opt/blocksds/external
-ARM7ELF		:= $(BLOCKSDS)/sys/arm7/main_core/arm7_dswifi.elf
-LIBS		:= -ldswifi9 -lnds9 -lmbedtls -lmbedx509 -lmbedcrypto -lm
-LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/libnds \
+ARM7ELF		:= $(BLOCKSDS)/sys/arm7/main_core/arm7_dswifi_maxmod.elf
+LIBS		:= -ldswifi9 -lmm9 -lnds9 -lmbedtls -lmbedx509 -lmbedcrypto -lm
+LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/maxmod \
+		   $(BLOCKSDS)/libs/libnds \
 		   $(BLOCKSDSEXT)/mbedtls
 # 0x9FF is the highest entity index a server sends: the DS's 4 MB need the
 # rest

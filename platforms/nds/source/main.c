@@ -36,13 +36,15 @@
 #include "move.h"
 #include "net.h"
 #include "menu.h"
+#include "music.h"
 #include "npc.h"
 #include "page.h"
 #include "party.h"
 #include "ui_tabs.h"
 
-/* the zone the viewer shows offline */
+/* the zone the viewer shows offline, and its music */
 #define OFFLINE_ZONE 235
+#define OFFLINE_MUSIC 152
 /* the zoom (256 for 1) in a room: 512 is twice as close */
 #define INDOOR_ZOOM 256
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
@@ -712,6 +714,7 @@ int main(void)
 	battle_init();
 	dialog_init();
 	crossbar_init();
+	music_init();
 	if (net_configured()) {
 		z = net_start();
 		if (!z)
@@ -721,6 +724,7 @@ int main(void)
 	} else {
 		zone = OFFLINE_ZONE;
 		open_zone(zone);
+		music_play(OFFLINE_MUSIC);
 	}
 	map_project(start, &cx, &cy, &depth);
 	irqSet(IRQ_VBLANK, watch);
@@ -752,6 +756,8 @@ int main(void)
 			if (++seconds % 10 == 0) {
 				log_line("%d fps, %d KB in one piece free\n",
 					 fps, largest_free_kb());
+				log_line("music %lu frames short\n",
+					 (unsigned long)music_short());
 				log_steps();
 				log_parts();
 			}
@@ -804,6 +810,7 @@ int main(void)
 				dialog_poll(z);
 				death_poll(z);
 				macro_tick(z);
+				music_pick(z, death_open());
 			}
 			step_to(6);
 			to_fixed(z->pos, at);
@@ -853,5 +860,6 @@ int main(void)
 		hud_vblank();
 		shade_vblank();
 		oamUpdate(&oamMain);
+		music_frame();
 	}
 }

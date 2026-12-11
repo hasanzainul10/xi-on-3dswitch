@@ -19,7 +19,7 @@ the zone's own steps would be run by hand:
 and once for all of them, tools/collision3ds.py's collision files,
 tools/lines3ds.py's zone lines (zones/lines.bin), and the game's text
 from the 3DS converters (TEXT, and tools/events3ds.py's events and
-dialogue).
+dialogue), and tools/gamemap_nds.py's game maps (gmap/).
 
 --tables holds files taken from a LandSandBoat database:
 
@@ -177,6 +177,10 @@ def shared(args):
                       lambda path=path: os.path.exists(path)))
     steps.append(('events3ds', tool('events3ds.py', args.game, '--out',
                                     data), lambda: has(zones, '.evt')))
+    steps.append(('gamemap', tool('gamemap_nds.py', args.game, '--out', data,
+                                  '--image', args.image),
+                  lambda: os.path.exists(os.path.join(data, 'gmap',
+                                                      'maps.bin'))))
     failed = [once(args, *step) for step in steps]
     return [log for log in failed if log]
 

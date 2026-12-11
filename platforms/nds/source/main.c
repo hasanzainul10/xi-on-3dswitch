@@ -347,6 +347,38 @@ static int fallen(uint64_t *since, int motion, int sprite,
 	return MOTION_DYING;
 }
 
+/*
+ * add_characters()'s parts, timed in scanlines (63.5 us each, counted
+ * by the display, which needs no timer of the Wi-Fi's), for the log
+ */
+enum { PART_OURS, PART_LOOP, PART_WALK, PART_GAIT, PART_ADD, PARTS };
+static uint32_t part_lines[PARTS], parts_chars;
+static int part_line;
+
+static void part_end(int part)
+{
+	int now = REG_VCOUNT;
+
+	part_lines[part] += (uint32_t)((now - part_line + 263) % 263);
+	part_line = now;
+}
+
+static void log_parts(void)
+{
+	static const char *const name[PARTS] = { "ours", "loop", "walk",
+						 "gait", "add" };
+	char line[120];
+	int i, n = 0;
+
+	for (i = 0; i < PARTS; i++)
+		n += snprintf(line + n, sizeof(line) - n, " %s:%lu", name[i],
+			      (unsigned long)(part_lines[i] * 635 / 10000));
+	log_line("characters ms:%s, %lu handled\n", line,
+		 (unsigned long)parts_chars);
+	memset(part_lines, 0, sizeof(part_lines));
+	parts_chars = 0;
+}
+
 static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float phases[XI_ENTITIES], our_phase;
@@ -357,6 +389,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	int i, motion, sprite, swing;
 	uint16_t phase;
 
+	part_line = REG_VCOUNT;
 	to_fixed(z->pos, at);
 	sprite = npc_sprite(net_race(), NULL);
 	dress = our_look(z, &look);
@@ -367,6 +400,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	swing = battle_motion(z->login->character, &phase);
 	npc_add(z->login->character, at, z->yaw, sprite, dress,
 		swing >= 0 ? swing : motion, phase, NULL);
+	part_end(PART_OURS);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
 		float place[3], their_pace, dx, dz;
@@ -391,18 +425,24 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 				NULL;
 		if (sprite < 0 && !dress)
 			continue;
+		part_end(PART_LOOP);
+		parts_chars++;
 		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
 		place[2] = place[1];
 		place[1] = e->pos[1];
 		to_fixed(place, at);
+		part_end(PART_WALK);
 		motion = gait(their_pace, e->speed_base, standing(e->status),
 			      sprite, dress, dt, &phases[i]);
 		phase = (uint16_t)(phases[i] * 65535);
 		motion = fallen(&died[i], motion, sprite, dress, &phase);
 		swing = battle_motion(e->id, &phase);
+		part_end(PART_GAIT);
 		npc_add(e->id, at, e->yaw, sprite, dress,
 			swing >= 0 ? swing : motion, phase, e->name);
+		part_end(PART_ADD);
 	}
+	part_end(PART_LOOP);
 }
 
 /*
@@ -692,6 +732,7 @@ int main(void)
 				log_line("%d fps, %d KB in one piece free\n",
 					 fps, largest_free_kb());
 				log_steps();
+				log_parts();
 			}
 		}
 		shown++;

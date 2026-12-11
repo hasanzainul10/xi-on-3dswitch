@@ -357,7 +357,10 @@ int action_message(const struct xi_action *a, struct xi_basic *b, char *line,
 
 void action_words(const struct xi_action *a, char *line, size_t size)
 {
-	if (a->category == 1 && (a->message == 1 || a->message == 67))
+	/* a spell of no number, as a GM's Raise: nothing to say */
+	if (a->category == 4 && !a->arg)
+		line[0] = 0;
+	else if (a->category == 1 && (a->message == 1 || a->message == 67))
 		snprintf(line, size, "%s %s %s: %lu", name_of(a->actor),
 			 a->message == 67 ? "crits" : "hits",
 			 name_of(a->target), (unsigned long)a->value);

@@ -41,7 +41,10 @@ int action_text(const struct xi_action *a, char *out, size_t size);
  */
 int action_message(const struct xi_action *a, struct xi_basic *b, char *line,
 		   size_t size);
-/* an action's line in our own words, for one without the game's */
+/*
+ * an action's line in our own words, for one without the game's; "" for
+ * one with nothing to say
+ */
 void action_words(const struct xi_action *a, char *line, size_t size);
 /* an added effect's line: its value the message's third number */
 int added_message(const struct xi_action *a, struct xi_basic *b, char *line,

@@ -73,6 +73,7 @@
 #include "talk.h"
 #include "xbar.h"
 #include "gmap.h"
+#include "revive.h"
 #include "names.h"
 #include "battletext.h"
 #include "../../third_party/qrcodegen/qrcodegen.h"
@@ -8644,7 +8645,7 @@ static void step_party(int dir)
 
 static int we_are_dead(void)
 {
-	return g_zone.status == 2 || g_zone.status == 3;
+	return revive_dead(&g_zone);
 }
 
 /*
@@ -10435,7 +10436,8 @@ static void battle(void)
 			g_later_line = 0;
 		} else {
 			action_words(a, line, sizeof(line));
-			say_long(line);
+			if (line[0])
+				say_long(line);
 		}
 		if (a->added)
 			added_text(a);
@@ -17500,8 +17502,6 @@ static struct {
 	u8 job, level, role;
 } g_pf_ask[PF_ASKS];
 static int g_pf_asks, g_pf_prompt;
-/* a Raise (1) or a Tractor (2) offered and not yet answered (0x0F9) */
-static int g_res_prompt;
 static u32 g_trade_with;
 
 /* a list of the first page's, its cursor where it was */
@@ -22409,8 +22409,7 @@ static void menu_pad(u32 down)
 
 		g_menu_last = what;
 		if (what == DO_HOME) {
-			xi_zone_act(&g_zone, g_login.character,
-				    g_zone.self_index, XI_HOME_POINT);
+			revive_home(&g_zone);
 			g_menu = 0;
 		} else if (what == DO_ATTACK || what == DO_DISENGAGE) {
 			fight(what == DO_ATTACK);
@@ -23202,21 +23201,13 @@ static void pool_news(void)
  */
 static void res_offers(void)
 {
-	static u32 seen;
-
-	if (g_res_prompt && !we_are_dead()) {
-		g_res_prompt = 0;
-		show_menu();
+	if (!revive_poll(&g_zone))
+		return;
+	if (g_res_prompt) {
+		g_menu = 0;
+		say_long(g_res_prompt == 1 ? "You are offered a Raise." :
+					     "You are offered a Tractor.");
 	}
-	if (g_zone.res_offers == seen)
-		return;
-	seen = g_zone.res_offers;
-	if (!we_are_dead() || (g_zone.res_type != 1 && g_zone.res_type != 2))
-		return;
-	g_res_prompt = g_zone.res_type;
-	g_menu = 0;
-	say_long(g_res_prompt == 1 ? "You are offered a Raise." :
-				     "You are offered a Tractor.");
 	show_menu();
 }
 
@@ -24377,12 +24368,8 @@ static void pad(u32 down)
 	}
 	/* a prompt's answer comes before the lines said about it */
 	if (g_res_prompt && down & (KEY_A | KEY_B)) {
-		/* 0 accepts, 1 declines (0x01A's RaiseMenu, TractorMenu) */
-		xi_zone_use(&g_zone, g_login.character, g_zone.self_index,
-			    g_res_prompt == 1 ? XI_RAISE : XI_TRACTOR,
-			    down & KEY_A ? 0 : 1);
+		revive_answer(&g_zone, !!(down & KEY_A));
 		say_long(down & KEY_A ? "You accept." : "You decline.");
-		g_res_prompt = 0;
 		show_menu();
 		return;
 	}

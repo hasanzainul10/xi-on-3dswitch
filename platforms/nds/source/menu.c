@@ -10,6 +10,7 @@
 #include "../../3ds/target.h"
 #include "crossbar.h"
 #include "menu.h"
+#include "camera.h"
 #include "page.h"
 #include "sound.h"
 #include "ui_tabs.h"
@@ -26,16 +27,21 @@ enum {
 	PAGE_ITEMS,
 	PAGE_WORN,
 	PAGE_STATUS,
+	/* the player's settings (settings.h) */
+	PAGE_OPTIONS,
 	/* what may be worn in a slot, from Equipment */
 	PAGE_PICK,
 	PAGES
 };
 /* the pages the first lists */
-#define LISTED (PAGE_STATUS - PAGE_TOP)
+#define LISTED (PAGE_OPTIONS - PAGE_TOP)
 static const char *const page_name[PAGES] = {
-	"Menu",	 "Magic",     "Abilities", "Weapon Skills",
-	"Items", "Equipment", "Status",	   "Equipment",
+	"Menu",	     "Magic",  "Abilities", "Weapon Skills", "Items",
+	"Equipment", "Status", "Options",   "Equipment",
 };
+/* the Options page's rows */
+enum { OPTION_CAMERA, OPTIONS };
+static const char *const camera_label[CAMERAS] = { "Drift", "Stay", "Centred" };
 #define PICKS (GEAR_BAGS * XI_BAG_SLOTS + 1)
 static struct pick picks[PICKS];
 static int pick_slot;
@@ -86,6 +92,10 @@ static void count(void)
 	n = 0;
 	if (page == PAGE_TOP) {
 		n = LISTED;
+		return;
+	}
+	if (page == PAGE_OPTIONS) {
+		n = OPTIONS;
 		return;
 	}
 	if (!zone)
@@ -186,6 +196,11 @@ static void menu_row(int k, struct row *r)
 	switch (page) {
 	case PAGE_TOP:
 		snprintf(r->left, sizeof(r->left), "%s", page_name[k + 1]);
+		return;
+	case PAGE_OPTIONS:
+		snprintf(r->left, sizeof(r->left), "Camera");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 camera_label[camera_mode()]);
 		return;
 	case PAGE_MAGIC:
 		if (kind < 0)
@@ -293,6 +308,11 @@ static void choose(int k, bool on_us)
 		enter(k + 1);
 		return;
 	}
+	if (page == PAGE_OPTIONS) {
+		if (k == OPTION_CAMERA)
+			camera_set_mode((camera_mode() + 1) % CAMERAS);
+		return;
+	}
 	if (choosing_kind()) {
 		enter_kind(ids[k]);
 		return;
@@ -380,7 +400,8 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (down & KEY_TOUCH) {
 		k = page_row_at(touch_y, n, *first());
 		/* a touch picks a row, and a second on it chooses it */
-		if (k >= 0 && open && k == *c && (z || page == PAGE_TOP)) {
+		if (k >= 0 && open && k == *c &&
+		    (z || page == PAGE_TOP || page == PAGE_OPTIONS)) {
 			sound_play(SOUND_CONFIRM);
 			choose(k, false);
 		} else if (k >= 0) {
@@ -417,7 +438,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		sound_play(SOUND_CANCEL);
 		back();
 	} else if (down & (KEY_A | KEY_Y) && *c < n &&
-		   (z || page == PAGE_TOP)) {
+		   (z || page == PAGE_TOP || page == PAGE_OPTIONS)) {
 		sound_play(SOUND_CONFIRM);
 		choose(*c, down & KEY_Y);
 	}
@@ -490,7 +511,7 @@ void menu_draw(void)
 			  "X or a touch opens");
 		return;
 	}
-	if (page != PAGE_TOP && !zone) {
+	if (page != PAGE_TOP && page != PAGE_OPTIONS && !zone) {
 		page_list(page_name[page], NULL, 0, 0, 0, menu_row,
 			  "Not signed in.", "B back");
 		return;
@@ -508,7 +529,8 @@ void menu_draw(void)
 	if (page == PAGE_ITEMS)
 		snprintf(corner, sizeof(corner), "%d/%d", n,
 			 zone->bag_size[0] ? zone->bag_size[0] - 1 : 80);
-	else if (page != PAGE_TOP && page != PAGE_WORN && page != PAGE_PICK)
+	else if (page != PAGE_TOP && page != PAGE_WORN && page != PAGE_PICK &&
+		 page != PAGE_OPTIONS)
 		snprintf(corner, sizeof(corner), "MP %lu TP %lu",
 			 (unsigned long)zone->mp, (unsigned long)zone->tp);
 	page_list(title, corner, n, *cursor(), *first(), menu_row, "None known.",

@@ -21,6 +21,7 @@
 #include "../../3ds/chatlog.h"
 #include "../../3ds/target.h"
 #include "../../3ds/walk.h"
+#include "camera.h"
 #include "data.h"
 #include "battle.h"
 #include "chat.h"
@@ -723,7 +724,8 @@ static int zoom_toward(int zoom, int mark)
 int main(void)
 {
 	struct xi_zone *z = NULL;
-	int x, y, cx, cy, depth, frames = 0, fps = 0, shown = 0, room = 0;
+	int x, y, cx, cy, vx, vy, depth, frames = 0, fps = 0, shown = 0;
+	int room = 0;
 	int zoom = 256, zone = 0, seconds = 0;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
@@ -840,8 +842,12 @@ int main(void)
 			map_project(at, &cx, &cy, &depth);
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
 			room = room_for(at);
+			/* the camera follows us as the settings say */
+			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		} else {
 			scroll(held, &cx, &cy);
+			vx = cx;
+			vy = cy;
 		}
 
 		step_to(7);
@@ -851,8 +857,8 @@ int main(void)
 			dark++;
 		else if (!room && dark > 0)
 			dark--;
-		x = cx - (SCREEN_WIDTH << 7) / zoom;
-		y = cy - (SCREEN_HEIGHT << 7) / zoom;
+		x = vx - (SCREEN_WIDTH << 7) / zoom;
+		y = vy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);
 		step_to(8);
 		npc_draw(x, y, zoom, changed);

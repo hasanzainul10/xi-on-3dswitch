@@ -1168,10 +1168,10 @@ def render(ch, args, full):
 
 
 def find_protected(ch):
-    """Which triangles are protected parts (protect_specs): the bones
-    listed and all under them, and with "ears" the head's triangles
-    reaching farthest across or up from its middle. Made once a
-    character.
+    """Which triangles are protected parts (protect_specs): the "bones"
+    listed and all under them, a "bone" alone, and with "ears" the head's
+    triangles reaching farthest across or up from its middle. Made once
+    a character.
     """
     if ch.protected is not None:
         return ch.protected
@@ -1182,6 +1182,8 @@ def find_protected(ch):
             bones = {b for top in spec['bones'] for b in subtree(ch.skel, top)
                      if top < len(ch.skel)}
             ch.protected |= np.isin(first, list(bones))
+        elif 'bone' in spec:
+            ch.protected |= first == spec['bone']
         elif spec.get('what') == 'ears' and ch.head is not None:
             ch.protected |= ears_of(ch)
     return ch.protected

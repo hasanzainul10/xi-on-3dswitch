@@ -214,17 +214,38 @@ void hud_cast(const char *what, int percent)
 	box_bar(b, 72, 0, 54, percent, GOLD);
 }
 
-void hud_log(const char *line, uint32_t colour)
+/* one line of the log's, at most the box's width */
+static void log_push(const char *text, int n, uint32_t colour)
 {
-	struct box *b = &boxes[LOG];
-	int i;
-
 	memmove(log_text, log_text[1], sizeof(log_text[0]) * (LOGS - 1));
 	memmove(log_colour, log_colour + 1, LOGS - 1);
 	memmove(log_at, log_at + 1, sizeof(log_at[0]) * (LOGS - 1));
-	snprintf(log_text[LOGS - 1], sizeof(log_text[0]), "%s", line);
+	snprintf(log_text[LOGS - 1], sizeof(log_text[0]), "%.*s", n, text);
 	log_colour[LOGS - 1] = nearest(colour);
 	log_at[LOGS - 1] = xi_ms();
+}
+
+void hud_log(const char *line, uint32_t colour)
+{
+	struct box *b = &boxes[LOG];
+	int width = b->w / 8, n, cut, i;
+
+	/* a long line is broken at spaces, as the bottom screen's log is */
+	while (*line) {
+		n = strlen(line);
+		cut = n;
+		if (n > width) {
+			for (cut = width; cut > width / 2 && line[cut] != ' ';
+			     cut--)
+				;
+			if (line[cut] != ' ')
+				cut = width;
+		}
+		log_push(line, cut, colour);
+		line += cut;
+		while (*line == ' ')
+			line++;
+	}
 	box_clear(b);
 	for (i = 0; i < LOGS; i++)
 		box_text(b, 0, 8 * i, log_text[i], log_colour[i]);

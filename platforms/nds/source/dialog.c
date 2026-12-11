@@ -151,6 +151,17 @@ void dialog_poll(struct xi_zone *z)
 	} else if (ev_state() != EV_OFF) {
 		talk_run(z);
 	}
+	/*
+	 * the DS plays no cutscenes: each the script starts is over at
+	 * once, or a script that waits for one (0x55) waits for ever
+	 */
+	{
+		char cut[4];
+		int file;
+
+		while (ev_cutscene(&file, cut))
+			ev_cut_done(cut);
+	}
 	if (ev_state() == EV_ASK)
 		choices_came();
 	if (ev_state() != was) {

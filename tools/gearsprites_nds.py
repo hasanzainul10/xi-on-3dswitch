@@ -306,7 +306,7 @@ def run(args):
         painted = slot == FACE and any(eyes)
         cut = iter(sprite_nds.quantize(
             [sprite_nds.saturate(i, args.saturation) for i in flat],
-            args.colors - painted * sprite_nds.EYE_COLOURS))
+            args.colors - painted * sprite_nds.painted_colours(eyes)))
         for c, (images, depths) in by_class.items():
             images = [next(cut) for _ in images]
             if painted:

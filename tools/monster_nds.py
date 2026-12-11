@@ -64,6 +64,8 @@ import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 # a mirrored pair of them may be
 LID_CORNERS = 40
 LID_MISS = 0.02
+# the share of a model's height, from its top, its head is found in
+HEAD_TOP = 0.45
 
 SIZE = npcpack_nds.SIZE
 # the motions, and how many frames each is cut into
@@ -172,6 +174,7 @@ class Model(sprite_nds.Character):
         self.scales, self.lift, self.width = {}, 0.0, 1.0
         self.size = None
         self.stance = self.joints = self.still = None
+        self.take_features({})
         self.eyes = self.head = None
         self.motion = self.idle = None
         self.idle = self.use('idl')
@@ -196,6 +199,7 @@ class Model(sprite_nds.Character):
             return False
         self.size = fit['size']
         self.stance, self.joints = fit['stance'], fit['joints']
+        self.take_features(fit['features'])
         if not fit['scales']:
             return True
         self.scales, self.width = fit['scales'], fit['width']
@@ -252,18 +256,35 @@ class Model(sprite_nds.Character):
         """
         if self.head is None:
             return
-        # the eyelids hang on bones under the head's
+        # the eyelids hang on bones under the head's; a part rising above
+        # the head (a Moogle's pompom) is no part of the face
+        pos = self.corners(0, 0.0, {})[0].reshape(-1, 3)
+        top = pos[self.ba == self.head, 1].min()
         under = [b for b in range(len(self.skel))
-                 if self.head in sprite_nds.ancestors(self.skel, b)]
-        found = self.lids(under)
+                 if self.head in sprite_nds.ancestors(self.skel, b) and
+                 not ((self.ba == b).any() and
+                      pos[self.ba == b, 1].mean() < top)]
+        # a face with its eyes' band given has no eyelid bones to trust
+        found = None if self.eye_band else self.lids(under)
         if found is None:
             face = copy.copy(self)
             eyes_nds.keep_only(face, np.isin(self.ba, under).reshape(-1, 3)
                                .all(axis=1))
             if len(face.ba):
-                found, _ = eyes_nds.eyes_on(face, skin=True)
+                found, _ = eyes_nds.eyes_on(face, skin=True,
+                                            band=self.eye_band)
         if found is not None:
             self.eyes = np.array(found, np.float64)
+
+    def find_head(self):
+        """The head of a model no proportions gave one: the bone most of
+        the top HEAD_TOP of the model hangs on.
+        """
+        pos = self.corners(0, 0.0, {})[0].reshape(-1, 3)
+        top, low = pos[:, 1].min(), pos[:, 1].max()
+        band = self.ba[pos[:, 1] < top + HEAD_TOP * (low - top)]
+        if len(band):
+            self.head = int(np.bincount(band).argmax())
 
     def lids(self, under):
         """The eyes, in the head bone's space, from two small bones under
@@ -350,7 +371,7 @@ def draw(job):
     if not path or not os.path.exists(path):
         return None, 0, 'no file'
     try:
-        return drawn_model(game, image, char3ds.read(path), npc)
+        return drawn_model(game, image, char3ds.read(path), npc, model)
     # one model's odd file is logged, not the end of the run
     except Exception as e:  # pylint: disable=broad-exception-caught
         return None, 0, f'{type(e).__name__}: {e}'
@@ -370,17 +391,25 @@ def race_fits(game, image):
                           'scales': ch.scales, 'width': ch.width,
                           'head': ch.head, 'eyes': ch.eyes,
                           'size': ch.size, 'stance': ch.stance,
-                          'joints': ch.joints})
+                          'joints': ch.joints,
+                          'features': sprite_nds.features_of('races', race)})
     return _FITS
 
 
-def drawn_model(game, image, data, npc=False):
+def drawn_model(game, image, data, npc=False, model=None):
     """draw's result for a model file's bytes: an NPC's (npc) may take
-    the proportions its shape gives
+    the proportions its shape gives, and its face is looked for. A
+    model's entry in tools/nds_features.json gives its eyes' style and
+    marks.
     """
     ch = Model(data)
     if not ch.take_race(race_fits(game, image)) and npc:
         ch.take_shape(sprite_nds.profile_of(sprite_nds.PROPORTIONS, 0))
+    own = sprite_nds.features_of('models', model)
+    if own:
+        ch.take_features(own)
+    if ch.head is None and npc:
+        ch.find_head()
     ch.find_eyes()
     if ch.size is None:
         ch.size = sprite_nds.size_for(sprite_nds.height_of(ch))

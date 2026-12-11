@@ -148,9 +148,10 @@ def draw(job):
     flat = [img for layers, _, _ in parts
             for images, _ in layers.values() for img in images]
     painted = slot == FACE and any(any(e) for _, e, _ in parts)
+    kept = sprite_nds.painted_colours([v for _, e, _ in parts for v in e])
     cut = iter(sprite_nds.quantize(
         [sprite_nds.saturate(i, args.saturation) for i in flat],
-        args.colors - painted * sprite_nds.EYE_COLOURS) if flat else [])
+        args.colors - painted * kept) if flat else [])
     colours = {}
     views_out = []
     w = args.size[0]

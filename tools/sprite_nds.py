@@ -101,6 +101,10 @@ PROPORTIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 STEPS = ((0.45, 2.0), (0.0, 1.6), (-2.0, 1.2))
 OUTLINE_SHADE = 0.45
 INNER_SHADE = 0.75
+# a texel shows when its alpha is above this, as the 3DS client's
+# characters test it: the game's textures count 128 as opaque, and fur
+# dithers its alpha about it
+ALPHA_CUT = 0x45
 # drawn sizes: a character's height in yalms, against a Hume male's, is
 # raised to SIZE_CURVE (1 keeps the game's heights, 0 makes everyone as
 # tall as a Hume)
@@ -111,19 +115,41 @@ SIZE_CURVE = 0.4
 EYE = (24, 18, 30)
 EYE_WHITE = (236, 232, 224)
 EYE_SHADOW = (150, 144, 150)
-# one eye's pixels (x, y, colour) from the eye's own pixel, x away from
-# the middle of the head: an upright dark line with the white on its
-# inner side, its top in the lid's shadow, as hand-drawn tactics sprites
-# have
-EYE_SHAPE = ((0, 0, EYE), (0, 1, EYE), (-1, 0, EYE_SHADOW),
-             (-1, 1, EYE_WHITE))
-EYE_COLOURS = 4
+# the painted shapes: each pixel (x, y, colour's name) from the spot's
+# own pixel, x away from the middle of the head.
+#   open: an upright dark line with the white on its inner side, its top
+#     in the lid's shadow, as hand-drawn tactics sprites have
+#   closed: a short dark line, for a face whose eyes are shut (a Moogle)
+#   round: a 2x2 eye with a white glint, for eyes large for the face
+#   dot, dot2: a mark (a nose) of one or two pixels
+STYLES = {
+    'open': ((0, 0, 'top'), (0, 1, 'low'), (-1, 0, 'shadow'),
+             (-1, 1, 'white')),
+    'closed': ((0, 0, 'top'), (-1, 0, 'top')),
+    'round': ((0, 0, 'top'), (-1, 0, 'white'), (0, 1, 'low'),
+              (-1, 1, 'top')),
+    'dot': ((0, 0, 'mark'),),
+    'dot2': ((0, 0, 'mark'), (1, 0, 'mark')),
+}
+PAINT = {'top': EYE, 'low': EYE, 'shadow': EYE_SHADOW, 'white': EYE_WHITE,
+         'mark': EYE}
+# each race's and model's own eye style and marks
+FEATURES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        'nds_features.json')
 # the eye's own colour, from the face's texture, is kept as its hue and
 # given these brightnesses: the line's top, its bottom (the iris), and
 # the least saturation, so a dark brown eye still reads as brown
 IRIS_TOP = 0.16
 IRIS_LOW = 0.34
 IRIS_SATURATION = 0.5
+# a nose is the face's front-most point within NOSE_SIDE of the eyes'
+# distance from the face's middle and NOSE_DOWN of it under the eyes; its
+# colour is read in a disc of NOSE_DISC of that distance, from the
+# MARK_VIVID of its pixels least like the skin
+NOSE_SIDE = 0.25
+NOSE_DOWN = 1.2
+NOSE_DISC = 0.12
+MARK_VIVID = 0.4
 # the close-up the colour is read from: its size in pixels and in the
 # eyes' distance, the disc read around each eye's middle as a share of
 # that distance. The colour is read from the disc's pixels darker than
@@ -537,6 +563,7 @@ class Character:
         self.size = (profile or {}).get('size', 1.0)
         self.stance = (profile or {}).get('stance')
         self.still = self.motion if motion == 'idl' else None
+        self.take_features(features_of('races', race))
         self.joints = None
         if self.stance:
             self.joints = race_joints(game, image, race)
@@ -574,12 +601,27 @@ class Character:
     def frames(self):
         return self.motion['frames']
 
+    def take_features(self, features):
+        """An entry of tools/nds_features.json: the eyes' style and the
+        marks to paint, found when first drawn (find_marks).
+        """
+        self.eye_style = features.get('eye_style', 'open')
+        self.eye_band = features.get('eye_band')
+        self.mark_specs = features.get('marks', [])
+        self.marks = None
+
     def eye_points(self, frame, yaw):
         """The eyes' places in the game's space (n, 3), posed like
         corners.
         """
+        return self.head_points(frame, yaw, self.eyes)
+
+    def head_points(self, frame, yaw, at):
+        """Places in the head bone's space (n, 3) moved to the game's
+        space, posed like corners.
+        """
         mats = self.bones(frame, yaw)
-        at = np.c_[self.eyes, np.ones(len(self.eyes))]
+        at = np.c_[at, np.ones(len(at))]
         p = (at @ mats[self.head])[:, :3]
         if self.scales:
             p[:, 1] += self.lift
@@ -696,7 +738,7 @@ def rasterize(ch, posed, size, origin, px, basis, light_gain=1.0):
         th, tw = tex.shape[:2]
         texel = tex[(np.floor(v * th).astype(int) % th),
                     (np.floor(u * tw).astype(int) % tw)]
-        inside &= texel[..., 3] >= 128
+        inside &= texel[..., 3] > ALPHA_CUT
         if not inside.any():
             continue
         sub[inside] = zz[inside]
@@ -818,10 +860,10 @@ def render_full(ch, args, frames):
 
 
 def eye_spots(ch, args, frames, full):
-    """For each view of render_full, the eyes the face in front does
-    not hide (its hair does not count): each one's sprite pixel
-    (x, y), the side (1 or -1) away from the middle of the head, and
-    the eye's colours from the face's texture (iris_of).
+    """For each view of render_full, the eyes and marks the face in
+    front does not hide (its hair does not count): each one's sprite
+    pixel (x, y), the side (1 or -1) away from the middle of the head,
+    its colours by name, and its style (STYLES).
     """
     if ch.eyes is None:
         return [[] for _ in full]
@@ -830,45 +872,73 @@ def eye_spots(ch, args, frames, full):
     origin = (w * k / 2, (h - args.feet) * k)
     basis = camera_basis(args.pitch, args.turn)
     right, up, forward = basis
+    iris = iris_of(ch)
+    eye = dict(zip(('top', 'low'), iris)) if iris else {}
+    marks = find_marks(ch)
     views = iter(full)
     out = []
     for facing in DRAWN:
         for f in frames:
             _, zbuf, ids = next(views)
             yaw = facing_yaw(facing, basis)
-            eyes = ch.eye_points(f, yaw)
-            eyes = eyes + (eyes @ right)[:, None] * right * (ch.width - 1.0)
             head = ch.bones(f, yaw)[ch.head][3, :3]
             middle = head @ right * ch.width
-            spots = []
-            for eye in eyes:
-                x = int(origin[0] + eye @ right * px_of(ch, args) * k)
-                y = int(origin[1] - eye @ up * px_of(ch, args) * k)
+            places = [p for p, _, _ in marks]
+            points = ch.head_points(f, yaw, np.array(
+                list(ch.eyes) + places, np.float64))
+            points = (points + (points @ right)[:, None] * right *
+                      (ch.width - 1.0))
+            seen = []
+            for n, p in enumerate(points):
+                x = origin[0] + p @ right * px_of(ch, args) * k
+                y = origin[1] - p @ up * px_of(ch, args) * k
                 if not (0 <= x < w * k and 0 <= y < h * k):
                     continue
                 # some hair textures have holes that the depth shows
-                # through, so the eye must also be on the head's near side
-                depth = eye @ forward
-                t = ids[y, x]
-                fringe = t >= 0 and ch.slot[t] == 0 and ch.cls[t] in HAIR
+                # through, so a spot must also be on the head's near side
+                depth = p @ forward
+                t = ids[int(y), int(x)]
+                fringe = (n < len(ch.eyes) and t >= 0 and
+                          ch.slot[t] == 0 and ch.cls[t] in HAIR)
                 if depth < head @ forward and (
-                        fringe or depth <= zbuf[y, x] + EYE_DEPTH):
-                    side = 1 if eye @ right >= middle else -1
-                    spots.append((x / k, y / k, side))
-            out.append(eye_pair(spots))
-    iris = iris_of(ch)
-    return [[(x, y, side, iris) for x, y, side in view] for view in out]
+                        fringe or depth <= zbuf[int(y), int(x)] + EYE_DEPTH):
+                    seen.append((n, x / k, y / k,
+                                 1 if p @ right >= middle else -1))
+            eyes = eye_pair([(x, y, side) for n, x, y, side in seen
+                             if n < len(ch.eyes)])
+            spots = [(x, y, side, eye, ch.eye_style)
+                     for x, y, side in eyes]
+            for n, x, y, _ in seen:
+                if n < len(ch.eyes):
+                    continue
+                _, style, colour = marks[n - len(ch.eyes)]
+                if len(eyes) == 2:
+                    # on the middle of the two eyes, as the face is even
+                    x = (eyes[0][0] + eyes[1][0]) / 2 + 0.5
+                width = max(dx for dx, _, _ in STYLES[style]) + 1
+                spots.append((math.floor(x - width / 2 + 0.5), int(y), 1,
+                              {'mark': colour}, style))
+            out.append(spots)
+    return out
 
 
-def iris_of(ch):
-    """The eye's two colours (its line's top and bottom): the hue of the
-    eyes' middles in a close-up of the face from in front, at IRIS_TOP
-    and IRIS_LOW brightness. Made once a character; None when the eyes
-    are not drawn there.
+def features_of(kind, key):
+    """kind ('races' or 'models') key's entry in FEATURES; {} without
+    one.
     """
-    if hasattr(ch, 'iris'):
-        return ch.iris
-    ch.iris = None
+    with open(FEATURES, encoding='utf-8') as f:
+        return json.load(f).get(kind, {}).get(str(key), {})
+
+
+def close_up(ch):
+    """A close-up of the face from in front, the eyes a fixed distance
+    apart in it: the image, its triangle ids, the eyes' places, a
+    function from a place to its pixel, and pixels a yalm. Made once a
+    character; None without two eyes.
+    """
+    if hasattr(ch, 'face_view'):
+        return ch.face_view
+    ch.face_view = None
     basis = camera_basis(0, 0)
     right, up, _ = basis
     yaw = facing_yaw('s', basis)
@@ -884,15 +954,105 @@ def iris_of(ch):
     img, _, ids = rasterize(ch, (tris - centre, normals),
                             (IRIS_VIEW, IRIS_VIEW),
                             (IRIS_VIEW / 2, IRIS_VIEW / 2), px, basis)
-    reach = IRIS_DISC * apart * px
+
+    def pixel(p):
+        return (IRIS_VIEW / 2 + (p - centre) @ right * px,
+                IRIS_VIEW / 2 - (p - centre) @ up * px)
+    ch.face_view = (img, ids, eyes, pixel, px)
+    return ch.face_view
+
+
+def disc(places, reach):
+    """The close-up's pixels within reach of any of the pixel places."""
     ys, xs = np.mgrid[:IRIS_VIEW, :IRIS_VIEW]
-    disc = np.zeros(ids.shape, bool)
-    for eye in eyes - centre:
-        x = IRIS_VIEW / 2 + eye @ right * px
-        y = IRIS_VIEW / 2 - eye @ up * px
-        disc |= (xs - x) ** 2 + (ys - y) ** 2 <= reach ** 2
+    out = np.zeros((IRIS_VIEW, IRIS_VIEW), bool)
+    for x, y in places:
+        out |= (xs - x) ** 2 + (ys - y) ** 2 <= reach ** 2
+    return out
+
+
+def find_marks(ch):
+    """ch's marks (mark_specs): each one's place in the head bone's
+    space, style and colour from the face's texture. Made once a
+    character; a mark not found is left out.
+    """
+    if ch.marks is not None:
+        return ch.marks
+    ch.marks = []
+    view = close_up(ch) if ch.mark_specs else None
+    if view is None:
+        return ch.marks
+    img, ids, _, pixel, px = view
+    for spec in ch.mark_specs:
+        at = nose_of(ch) if spec.get('what') == 'nose' else None
+        if at is None:
+            continue
+        place = ch.head_points(0, facing_yaw('s', camera_basis(0, 0)),
+                               np.array([at]))[0]
+        eyes = ch.eye_points(0, facing_yaw('s', camera_basis(0, 0)))
+        reach = NOSE_DISC * np.linalg.norm(eyes[0] - eyes[1]) * px
+        rgb = img[disc([pixel(place)], reach) & (ids >= 0)][:, :3]
+        if not len(rgb):
+            continue
+        rgb = rgb.astype(np.float64)
+        skin = np.median(img[ids >= 0][:, :3], axis=0)
+        away = np.linalg.norm(rgb - skin, axis=1)
+        colour = rgb[away >= np.quantile(away, 1 - MARK_VIVID)].mean(axis=0)
+        ch.marks.append((at, spec.get('style', 'dot'),
+                         tuple(int(c) for c in colour)))
+    return ch.marks
+
+
+def nose_of(ch):
+    """The nose's place in the head bone's space: the front-most point
+    of the head near the face's middle, under the eyes; None without
+    one.
+    """
+    mats = ch.bones(0, 0.0, {})
+    nb = len(mats)
+    ba, bb = np.minimum(ch.ba, nb - 1), np.minimum(ch.bb, nb - 1)
+    p = (np.einsum('ni,nij->nj', ch.a, mats[ba]) +
+         np.einsum('ni,nij->nj', ch.b, mats[bb]))[:, :3]
+    head = mats[ch.head]
+    eyes = (np.c_[ch.eyes, np.ones(len(ch.eyes))] @ head)[:, :3]
+    middle = eyes.mean(axis=0)
+    across = eyes[0] - eyes[1]
+    apart = np.linalg.norm(across)
+    across /= apart
+    front = middle - head[3, :3]
+    front[1] = 0
+    front -= (front @ across) * across
+    if not np.linalg.norm(front):
+        return None
+    front /= np.linalg.norm(front)
+    under = set(b for b in range(nb) if ch.head in ancestors(ch.skel, b))
+    v = p - middle
+    near = (np.isin(ba, list(under)) &
+            (np.abs(v @ across) < NOSE_SIDE * apart) &
+            (v[:, 1] > 0) & (v[:, 1] < NOSE_DOWN * apart))
+    if not near.any():
+        return None
+    tip = p[near][np.argmax(v[near] @ front)]
+    return (np.r_[tip, 1.0] @ np.linalg.inv(head))[:3]
+
+
+def iris_of(ch):
+    """The eye's two colours (its line's top and bottom): the hue of the
+    eyes' middles in a close-up of the face from in front, at IRIS_TOP
+    and IRIS_LOW brightness. Made once a character; None when the eyes
+    are not drawn there.
+    """
+    if hasattr(ch, 'iris'):
+        return ch.iris
+    ch.iris = None
+    view = close_up(ch)
+    if view is None:
+        return None
+    img, ids, eyes, pixel, px = view
+    reach = IRIS_DISC * np.linalg.norm(eyes[0] - eyes[1]) * px
+    disc_ = disc([pixel(e) for e in eyes], reach)
     drawn = img[ids >= 0][:, :3].astype(np.float64) / 255
-    rgb = img[disc & (ids >= 0)][:, :3].astype(np.float64) / 255
+    rgb = img[disc_ & (ids >= 0)][:, :3].astype(np.float64) / 255
     if not len(rgb):
         return None
     lum = np.array([0.299, 0.587, 0.114])
@@ -931,20 +1091,26 @@ def eye_pair(spots):
 
 
 def paint_eyes(images, spots):
-    """An EYE_SHAPE on each spot of each image, where the sprite covers
-    it. The game paints its eyes on the face texture, too small to last
-    in a small sprite.
+    """Each spot's STYLES shape on each image, where the sprite covers
+    it. The game paints its eyes and such on the face texture, too small
+    to last in a small sprite.
     """
     for img, points in zip(images, spots):
         h, w = img.shape[:2]
-        for x, y, side, iris in points:
-            for n, (dx, dy, colour) in enumerate(EYE_SHAPE):
-                if iris is not None and n < len(iris):
-                    colour = iris[n]
+        for x, y, side, colours, style in points:
+            for dx, dy, name in STYLES[style]:
                 px, py = x + dx * side, y + dy
                 if 0 <= px < w and 0 <= py < h and img[py, px, 3] == 255:
-                    img[py, px, :3] = colour
+                    img[py, px, :3] = colours.get(name, PAINT[name])
     return images
+
+
+def painted_colours(spots):
+    """How many colours the spots paint: the palette keeps them."""
+    return len({tuple(colours.get(name, PAINT[name]))
+                for points in spots
+                for _, _, _, colours, style in points
+                for _, _, name in STYLES[style]})
 
 
 def inner_lines(ch, full, k, shade=INNER_SHADE, jump=0.25):
@@ -1074,7 +1240,8 @@ def finish(sprites, args, spots=None):
         sprites = [outline(s) for s in sprites]
     if not spots or not any(spots):
         return quantize(sprites, args.colors)
-    return paint_eyes(quantize(sprites, args.colors - EYE_COLOURS), spots)
+    return paint_eyes(quantize(sprites, args.colors -
+                               painted_colours(spots)), spots)
 
 
 def main():

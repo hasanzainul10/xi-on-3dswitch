@@ -89,12 +89,13 @@ def find(game, image, race, given=None):
     return found, shot
 
 
-def eyes_on(ch, given=None, skin=False):
+def eyes_on(ch, given=None, skin=False, band=None):
     """The two eyes of ch, which holds a face alone, in its head bone's
     space, and the close-up with them marked; None, None without a face.
     With skin, the band the eyes are looked for in is measured on the
     texture at the face's middle, so a hat or headband above the face
-    does not move it.
+    does not move it. band, (top, bottom) as shares of the face's
+    height, is where the eyes are looked for in place of BAND.
     """
     basis = sprite_nds.camera_basis(0, 0)
     right, up, forward = basis
@@ -119,8 +120,10 @@ def eyes_on(ch, given=None, skin=False):
     if len(rows) < 2:
         return None, None
     top, height = rows[0], rows[-1] - rows[0]
+    band = band or BAND
+    rows = (int(top + band[0] * height), int(top + band[1] * height))
     band = np.zeros_like(solid)
-    band[int(top + BAND[0] * height):int(top + BAND[1] * height)] = True
+    band[rows[0]:rows[1]] = True
     # the front of the face: hair at the sides and ears are farther back
     if not (solid & band).any():
         return None, None

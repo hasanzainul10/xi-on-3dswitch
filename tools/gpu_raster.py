@@ -68,7 +68,8 @@ void main() {
     ivec2 n = textureSize(tex, 0);
     vec2 at = mod(floor(v_uv * vec2(n)), vec2(n));
     vec4 texel = texelFetch(tex, ivec2(at), 0);
-    if (texel.a * 255.0 < 128.0)
+    // sprite_nds.ALPHA_CUT, 0x45
+    if (texel.a * 255.0 <= 69.0)
         discard;
     vec3 normal = v_normal;
     if (dot(normal, forward) > 0.0)

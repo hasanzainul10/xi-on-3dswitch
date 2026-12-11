@@ -1,0 +1,10 @@
+{
+ "races": {
+  "5": {"eye_style": "round", "marks": [{"what": "nose", "style": "dot"}]},
+  "6": {"eye_style": "round", "marks": [{"what": "nose", "style": "dot"}]}
+ },
+ "models": {
+  "82": {"eye_style": "closed", "eye_band": [0.5, 0.8],
+         "marks": [{"what": "nose", "style": "dot2"}]}
+ }
+}

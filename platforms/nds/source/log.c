@@ -14,12 +14,14 @@
 
 /* a write to the card stalls, so lines wait a second in the buffer */
 #define FLUSH_MS 1000
+#define START_LINES 100
 
 void log_line(const char *fmt, ...)
 {
 	static FILE *log;
 	static bool tried;
 	static uint64_t flushed;
+	static int lines;
 	char path[64], prev[64];
 	va_list ap;
 
@@ -39,7 +41,8 @@ void log_line(const char *fmt, ...)
 	va_start(ap, fmt);
 	vfprintf(log, fmt, ap);
 	va_end(ap);
-	if (xi_ms() - flushed >= FLUSH_MS) {
+	/* the start's lines reach the card at once: a hang there is seen */
+	if (++lines <= START_LINES || xi_ms() - flushed >= FLUSH_MS) {
 		/* the file's size reaches the card's FAT only with a sync */
 		fflush(log);
 		fsync(fileno(log));

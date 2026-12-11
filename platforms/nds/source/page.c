@@ -9,6 +9,7 @@
  * is the keyboard's (chat.c). The font is copied once with its empty
  * pixels lit, and a lit row is drawn in that copy.
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -303,6 +304,23 @@ int page_wrap(int row, int rows, int skip, const char *text,
 			text++;
 	}
 	return lines;
+}
+
+void page_say(const char *fmt, ...)
+{
+	static int row;
+	char line[160];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(line, sizeof(line), fmt, ap);
+	va_end(ap);
+	log_line("%s\n", line);
+	if (row >= 24) {
+		page_clear(0, 24);
+		row = 0;
+	}
+	row += page_wrap(row, 24 - row, 0, line, WHITE);
 }
 
 int page_row_at(int py, int n, int top)

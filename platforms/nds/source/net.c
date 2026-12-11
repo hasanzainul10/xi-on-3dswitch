@@ -14,6 +14,7 @@
 
 #include "data.h"
 #include "net.h"
+#include "page.h"
 
 #define VERSION "30251227_0"
 
@@ -83,18 +84,18 @@ struct xi_zone *net_start(void)
 	uint32_t ip;
 
 	if (!load_huffman()) {
-		printf("No compress.dat in %s\n", data_dir());
+		page_say("No compress.dat in %s", data_dir());
 		return NULL;
 	}
-	printf("Wi-Fi...\n");
+	page_say("Wi-Fi...");
 	if (!Wifi_InitDefault(WFC_CONNECT | WIFI_ATTEMPT_DSI_MODE)) {
-		printf("No Wi-Fi connection\n");
+		page_say("No Wi-Fi connection");
 		return NULL;
 	}
-	printf("IP %s\n",
+	page_say("IP %s",
 	       inet_ntoa(Wifi_GetIPInfo(&gw, &mask, &dns[0], &dns[1])));
 	if (!xi_resolve(server, &ip)) {
-		printf("Can't find %s\n", server);
+		page_say("Can't find %s", server);
 		return NULL;
 	}
 	memset(&login, 0, sizeof(login));
@@ -106,28 +107,28 @@ struct xi_zone *net_start(void)
 	login.server.loader[1] = 2;
 	snprintf(login.server.client_version,
 		 sizeof(login.server.client_version), "%s", VERSION);
-	printf("Signing in as %s...\n", user);
+	page_say("Signing in as %s...", user);
 	if (!xi_signin(&login, user, password, err, sizeof(err))) {
-		printf("%s\n", err);
+		page_say("%s", err);
 		return NULL;
 	}
 	if (which >= login.ncharacters) {
-		printf("No character %d\n", which);
+		page_say("No character %d", which);
 		return NULL;
 	}
-	printf("%s\n", login.characters[which].name);
+	page_say("%s", login.characters[which].name);
 	if (!xi_select(&login, which, err, sizeof(err))) {
-		printf("%s\n", err);
+		page_say("%s", err);
 		return NULL;
 	}
 	zone = calloc(1, sizeof(*zone));
 	if (!zone) {
-		printf("No memory for the zone (%u bytes)\n",
+		page_say("No memory for the zone (%u bytes)",
 		       (unsigned int)sizeof(*zone));
 		return NULL;
 	}
 	if (!xi_zone_start(zone, &login, &huffman)) {
-		printf("%s\n", zone->err);
+		page_say("%s", zone->err);
 		return NULL;
 	}
 	return zone;
@@ -138,7 +139,7 @@ bool net_poll(void)
 	if (!zone)
 		return false;
 	if (!xi_zone_poll(zone, 0)) {
-		printf("%s\n", zone->err);
+		page_say("%s", zone->err);
 		zone = NULL;
 		return false;
 	}

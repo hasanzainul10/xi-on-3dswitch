@@ -67,7 +67,7 @@ static void setup_video(void)
 
 static void stop(const char *why)
 {
-	printf("%s\n", why);
+	page_say("%s", why);
 	for (;;)
 		cothread_yield_irq(IRQ_VBLANK);
 }
@@ -579,10 +579,10 @@ int main(void)
 
 	setup_video();
 	hud_init();
-	printf("XI DS\n");
+	page_say("XI DS");
 	if (!nitroFSInit(NULL))
 		stop("NitroFS did not start");
-	printf("data in %s\n", data_dir());
+	page_say("data in %s", data_dir());
 	battle_init();
 	dialog_init();
 	crossbar_init();

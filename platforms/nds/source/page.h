@@ -60,6 +60,11 @@ void page_bar(int row, int col, int cells, int percent, uint32_t colour);
  */
 int page_wrap(int row, int rows, int skip, const char *text,
 	      uint32_t colour);
+/*
+ * a line of the start (signing in, a problem), white on the next row of
+ * the bottom screen, and in the log
+ */
+void page_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* the row of page_list()'s under a touch at pixel y, or -1 */
 int page_row_at(int py, int n, int top);
 

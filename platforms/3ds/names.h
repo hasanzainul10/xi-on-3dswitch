@@ -46,3 +46,11 @@ void open_far_names(struct far_names *t, const char *path);
 const char *name_in(const struct names *t, u16 id);
 /* as name_in(), the name kept until FAR_CACHED more are asked for */
 const char *far_name(struct far_names *t, u16 id);
+
+/*
+ * The zone's NPCs' names (tools/events3ds.py's <zone>.npc), for those the
+ * server has not named: read when the zone is entered
+ */
+void load_npc_names(u16 zone);
+/* an NPC's name by its id, or NULL */
+const char *npc_name(u32 id);

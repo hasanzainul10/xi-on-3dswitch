@@ -70,6 +70,7 @@
 #include "target.h"
 #include "commands.h"
 #include "items.h"
+#include "talk.h"
 #include "names.h"
 #include "battletext.h"
 #include "../../third_party/qrcodegen/qrcodegen.h"
@@ -5899,7 +5900,6 @@ struct tag {
 };
 static struct tag g_tags[TAGS];
 static int g_ntags;
-static const char *npc_name(u32 id);
 static int in_party(int i);
 
 static u32 tag_colour(const struct xi_entity *e)
@@ -8206,7 +8206,6 @@ static void check_lines(void)
 	g_in_line = in;
 }
 
-static void load_npc_names(u16 zone);
 
 /* the pages' backdrop, behind them over the world */
 #define BACKDROP 0x18203CFFu
@@ -8559,63 +8558,6 @@ static u32 g_ndone, g_actions_seen;
 static u32 g_bags_shown; /* the bag changes the Items page shows */
 static u32 g_foe; /* the last we hit or were hit by */
 
-/*
- * The zone's NPCs' names (tools/events3ds.py's <zone>.npc), for those
- * the server has not named yet: 32 bytes each, the name then the id
- */
-#define NPC_RECORD 32
-static u8 *g_npc_names;
-static u32 g_nnpc_names;
-
-static void load_npc_names(u16 zone)
-{
-	char path[64];
-	FILE *f;
-	long size;
-
-	free(g_npc_names);
-	g_npc_names = NULL;
-	g_nnpc_names = 0;
-	data_path(path, sizeof(path), "zones/%u.npc", zone);
-	f = fopen(path, "rb");
-	if (!f) {
-		log_line("%s: not opened, error %d\n", path, errno);
-		return;
-	}
-	fseek(f, 0, SEEK_END);
-	size = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	g_npc_names = size > 0 ? malloc(size) : NULL;
-	if (g_npc_names && fread(g_npc_names, size, 1, f) == 1)
-		g_nnpc_names = size / NPC_RECORD;
-	fclose(f);
-}
-
-static const char *npc_name(u32 id)
-{
-	/* the list is in the order of the zone's indices, which ids end in */
-	u32 at = id & 0xFFF;
-
-	if (at < g_nnpc_names) {
-		u8 *r = g_npc_names + at * NPC_RECORD;
-
-		if ((r[28] | r[29] << 8 | r[30] << 16 | (u32)r[31] << 24) ==
-		    id) {
-			r[27] = 0;
-			return (const char *)r;
-		}
-	}
-	for (u32 k = 0; k < g_nnpc_names; ++k) {
-		u8 *r = g_npc_names + k * NPC_RECORD;
-
-		if ((r[28] | r[29] << 8 | r[30] << 16 | (u32)r[31] << 24) ==
-		    id) {
-			r[27] = 0;
-			return (const char *)r;
-		}
-	}
-	return NULL;
-}
 
 const char *name_of(u32 id)
 {
@@ -9539,47 +9481,6 @@ int ev_actor_busy(uint32_t who)
 	return gear_busy(who);
 }
 
-/*
- * The party and alliance members by the places the event scripts number
- * them (0xC2, code 0x19): 0 us, then the others as they came (0x0DD)
- */
-static const struct xi_member *member_placed(int place)
-{
-	int k = 0;
-
-	for (int i = 0; place > 0 && i < g_zone.nmembers; ++i)
-		if (g_zone.member[i].id != g_login.character && ++k == place)
-			return &g_zone.member[i];
-	return NULL;
-}
-
-uint32_t ev_mog_hosts(void)
-{
-	uint32_t mask = 0;
-
-	for (int k = 1; k < 20; ++k) {
-		const struct xi_member *p = member_placed(k);
-
-		if (p && p->mog_open)
-			mask |= 1u << k;
-	}
-	return mask;
-}
-
-uint32_t ev_mog_host(int place)
-{
-	const struct xi_member *p = member_placed(place);
-
-	return p && p->mog_open ? p->id : 0;
-}
-
-const char *ev_member_name(int place)
-{
-	const struct xi_member *p = member_placed(place);
-
-	return p ? p->name : "";
-}
-
 const char *ev_name_of(uint32_t id)
 {
 	if (id == g_login.character && me() && me()->name[0])
@@ -9614,29 +9515,12 @@ const char *ev_item_counted(long item, long count)
 					      name_in(&g_item_names, (u16)item);
 }
 
-static u32 g_ev_nums, g_ev_answers, g_ev_strs;
 static int g_ev_shown = EV_OFF;
-static char g_ev_logged[1024];
 
 /* the event's choices, as rows: line k of ev_choice()'s list */
 static void ev_row(int k, struct row *r)
 {
-	const char *list, *s;
-	int n, at;
-
-	ev_choice(&list, &n, &at);
-	s = list;
-	for (int i = 0; i < k && s; ++i) {
-		s = strchr(s, '\n');
-		if (s)
-			++s;
-	}
-	if (!s)
-		return;
-	while (*s == ' ')
-		++s;
-	snprintf(r->left, sizeof(r->left), "%.*s",
-		 (int)(strchr(s, '\n') ? strchr(s, '\n') - s : strlen(s)), s);
+	talk_choice(k, r->left, sizeof(r->left));
 }
 
 static void show_ev_page(void)
@@ -9704,75 +9588,10 @@ static void forget_said(void);
 
 static void run_event(void)
 {
-	u32 option;
-	int update;
-	char typed[16];
-
 	if (ev_state() == EV_OFF && g_ev_shown == EV_OFF)
 		return;
-	if (g_zone.event_nums != g_ev_nums) {
-		const s32 *n = g_zone.event_num;
-
-		g_ev_nums = g_zone.event_nums;
-		g_zone.event_nums_held = 0;
-		ev_numbers(n);
-		log_line("event numbers %ld %ld %ld %ld %ld %ld %ld %ld\n",
-			 (long)n[0], (long)n[1], (long)n[2], (long)n[3],
-			 (long)n[4], (long)n[5], (long)n[6], (long)n[7]);
-	}
-	if (g_zone.event_string_changes != g_ev_strs) {
-		g_ev_strs = g_zone.event_string_changes;
-		ev_strings((const char (*)[16])g_zone.event_strings);
-	}
-	if (g_zone.event_answers != g_ev_answers) {
-		g_ev_answers = g_zone.event_answers;
-		ev_answered();
-	}
-	{
-		static u64 last;
-		u64 now = osGetTime();
-		float dt = last ? (float)(now - last) / 1000.0f : 0.0f;
-
-		last = now;
-		ev_run(dt > 0.1f ? 0.1f : dt);
-	}
-	/* a line the event ends on, without waiting, is said too */
-	if ((ev_state() == EV_TEXT || ev_state() == EV_OFF) && ev_text()[0] &&
-	    strcmp(ev_text(), g_ev_logged)) {
-		char line[600];
-
-		snprintf(g_ev_logged, sizeof(g_ev_logged), "%s", ev_text());
-		snprintf(line, sizeof(line), "%s%s%s",
-			 ev_speaker() ? ev_name_of(ev_speaker()) : "",
-			 ev_speaker() ? ": " : "", ev_text());
-		for (char *c = line; *c; ++c)
-			if (*c == '\n')
-				*c = ' ';
-		chat_line(0, line);
-		log_line("event text: %.300s\n", line);
-	}
-	if (ev_string_reply(typed)) {
-		xi_zone_event_text(&g_zone, typed);
-		log_line("event text sent: %.16s\n", typed);
-	}
-	while (ev_reply(&option, &update)) {
-		if (update == 2) {
-			float pos[3];
-			uint8_t dir;
-
-			ev_reply_place(pos, &dir);
-			xi_zone_event_place(&g_zone, option, pos, dir);
-			log_line("event %u at %.1f %.1f %.1f, option %lu\n",
-				 g_zone.event.id, pos[0], pos[1], pos[2],
-				 (unsigned long)option);
-			continue;
-		}
-		xi_zone_event_reply(&g_zone, option, update);
-		log_line("event %u %s, option %lu\n", g_zone.event.id,
-			 update ? "update" : "end", (unsigned long)option);
-		if (!update)
-			forget_said();
-	}
+	if (talk_run(&g_zone))
+		forget_said();
 	ev_shown(ev_state());
 }
 
@@ -9814,17 +9633,11 @@ static int start_event(const struct xi_event *ev)
 {
 	const struct xi_entity *m = me();
 
-	ev_player(g_login.character, m ? m->name : "", g_zone.stats.job,
-		  g_zone.stats.level, m ? m->race : 0);
-	g_ev_nums = g_zone.event_nums;
-	g_ev_answers = g_zone.event_answers;
+	(void)ev;
 	g_talk_page = 0;
-	g_ev_logged[0] = 0;
-	g_ev_strs = g_zone.event_string_changes;
-	ev_strings(ev->strings);
-	if (!ev_start(ev->npc, ev->index, ev->id, ev->num))
+	if (!talk_start(&g_zone, m ? m->name : "", m ? m->race : 0))
 		return 0;
-	run_event();
+	ev_shown(ev_state());
 	return 1;
 }
 
@@ -10099,13 +9912,7 @@ static void talks(void)
 		struct said *s = &g_said[g_said_end % SAID_LINES];
 		char line[600];
 
-		ev_line_named(t->message, t->num, t->name, s->text,
-			      sizeof(s->text));
-		if (!s->text[0])
-			snprintf(s->text, sizeof(s->text), "(line %u)",
-				 t->message);
-		snprintf(s->by, sizeof(s->by), "%s",
-			 t->named ? ev_name_of(t->npc) : "");
+		talk_line(t, s->by, sizeof(s->by), s->text, sizeof(s->text));
 		s->player = 0;
 		snprintf(line, sizeof(line), "%s%s%s", s->by,
 			 s->by[0] ? ": " : "", s->text);

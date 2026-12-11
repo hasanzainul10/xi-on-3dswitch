@@ -39,7 +39,8 @@ u32 target_colour(const struct xi_zone *z, const struct xi_entity *e);
 /*
  * The next monster to target, by distance: dir 1 the nearest farther
  * than the target, -1 the farthest nearer, going round at either end.
- * The party is left out. With no target, the nearest ahead comes first.
+ * The party is left out. With no target, the nearest ahead comes first,
+ * or with a yaw of NAN the nearest.
  */
 void target_step(const struct xi_zone *z, const float me[3], float yaw,
 		 int dir);

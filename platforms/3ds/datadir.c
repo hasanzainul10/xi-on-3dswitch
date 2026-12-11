@@ -39,7 +39,7 @@ static int read_list(const char *name, struct list *l)
 	int lines = 0;
 
 	memset(l, 0, sizeof(*l));
-	snprintf(path, sizeof(path), DATA_DIR "/sets/%s/files.txt", name);
+	snprintf(path, sizeof(path), "%s/sets/%s/files.txt", DATA_DIR, name);
 	f = fopen(path, "rb");
 	if (!f)
 		return 0;
@@ -101,9 +101,9 @@ static void vdata_path(char *out, size_t n, const char *fmt, va_list ap)
 	vsnprintf(rel, sizeof(rel), fmt, ap);
 	if (g_list.n && bsearch(&key, g_list.files, g_list.n,
 				sizeof(*g_list.files), by_name))
-		snprintf(out, n, DATA_DIR "/sets/%s/%s", g_name, rel);
+		snprintf(out, n, "%s/sets/%s/%s", DATA_DIR, g_name, rel);
 	else
-		snprintf(out, n, DATA_DIR "/%s", rel);
+		snprintf(out, n, "%s/%s", DATA_DIR, rel);
 }
 
 char *data_path(char *out, size_t n, const char *fmt, ...)

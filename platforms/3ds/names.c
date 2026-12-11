@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "datadir.h"
 #include "names.h"
 #include "page.h"
 
@@ -118,4 +119,61 @@ const char *name_in(const struct names *t, u16 id)
 			hi = mid;
 	}
 	return "?";
+}
+
+/*
+ * The zone's NPCs' names (tools/events3ds.py's <zone>.npc), for those
+ * the server has not named yet: 32 bytes each, the name then the id
+ */
+#define NPC_RECORD 32
+static u8 *npc_names;
+static u32 nnpc_names;
+
+void load_npc_names(u16 zone)
+{
+	char path[64];
+	FILE *f;
+	long size;
+
+	free(npc_names);
+	npc_names = NULL;
+	nnpc_names = 0;
+	data_path(path, sizeof(path), "zones/%u.npc", zone);
+	f = fopen(path, "rb");
+	if (!f) {
+		return;
+	}
+	fseek(f, 0, SEEK_END);
+	size = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	npc_names = size > 0 ? malloc(size) : NULL;
+	if (npc_names && fread(npc_names, size, 1, f) == 1)
+		nnpc_names = size / NPC_RECORD;
+	fclose(f);
+}
+
+const char *npc_name(u32 id)
+{
+	/* the list is in the order of the zone's indices, which ids end in */
+	u32 at = id & 0xFFF;
+
+	if (at < nnpc_names) {
+		u8 *r = npc_names + at * NPC_RECORD;
+
+		if ((r[28] | r[29] << 8 | r[30] << 16 | (u32)r[31] << 24) ==
+		    id) {
+			r[27] = 0;
+			return (const char *)r;
+		}
+	}
+	for (u32 k = 0; k < nnpc_names; ++k) {
+		u8 *r = npc_names + k * NPC_RECORD;
+
+		if ((r[28] | r[29] << 8 | r[30] << 16 | (u32)r[31] << 24) ==
+		    id) {
+			r[27] = 0;
+			return (const char *)r;
+		}
+	}
+	return NULL;
 }

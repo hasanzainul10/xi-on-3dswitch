@@ -291,6 +291,9 @@ static const struct gear_look *our_look(const struct xi_zone *z,
 	return look;
 }
 
+/* yalms: past this the screen does not reach, so no gear is read */
+#define DRESS_REACH 20.0f
+
 /*
  * A character dead (motion MOTION_DEAD): its fall played once from when
  * it died (*since, 0 while it lives), then it lies still
@@ -344,7 +347,11 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		    !e->seen || e->hidden || e->id == z->login->character)
 			continue;
 		sprite = sprite_of(e);
-		dress = look_of(e, &look);
+		/* gear only for those near enough to be on the screen */
+		dress = hypotf(e->pos[0] - z->pos[0], e->pos[2] - z->pos[2]) <
+					DRESS_REACH ?
+				look_of(e, &look) :
+				NULL;
 		if (sprite < 0 && !dress)
 			continue;
 		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
@@ -634,6 +641,7 @@ int main(void)
 
 		loops++;
 		step = 1;
+		gear_frame();
 		before = now;
 		now = xi_ms();
 		/* a stall, as a chunk loads, is not a leap */

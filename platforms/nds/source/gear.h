@@ -15,6 +15,13 @@ struct gear_look {
 };
 
 /* Whether every layer of a look is there. */
+/* each frame, first: the frame's budget of files read from the card */
+void gear_frame(void);
+/*
+ * Whether a file may still be read from the card this frame, taking one
+ * of the frame's reads (sprites share them)
+ */
+bool gear_may_load(void);
 bool gear_ready(const struct gear_look *look);
 
 /*

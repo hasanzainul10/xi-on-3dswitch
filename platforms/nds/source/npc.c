@@ -49,7 +49,9 @@
 #define GHOST_SLOT 15
 #define GHOST_OAM (SPRITE_COUNT - 2)
 #define SLOT_GFX(k) (SPRITE_GFX + (k) * (FRAME / 2))
-#define CACHED 24
+/* the sprite files kept: a DSi has 16 MB, a DS 4 */
+#define CACHED 96
+#define CACHED_DS 24
 /* the most characters added in a frame */
 #define ADDED 128
 /* a sprite's race and Look in npcs.bin */
@@ -304,7 +306,7 @@ static const struct cached *sprite_file(int sprite)
 	FILE *f;
 	int i;
 
-	for (i = 0; i < CACHED; i++) {
+	for (i = 0; i < (isDSiMode() ? CACHED : CACHED_DS); i++) {
 		if (cache[i].sprite == sprite) {
 			cache[i].used = ++ticks;
 			return cache[i].data ? &cache[i] : NULL;
@@ -312,6 +314,8 @@ static const struct cached *sprite_file(int sprite)
 		if (cache[i].used < c->used)
 			c = &cache[i];
 	}
+	if (!gear_may_load())
+		return NULL;
 	free(c->data);
 	c->data = NULL;
 	c->sprite = sprite;

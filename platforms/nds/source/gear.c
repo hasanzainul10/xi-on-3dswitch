@@ -9,13 +9,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <nds.h>
+
 #include "data.h"
 #include "gear.h"
 #include "lz11.h"
 #include "motion.h"
 
 #define SLOTS 6
-#define CACHED 48
+/* the files kept: a DSi has 16 MB, a DS 4 */
+#define CACHED_DSI 256
+#define CACHED_DS 48
+/*
+ * Files read from the card in a frame at the most. A zone's crowd needs
+ * hundreds, and reading them all at once stops the game; a character
+ * whose files wait shows when they come.
+ */
+#define LOADS 2
 #define DRAWN 5
 #define SIZE 64
 /* where a file's motions, then its views' places, start */
@@ -31,6 +41,7 @@ struct file {
 	uint8_t race, slot;
 	uint16_t model;
 	unsigned int used;
+	int sets; /* the sets that hold it: it is not let go while any do */
 	uint8_t *data; /* NULL for a file that is not there */
 	long len;
 	bool known;
@@ -41,7 +52,26 @@ struct piece {
 	int depth, slot;
 };
 
-static struct file cache[CACHED];
+/*
+ * A look's six files, found once when it is first drawn: a character's
+ * frames then need no file looked for. Looks worn by many share one.
+ */
+#define SETS_DSI 40
+#define SETS_DS 8
+/* the files a set holds stay: the cache keeps room for every set's */
+#if SETS_DSI * SLOTS > CACHED_DSI || SETS_DS * SLOTS > CACHED_DS
+#error "more sets than the file cache holds"
+#endif
+struct set {
+	struct gear_look look;
+	struct file *files[SLOTS];
+	unsigned int used;
+	bool full;
+};
+
+static struct file *cache;
+static struct set *sets;
+static int ncache, nsets, loads;
 static unsigned int ticks;
 
 static int u16_at(const uint8_t *p)
@@ -95,12 +125,12 @@ static void load(struct file *f)
 }
 
 /* A slot's file, loaded if it is not kept; NULL when it is not there. */
-static const struct file *file_of(int race, int slot, int model)
+static struct file *file_of(int race, int slot, int model)
 {
-	struct file *f = &cache[0];
+	struct file *f = NULL;
 	int i;
 
-	for (i = 0; i < CACHED; i++) {
+	for (i = 0; i < ncache; i++) {
 		struct file *c = &cache[i];
 
 		if (c->known && c->race == race && c->slot == slot &&
@@ -108,9 +138,11 @@ static const struct file *file_of(int race, int slot, int model)
 			c->used = ++ticks;
 			return c->data ? c : NULL;
 		}
-		if (c->used < f->used)
+		if (!c->sets && (!f || c->used < f->used))
 			f = c;
 	}
+	if (!f || !gear_may_load())
+		return NULL;
 	free(f->data);
 	f->data = NULL;
 	f->race = race;
@@ -127,15 +159,80 @@ static int model_of(const struct gear_look *look, int slot)
 	return slot ? look->armour[slot - 1] & 0xFFF : look->face;
 }
 
-bool gear_ready(const struct gear_look *look)
+void gear_frame(void)
+{
+	loads = 0;
+}
+
+bool gear_may_load(void)
+{
+	return loads < LOADS && ++loads;
+}
+
+static bool same_look(const struct gear_look *a, const struct gear_look *b)
+{
+	return a->race == b->race && a->face == b->face &&
+	       !memcmp(a->armour, b->armour, sizeof(a->armour));
+}
+
+static void let_go(struct set *t)
 {
 	int s;
 
-	for (s = 0; s < SLOTS; s++) {
-		if (!file_of(look->race, s, model_of(look, s)))
-			return false;
+	for (s = 0; s < SLOTS; s++)
+		if (t->files[s]) {
+			t->files[s]->sets--;
+			t->files[s] = NULL;
+		}
+	t->full = false;
+}
+
+/*
+ * The set of a look, its files found as the frame's reads allow; NULL
+ * till it has them all
+ */
+static struct set *set_of(const struct gear_look *look)
+{
+	struct set *t = NULL;
+	int i, s;
+
+	if (!cache) {
+		bool dsi = isDSiMode();
+
+		ncache = dsi ? CACHED_DSI : CACHED_DS;
+		nsets = dsi ? SETS_DSI : SETS_DS;
+		cache = calloc(ncache, sizeof(*cache));
+		sets = calloc(nsets, sizeof(*sets));
+		if (!cache || !sets)
+			return NULL;
 	}
-	return true;
+	for (i = 0; i < nsets && !t; i++)
+		if (sets[i].used && same_look(&sets[i].look, look))
+			t = &sets[i];
+	if (!t) {
+		t = &sets[0];
+		for (i = 1; i < nsets; i++)
+			if (sets[i].used < t->used)
+				t = &sets[i];
+		let_go(t);
+		t->look = *look;
+	}
+	t->used = ++ticks;
+	for (s = 0; s < SLOTS && !t->full; s++) {
+		if (t->files[s])
+			continue;
+		t->files[s] = file_of(look->race, s, model_of(look, s));
+		if (!t->files[s])
+			return NULL;
+		t->files[s]->sets++;
+	}
+	t->full = true;
+	return t;
+}
+
+bool gear_ready(const struct gear_look *look)
+{
+	return set_of(look) != NULL;
 }
 
 /* A motion's place in a file's table, -1 when the file lacks it. */
@@ -158,14 +255,15 @@ static int frames_in(const struct file *f, int motion)
 
 int gear_frames(const struct gear_look *look, int motion)
 {
-	const struct file *f = file_of(look->race, 0, look->face);
+	const struct set *t = set_of(look);
 
-	return f ? frames_in(f, motion) : 0;
+	return t ? frames_in(t->files[0], motion) : 0;
 }
 
 int gear_cycle_ms(const struct gear_look *look, int motion)
 {
-	const struct file *f = file_of(look->race, 0, look->face);
+	const struct set *t = set_of(look);
+	const struct file *f = t ? t->files[0] : NULL;
 	int e = f ? entry_of(f, motion) : -1;
 
 	if (e < 0 || !frames_at(f, e))
@@ -255,16 +353,15 @@ static uint16_t shade(uint16_t c)
 bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 	       uint8_t *pix, uint16_t *pal)
 {
-	const struct file *files[SLOTS];
+	const struct set *t = set_of(look);
+	struct file *const *files = t ? t->files : NULL;
 	struct piece pieces[PIECES];
 	int hides = 0, n = 0, s, i, j;
 
-	for (s = 0; s < SLOTS; s++) {
-		files[s] = file_of(look->race, s, model_of(look, s));
-		if (!files[s])
-			return false;
+	if (!t)
+		return false;
+	for (s = 0; s < SLOTS; s++)
 		hides |= u16_at(files[s]->data + 6);
-	}
 	for (s = 0; s < SLOTS; s++) {
 		const uint8_t *end, *p;
 		int count;

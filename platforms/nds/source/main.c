@@ -37,6 +37,7 @@
 #include "net.h"
 #include "menu.h"
 #include "music.h"
+#include "sound.h"
 #include "npc.h"
 #include "page.h"
 #include "party.h"
@@ -861,5 +862,6 @@ int main(void)
 		shade_vblank();
 		oamUpdate(&oamMain);
 		music_frame();
+		sound_frame(z && z->logged_in ? z : NULL);
 	}
 }

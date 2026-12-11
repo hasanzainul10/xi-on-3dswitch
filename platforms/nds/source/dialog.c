@@ -14,6 +14,7 @@
 #include "dialog.h"
 #include "page.h"
 #include "reserve.h"
+#include "sound.h"
 
 #define WHITE 0xFFFFFFFFu
 #define GOLD 0xFFD870FFu
@@ -211,17 +212,26 @@ uint32_t dialog_input(uint32_t down, int touch_y)
 		ev_choice(&list, &n, &start);
 		if (down & KEY_TOUCH) {
 			k = page_row_at(touch_y, n, top);
+			if (k >= 0)
+				sound_play(k == at ? SOUND_CONFIRM :
+						     SOUND_MOVE);
 			if (k >= 0 && k == at)
 				pick(k);
 			else if (k >= 0)
 				at = k;
 			break;
 		}
+		k = at;
 		list_move(down, n, PAGE_ROWS, &at, &top);
-		if (down & KEY_A)
+		if (at != k)
+			sound_play(SOUND_MOVE);
+		if (down & KEY_A) {
+			sound_play(SOUND_CONFIRM);
 			pick(at);
-		else if (down & KEY_B)
+		} else if (down & KEY_B) {
+			sound_play(SOUND_CANCEL);
 			pick(-1);
+		}
 		break;
 	case EV_NUMBER:
 		if (down & KEY_UP)

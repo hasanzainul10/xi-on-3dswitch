@@ -11,6 +11,7 @@
 #include "crossbar.h"
 #include "menu.h"
 #include "page.h"
+#include "sound.h"
 #include "ui_tabs.h"
 
 #define WHITE 0xFFFFFFFFu
@@ -369,6 +370,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		open = true;
 		tab_show(TAB_MENU);
 		enter(PAGE_TOP);
+		sound_play(SOUND_CONFIRM);
 		return down & ~mine;
 	}
 	if (tab_shown() != TAB_MENU)
@@ -378,10 +380,13 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (down & KEY_TOUCH) {
 		k = page_row_at(touch_y, n, *first());
 		/* a touch picks a row, and a second on it chooses it */
-		if (k >= 0 && open && k == *c && (z || page == PAGE_TOP))
+		if (k >= 0 && open && k == *c && (z || page == PAGE_TOP)) {
+			sound_play(SOUND_CONFIRM);
 			choose(k, false);
-		else if (k >= 0)
+		} else if (k >= 0) {
+			sound_play(SOUND_MOVE);
 			*c = k;
+		}
 		if (k >= 0)
 			open = true;
 		return down;
@@ -401,13 +406,21 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (down & KEY_X) {
 		open = false;
 		page = PAGE_TOP;
+		sound_play(SOUND_CANCEL);
 		return down & ~mine;
 	}
+	k = *c;
 	list_move(down, n, PAGE_ROWS, c, first());
-	if (down & KEY_B)
+	if (*c != k)
+		sound_play(SOUND_MOVE);
+	if (down & KEY_B) {
+		sound_play(SOUND_CANCEL);
 		back();
-	else if (down & (KEY_A | KEY_Y) && *c < n && (z || page == PAGE_TOP))
+	} else if (down & (KEY_A | KEY_Y) && *c < n &&
+		   (z || page == PAGE_TOP)) {
+		sound_play(SOUND_CONFIRM);
 		choose(*c, down & KEY_Y);
+	}
 	return down & ~mine;
 }
 

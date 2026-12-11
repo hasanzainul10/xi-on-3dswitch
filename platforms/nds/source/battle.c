@@ -18,11 +18,20 @@
 #include "hud.h"
 #include "motion.h"
 #include "page.h"
+#include "sound.h"
 
 /* a tap of L or R, not a hold for the cross bar */
 #define TAP_MS 200
 /* how long a swing plays */
 #define SWING_MS 700
+/*
+ * A player's melee swing heard as it lands; the hit's own sounds come
+ * with its recorded effect
+ */
+#define SWING_SOUND 5054
+#define SWING_SOUND_MS 200
+/* ids below this are players' */
+#define FIRST_NPC 0x01000000u
 #define SWINGS 16
 /*
  * No "ahead" for the first target picked (target.h): from above, the
@@ -256,9 +265,17 @@ static void actions(struct xi_zone *z)
 		seen = z->nactions - XI_ACTIONS;
 	for (; seen < z->nactions; ++seen) {
 		const struct xi_action *a = &z->actions[seen % XI_ACTIONS];
+		bool hit = a->message == 1 || a->message == 67;
 
 		if (a->category == 1 && !a->later)
 			swing(a->actor);
+		/* the sounds: a player's swing, a cry, and the target's hurt */
+		if (a->category == 1 && !a->later && a->actor < FIRST_NPC)
+			sound_later(SWING_SOUND, SWING_SOUND_MS);
+		if ((a->category == 1 || a->category == 11) && !a->later)
+			sound_heard(z, a->actor, SOUND_ATTACKS);
+		if (a->target && (hit || deals_damage(a->message)))
+			sound_heard(z, a->target, SOUND_IS_HIT);
 		if (a->category == 4 && a->actor == self_id() &&
 		    a->arg < 0x10000)
 			spell_cast((u16)a->arg);

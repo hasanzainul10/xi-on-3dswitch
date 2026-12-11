@@ -2,7 +2,7 @@
 
   py -3.12 tools/monster_nds.py <game folder> <out folder>
       [--model N ...] [--mobs <mobs_raw.tsv>] [--npcs <npc_list.sql>]
-      [--image <FFXiMain>] [--jobs N] [--again]
+      [--image <FFXiMain>] [--jobs N] [--again] [--only]
 
 A monster, and an NPC whose Look starts 00 00, is a model number
 (tools/model3ds.py). Each model is drawn as tools/sprite_nds.py draws a
@@ -31,7 +31,10 @@ reach past the canvas' edge and are cut there.
 
 A model whose skeleton is a player race's, bone for bone (a Hume or
 Elvaan NPC of its own model), is drawn in that race's proportions, as
-the players are (tools/nds_proportions.json).
+the players are (tools/nds_proportions.json). An NPC's model of a
+skeleton of its own that stands on two feet, taller than it is wide,
+gets the default proportions: its head bone is the one most of its top
+hangs on, and its legs start where its two feet's bones part.
 
 A model with no skeleton or mesh gets no file. Sprites are made from
 your own game files. Keep them on your own device.
@@ -76,6 +79,19 @@ def models_in(look):
         return None
     model = int.from_bytes(raw[2:4], 'little')
     return model or None
+
+
+def npc_models(args):
+    """The models the NPCs of --npcs are."""
+    out = set()
+    if args.npcs:
+        with open(args.npcs, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                m = NPC_ROW.match(line)
+                if m:
+                    out.add(models_in(m.group(1)))
+    out.discard(None)
+    return out
 
 
 def models_of(args):
@@ -162,16 +178,57 @@ class Model(sprite_nds.Character):
         self.unrest = xidat.mat_inverse_rigid(rest[0])
 
     def take_race(self, fits):
-        """A race's proportions, when the skeleton is that race's."""
+        """A race's proportions, when the skeleton is that race's; False
+        when it is no race's.
+        """
         parents = [b[0] for b in self.skel]
         fit = next((f for f in fits if f['parents'] == parents), None)
-        if fit is None or not fit['scales']:
-            return
+        if fit is None:
+            return False
+        if not fit['scales']:
+            return True
         self.scales, self.width = fit['scales'], fit['width']
         self.head, self.eyes = fit['head'], fit['eyes']
         # the feet lifted as the proportions lift them, as a player's
         plain = self.corners(0, 0.0, {})[0][..., 1].max()
         self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
+        return True
+
+    def take_shape(self, profile):
+        """The proportions found from the shape, for a model that stands
+        on two feet; False when it does not.
+        """
+        pos = self.corners(0, 0.0, {})[0].reshape(-1, 3)
+        bone = self.ba
+        top, low = pos[:, 1].min(), pos[:, 1].max()
+        tall = low - top
+        wide = max(np.ptp(pos[:, 0]), np.ptp(pos[:, 2]))
+        if tall <= 0 or tall < 2 * wide:
+            return False
+        # the game's y grows downward: the top band is the smallest y
+        head = bone[pos[:, 1] < top + 0.15 * tall]
+        feet = set(bone[pos[:, 1] > low - 0.06 * tall].tolist())
+        chains = [sprite_nds.ancestors(self.skel, b)[::-1] for b in feet]
+        chains = [c for c in chains
+                  if not any(len(o) > len(c) and o[:len(c)] == c
+                             for o in chains)]
+        if len(chains) < 2 or not len(head):
+            return False
+        common = 0
+        while all(len(c) > common + 1 and c[common] == chains[0][common]
+                  for c in chains):
+            common += 1
+        legs = {c[common] for c in chains}
+        if len(legs) < 2:
+            return False
+        self.head = int(np.bincount(head).argmax())
+        self.scales = {b: profile.get('legs', 1.0) for b in legs}
+        if profile.get('head', 1.0) != 1.0:
+            self.scales[self.head] = profile['head']
+        self.width = profile.get('width', 1.0)
+        plain = self.corners(0, 0.0, {})[0][..., 1].max()
+        self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
+        return True
 
     def use(self, name):
         """Pose by a motion from now on; None if the model lacks it."""
@@ -220,13 +277,13 @@ def plan(ch, args):
 
 def draw(job):
     """A model's file bytes, its scale, and why it has none."""
-    game, image, model = job
+    game, image, model, npc = job
     files = xifiles.Files(game)
     path = files.path(model3ds.model_file(model))
     if not path or not os.path.exists(path):
         return None, 0, 'no file'
     try:
-        return drawn_model(game, image, char3ds.read(path))
+        return drawn_model(game, image, char3ds.read(path), npc)
     # one model's odd file is logged, not the end of the run
     except Exception as e:  # pylint: disable=broad-exception-caught
         return None, 0, f'{type(e).__name__}: {e}'
@@ -240,7 +297,7 @@ def race_fits(game, image):
     if not _FITS:
         for race in range(1, 9):
             ch = sprite_nds.Character(
-                game, image, race, [0x0101] + [0] * 8, 'idl',
+                game, image, race, [1] + [0] * 8, 'idl',
                 sprite_nds.profile_of(sprite_nds.PROPORTIONS, race))
             _FITS.append({'parents': [b[0] for b in ch.skel],
                           'scales': ch.scales, 'width': ch.width,
@@ -248,10 +305,13 @@ def race_fits(game, image):
     return _FITS
 
 
-def drawn_model(game, image, data):
-    """draw's result for a model file's bytes."""
+def drawn_model(game, image, data, npc=False):
+    """draw's result for a model file's bytes: an NPC's (npc) may take
+    the proportions its shape gives
+    """
     ch = Model(data)
-    ch.take_race(race_fits(game, image))
+    if not ch.take_race(race_fits(game, image)) and npc:
+        ch.take_shape(sprite_nds.profile_of(sprite_nds.PROPORTIONS, 0))
     args = sprite_nds.parse_args([game, '--race', '1', '--look',
                                   '0,0,0,0,0,0,0,0,0', '--image', image,
                                   '--size', str(SIZE), str(SIZE)])
@@ -309,12 +369,17 @@ def main():
     ap.add_argument('--jobs', type=int, default=1)
     ap.add_argument('--again', action='store_true',
                     help='draw models that already have a file')
+    ap.add_argument('--only', action='store_true',
+                    help='draw only the --model ones; --npcs then only '
+                    'says which are NPCs')
     args = ap.parse_args()
     folder = os.path.join(args.out, 'm')
     os.makedirs(folder, exist_ok=True)
-    models = [m for m in models_of(args) if args.again or not os.path.exists(
+    asked = sorted(set(args.model or ())) if args.only else models_of(args)
+    models = [m for m in asked if args.again or not os.path.exists(
         os.path.join(folder, f'{m}.bin'))]
-    jobs = [(args.game, args.image, m) for m in models]
+    npcs = npc_models(args)
+    jobs = [(args.game, args.image, m, m in npcs) for m in models]
     with multiprocessing.Pool(args.jobs) as pool:
         for k, (model, (blob, scale, why)) in enumerate(
                 zip(models, pool.imap(draw, jobs))):

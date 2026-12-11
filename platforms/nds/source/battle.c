@@ -15,10 +15,11 @@
 #include "battle.h"
 #include "crossbar.h"
 #include "data.h"
+#include "fx.h"
 #include "hud.h"
 #include "motion.h"
-#include "fx.h"
 #include "page.h"
+#include "pak.h"
 #include "sound.h"
 
 /* a tap of L or R, not a hold for the cross bar */
@@ -33,6 +34,14 @@
 #define SWING_SOUND_MS 200
 /* ids below this are players' */
 #define FIRST_NPC 0x01000000u
+/*
+ * A player's melee hit's spark, recorded from the PC (fx.h): effect
+ * MELEE_FX + its weapon's battle kind times 2, plus 1 for a critical
+ */
+#define MELEE_FX 20000
+#define RACES 8
+/* a main hand whose kind the game files do not say (tools/gear3ds.py) */
+#define KIND_UNKNOWN 127
 #define SWINGS 16
 /*
  * No "ahead" for the first target picked (target.h): from above, the
@@ -256,6 +265,76 @@ static void basics(struct xi_zone *z)
 	}
 }
 
+/*
+ * The battle kind of a main-hand model on a race (tools/gear3ds.py's
+ * battle/<race>.xk, a byte a model; model 0, none, is hand to hand),
+ * or -1 when it is not known.
+ */
+static int weapon_kind(int race, uint16_t main)
+{
+	static uint8_t *kinds[RACES + 1];
+	static size_t sizes[RACES + 1];
+	static bool read[RACES + 1];
+	uint16_t model = main & 0xfff;
+	char path[96];
+
+	if (race < 1 || race > RACES)
+		return -1;
+	if (!read[race]) {
+		read[race] = true;
+		snprintf(path, sizeof(path), "%s/battle/%d.xk", data_dir(),
+			 race);
+		kinds[race] = card_read(path, &sizes[race]);
+	}
+	if (!kinds[race] || model >= sizes[race] ||
+	    kinds[race][model] == KIND_UNKNOWN)
+		return -1;
+	return kinds[race][model];
+}
+
+/* A player's race and main hand, false for anyone else. */
+static bool player_weapon(const struct xi_zone *z, uint32_t id, int *race,
+			  uint16_t *main)
+{
+	int i;
+
+	for (i = 0; i < XI_ENTITIES; i++) {
+		const struct xi_entity *e = &z->entity[i];
+
+		if (e->seen && e->id == id && e->is_player && e->race) {
+			*race = e->race;
+			*main = e->look[6];
+			return true;
+		}
+	}
+	/* the server sends no entity of us: the character list says */
+	for (i = 0; id == z->login->character && i < z->login->ncharacters;
+	     i++) {
+		if (z->login->characters[i].id == id) {
+			*race = z->login->characters[i].race;
+			*main = z->login->characters[i].look[6];
+			return true;
+		}
+	}
+	return false;
+}
+
+/* A player's melee hit's spark on its target; false when there is none. */
+static bool spark(struct xi_zone *z, const struct xi_action *a)
+{
+	uint16_t main;
+	int race, kind;
+
+	if (a->actor >= FIRST_NPC || !player_weapon(z, a->actor, &race, &main))
+		return false;
+	kind = weapon_kind(race, main);
+	if (kind < 0)
+		return false;
+	fx_play(MELEE_FX + kind * 2 + (a->crit || a->message == 67), a->actor,
+		a->target, 0, 0, 0, 0);
+	return true;
+}
+
 static void actions(struct xi_zone *z)
 {
 	static u32 seen;
@@ -266,12 +345,17 @@ static void actions(struct xi_zone *z)
 		seen = z->nactions - XI_ACTIONS;
 	for (; seen < z->nactions; ++seen) {
 		const struct xi_action *a = &z->actions[seen % XI_ACTIONS];
-		bool hit = a->message == 1 || a->message == 67;
+		bool hit = a->message == 1 || a->message == 67, sparked;
 
 		if (a->category == 1 && !a->later)
 			swing(a->actor);
-		/* the sounds: a player's swing, a cry, and the target's hurt */
-		if (a->category == 1 && !a->later && a->actor < FIRST_NPC)
+		/*
+		 * a player's hit: its weapon's spark, with its recorded
+		 * sounds, else the swing heard; a cry; the target's hurt
+		 */
+		sparked = a->category == 1 && hit && a->target && spark(z, a);
+		if (!sparked && a->category == 1 && !a->later &&
+		    a->actor < FIRST_NPC)
 			sound_later(SWING_SOUND, SWING_SOUND_MS);
 		if ((a->category == 1 || a->category == 11) && !a->later)
 			sound_heard(z, a->actor, SOUND_ATTACKS);

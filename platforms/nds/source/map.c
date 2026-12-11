@@ -29,6 +29,7 @@
 
 #include "lz11.h"
 #include "map.h"
+#include "pak.h"
 
 #define CHUNK 256
 /* map pixels a yalm, 8.8 fixed, as the sprites are drawn */
@@ -86,21 +87,7 @@ static struct {
 
 static void *read_file(const char *path, size_t *len)
 {
-	FILE *f = fopen(path, "rb");
-	void *data;
-
-	if (!f)
-		return NULL;
-	fseek(f, 0, SEEK_END);
-	*len = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	data = malloc(*len);
-	if (data && fread(data, 1, *len, f) != *len) {
-		free(data);
-		data = NULL;
-	}
-	fclose(f);
-	return data;
+	return card_read(path, len);
 }
 
 static int u16_at(const uint8_t *p)

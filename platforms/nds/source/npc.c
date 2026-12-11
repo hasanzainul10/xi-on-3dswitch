@@ -24,6 +24,7 @@
 
 #include "data.h"
 #include "gear.h"
+#include "pak.h"
 #include "lz11.h"
 #include "map.h"
 #include "motion.h"
@@ -303,7 +304,7 @@ static const struct cached *sprite_file(int sprite)
 {
 	struct cached *c = &cache[0];
 	char path[96];
-	FILE *f;
+	size_t len = 0;
 	int i;
 
 	for (i = 0; i < (isDSiMode() ? CACHED : CACHED_DS); i++) {
@@ -325,23 +326,16 @@ static const struct cached *sprite_file(int sprite)
 			 sprite - NPC_MODEL);
 	else
 		snprintf(path, sizeof(path), "%s/s%d.bin", folder, sprite);
-	f = fopen(path, "rb");
-	if (!f && sprite < nkinds) {
+	c->data = card_read(path, &len);
+	if (!c->data && sprite < nkinds) {
 		shared_path(path, sizeof(path), &kinds[sprite]);
-		f = fopen(path, "rb");
+		c->data = card_read(path, &len);
 	}
-	if (!f)
-		return NULL;
-	fseek(f, 0, SEEK_END);
-	c->len = ftell(f);
-	fseek(f, 0, SEEK_SET);
-	c->data = malloc(c->len);
-	if (c->data && (fread(c->data, 1, c->len, f) != (size_t)c->len ||
-			!sane(c))) {
+	c->len = (long)len;
+	if (c->data && !sane(c)) {
 		free(c->data);
 		c->data = NULL;
 	}
-	fclose(f);
 	return c->data ? c : NULL;
 }
 

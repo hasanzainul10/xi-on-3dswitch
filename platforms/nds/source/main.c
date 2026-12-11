@@ -266,9 +266,34 @@ static const struct gear_look *our_look(const struct xi_zone *z,
 	return look;
 }
 
+/*
+ * A character dead (motion MOTION_DEAD): its fall played once from when
+ * it died (*since, 0 while it lives), then it lies still
+ */
+static int fallen(uint64_t *since, int motion, int sprite,
+		  const struct gear_look *look, uint16_t *phase)
+{
+	uint64_t now = xi_ms();
+	int ms;
+
+	if (motion != MOTION_DEAD) {
+		*since = 0;
+		return motion;
+	}
+	if (!*since)
+		*since = now;
+	ms = look && gear_ready(look) ? gear_cycle_ms(look, MOTION_DYING) :
+					npc_cycle_ms(sprite, MOTION_DYING);
+	if (!ms || now - *since >= (uint64_t)ms)
+		return MOTION_DEAD;
+	*phase = (uint16_t)((now - *since) * 65535 / ms);
+	return MOTION_DYING;
+}
+
 static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float phases[XI_ENTITIES], our_phase;
+	static uint64_t died[XI_ENTITIES], we_died;
 	struct gear_look look;
 	const struct gear_look *dress = NULL;
 	int32_t at[3];
@@ -281,6 +306,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	motion = gait(pace, z->speed_base, standing(z->status), sprite, dress,
 		      dt, &our_phase);
 	phase = (uint16_t)(our_phase * 65535);
+	motion = fallen(&we_died, motion, sprite, dress, &phase);
 	swing = battle_motion(z->login->character, &phase);
 	npc_add(z->login->character, at, z->yaw, sprite, dress,
 		swing >= 0 ? swing : motion, phase, NULL);
@@ -303,6 +329,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		motion = gait(their_pace, e->speed_base, standing(e->status),
 			      sprite, dress, dt, &phases[i]);
 		phase = (uint16_t)(phases[i] * 65535);
+		motion = fallen(&died[i], motion, sprite, dress, &phase);
 		swing = battle_motion(e->id, &phase);
 		npc_add(e->id, at, e->yaw, sprite, dress,
 			swing >= 0 ? swing : motion, phase, e->name);

@@ -58,6 +58,16 @@
 /* the sprite files kept: a DSi has 16 MB, a DS 4 */
 #define CACHED 96
 #define CACHED_DS 24
+/*
+ * A file longer than this is kept as its head alone (its motions and
+ * where each picture is), each picture read from the card when it is
+ * drawn: a big monster's file would fill a DS's heap.
+ */
+#define WHOLE_MOST (512 * 1024)
+#define WHOLE_MOST_DS (16 * 1024)
+/* the head's bytes read first, and the most a packed picture takes */
+#define HEAD_FIRST 1024
+#define PACKED_MOST (PICTURE * WIDEST * 9 / 8 + 16)
 /* the most characters added in a frame */
 #define ADDED 128
 /* a sprite's race and Look in npcs.bin */
@@ -98,12 +108,18 @@ struct slot {
 	struct gear_look look;
 };
 
-/* a sprite's file, as it is: its pictures are unpacked when drawn */
+/*
+ * A sprite's file, as it is, or its head alone (part): its pictures are
+ * unpacked when drawn. len is the whole file's length, have how much of
+ * it data holds.
+ */
 struct cached {
 	int sprite;
 	unsigned int used;
 	uint8_t *data;
-	long len;
+	long len, have;
+	bool part;
+	char path[96];
 	/* its motion entries' size, the feet's row, 64 x 64 sprites wide */
 	int entry, feet, cols;
 };
@@ -256,7 +272,7 @@ static bool sane(struct cached *c)
 	const uint8_t *d = c->data;
 	int motions, pictures = 0, i;
 
-	if (c->len < MOTIONS_AT)
+	if (c->have < MOTIONS_AT)
 		return false;
 	if (!memcmp(d, "XNS2", 4)) {
 		c->entry = ENTRY2;
@@ -270,11 +286,11 @@ static bool sane(struct cached *c)
 		return false;
 	}
 	motions = d[4];
-	if (c->len < MOTIONS_AT + c->entry * motions)
+	if (c->have < MOTIONS_AT + c->entry * motions)
 		return false;
 	for (i = 0; i < motions; i++)
 		pictures += *entry_at(c, i) * DRAWN;
-	if (c->len < MOTIONS_AT + c->entry * motions + 4 * (pictures + 1))
+	if (c->have < MOTIONS_AT + c->entry * motions + 4 * (pictures + 1))
 		return false;
 	return u32_at(d + MOTIONS_AT + c->entry * motions + 4 * pictures) <=
 	       (uint32_t)c->len;
@@ -309,10 +325,49 @@ static void shared_path(char *path, size_t size, const struct kind *k)
 		snprintf(path + n, size - n, ".bin");
 }
 
+/*
+ * How many bytes of a sprite file its head takes (its motions and its
+ * pictures' places), as far as the have bytes at d tell.
+ */
+static long head_size(const uint8_t *d, long have)
+{
+	int entry = memcmp(d, "XNS2", 4) ? ENTRY3 : ENTRY2, pictures = 0, i;
+
+	if (have < MOTIONS_AT)
+		return MOTIONS_AT;
+	if (have < MOTIONS_AT + entry * d[4])
+		return MOTIONS_AT + entry * d[4];
+	for (i = 0; i < d[4]; i++)
+		pictures += d[MOTIONS_AT + entry * i + entry - 4] * DRAWN;
+	return MOTIONS_AT + entry * d[4] + 4 * (pictures + 1);
+}
+
+/* Reads a file's head alone into c: false when it fails. */
+static bool read_head(struct cached *c)
+{
+	long need = c->len < HEAD_FIRST ? c->len : HEAD_FIRST;
+	int tries;
+
+	c->have = 0;
+	for (tries = 0; tries < 3 && need > c->have; tries++) {
+		uint8_t *more = realloc(c->data, need);
+
+		if (!more || need > c->len ||
+		    card_part(c->path, 0, need, more)) {
+			free(more);
+			c->data = NULL;
+			return false;
+		}
+		c->data = more;
+		c->have = need;
+		need = head_size(c->data, c->have);
+	}
+	return need <= c->have;
+}
+
 static const struct cached *sprite_file(int sprite)
 {
 	struct cached *c = &cache[0];
-	char path[96];
 	size_t len = 0;
 	int i;
 
@@ -331,16 +386,25 @@ static const struct cached *sprite_file(int sprite)
 	c->sprite = sprite;
 	c->used = ++ticks;
 	if (sprite >= NPC_MODEL)
-		snprintf(path, sizeof(path), "%s/m/%d.bin", data_dir(),
+		snprintf(c->path, sizeof(c->path), "%s/m/%d.bin", data_dir(),
 			 sprite - NPC_MODEL);
 	else
-		snprintf(path, sizeof(path), "%s/s%d.bin", folder, sprite);
-	c->data = card_read(path, &len);
-	if (!c->data && sprite < nkinds) {
-		shared_path(path, sizeof(path), &kinds[sprite]);
-		c->data = card_read(path, &len);
+		snprintf(c->path, sizeof(c->path), "%s/s%d.bin", folder,
+			 sprite);
+	c->len = card_size(c->path);
+	if (c->len < 0 && sprite < nkinds) {
+		shared_path(c->path, sizeof(c->path), &kinds[sprite]);
+		c->len = card_size(c->path);
 	}
-	c->len = (long)len;
+	c->part = c->len > (isDSiMode() ? WHOLE_MOST : WHOLE_MOST_DS);
+	if (c->len < 0) {
+		c->data = NULL;
+	} else if (c->part) {
+		read_head(c);
+	} else {
+		c->data = card_read(c->path, &len);
+		c->have = (long)len;
+	}
 	if (c->data && !sane(c)) {
 		free(c->data);
 		c->data = NULL;
@@ -360,7 +424,9 @@ static int frames_of(const struct cached *c, int motion)
 static bool picture(const struct cached *c, int motion, int frame, int facing,
 		    uint8_t *out)
 {
+	static uint8_t packed[PACKED_MOST];
 	const uint8_t *d = c->data, *places = d + MOTIONS_AT + c->entry * d[4];
+	const uint8_t *src;
 	uint32_t at, end;
 	int e = entry_of(c, motion), k = 0, i;
 
@@ -371,9 +437,17 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
 	k += frame * DRAWN + facing;
 	at = u32_at(places + 4 * k);
 	end = u32_at(places + 4 * k + 4);
-	return at < end && end <= (uint32_t)c->len &&
-	       lz11_size(d + at, end - at) == PICTURE * c->cols &&
-	       !lz11_decode(d + at, end - at, out);
+	if (at >= end || end > (uint32_t)c->len)
+		return false;
+	src = d + at;
+	if (c->part) {
+		if (end - at > PACKED_MOST ||
+		    card_part(c->path, at, end - at, packed))
+			return false;
+		src = packed;
+	}
+	return lz11_size(src, end - at) == PICTURE * c->cols &&
+	       !lz11_decode(src, end - at, out);
 }
 
 /* Whether the map at a pixel is in front of a sprite's pixel at depth d. */

@@ -4,6 +4,7 @@
  * by name hash: the hash (FNV-1a of its name, u32), where it starts and
  * how long it is (u32 each, from the pack's start); then the files.
  */
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -112,47 +113,86 @@ static const uint32_t *entry_of(const struct pack *k, const char *name)
 	return NULL;
 }
 
-static uint8_t *loose(const char *path, size_t *len)
+/*
+ * Where the file at path is: an open file to read it from, the byte it
+ * starts at there and its length. The file is the pack's, kept open, or
+ * the loose file's, which the caller closes (*own). False when there is
+ * none.
+ */
+static bool locate(const char *path, FILE **f, uint32_t *at, uint32_t *n,
+		   bool *own)
 {
-	FILE *f = fopen(path, "rb");
-	uint8_t *data = NULL;
-	long n;
+	const char *slash = strrchr(path, '/');
+	struct pack *k = slash ? pack_of(path, slash - path) : NULL;
+	/* a file the pack leaves out stays in the folder */
+	const uint32_t *e = k ? entry_of(k, slash + 1) : NULL;
+	long len;
 
-	if (!f)
-		return NULL;
-	if (!fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0 &&
-	    !fseek(f, 0, SEEK_SET)) {
-		data = malloc(n);
-		if (data && fread(data, 1, n, f) != (size_t)n) {
-			free(data);
-			data = NULL;
-		}
-		*len = data ? (size_t)n : 0;
+	if (e) {
+		*f = k->f;
+		*at = e[1];
+		*n = e[2];
+		*own = false;
+		return true;
 	}
-	fclose(f);
-	return data;
+	*f = fopen(path, "rb");
+	if (!*f)
+		return false;
+	len = fseek(*f, 0, SEEK_END) ? -1 : ftell(*f);
+	if (len < 0) {
+		fclose(*f);
+		return false;
+	}
+	*at = 0;
+	*n = (uint32_t)len;
+	*own = true;
+	return true;
 }
 
 uint8_t *card_read(const char *path, size_t *len)
 {
-	const char *slash = strrchr(path, '/');
-	struct pack *k = slash ? pack_of(path, slash - path) : NULL;
-	const uint32_t *e;
+	uint32_t at, n;
 	uint8_t *data;
+	bool own;
+	FILE *f;
 
-	if (!k)
-		return loose(path, len);
-	/* a file the pack leaves out stays in the folder */
-	e = entry_of(k, slash + 1);
-	if (!e)
-		return loose(path, len);
-	if (fseek(k->f, e[1], SEEK_SET))
+	if (!locate(path, &f, &at, &n, &own))
 		return NULL;
-	data = malloc(e[2] ? e[2] : 1);
-	if (data && fread(data, 1, e[2], k->f) != e[2]) {
+	data = malloc(n ? n : 1);
+	if (data && (fseek(f, at, SEEK_SET) || fread(data, 1, n, f) != n)) {
 		free(data);
-		return NULL;
+		data = NULL;
 	}
-	*len = e[2];
+	if (own)
+		fclose(f);
+	*len = data ? n : 0;
 	return data;
+}
+
+long card_size(const char *path)
+{
+	uint32_t at, n;
+	bool own;
+	FILE *f;
+
+	if (!locate(path, &f, &at, &n, &own))
+		return -1;
+	if (own)
+		fclose(f);
+	return (long)n;
+}
+
+int card_part(const char *path, uint32_t at, uint32_t n, uint8_t *out)
+{
+	uint32_t start, len;
+	bool own, ok;
+	FILE *f;
+
+	if (!locate(path, &f, &start, &len, &own))
+		return -1;
+	ok = at <= len && n <= len - at && !fseek(f, start + at, SEEK_SET) &&
+	     fread(out, 1, n, f) == n;
+	if (own)
+		fclose(f);
+	return ok ? 0 : -1;
 }

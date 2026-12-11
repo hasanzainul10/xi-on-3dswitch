@@ -17,4 +17,13 @@
  */
 uint8_t *card_read(const char *path, size_t *len);
 
+/* How long the file at path is, as card_read finds it; -1 without one. */
+long card_size(const char *path);
+
+/*
+ * n bytes of the file at path from byte at, into out, so a large file
+ * need not be held whole. 0 when they were all read.
+ */
+int card_part(const char *path, uint32_t at, uint32_t n, uint8_t *out);
+
 #endif

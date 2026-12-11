@@ -65,6 +65,31 @@ static void setup_video(void)
 	chat_init();
 }
 
+/*
+ * The step the main loop is in, and how many times it has gone round:
+ * if it stops for 3 seconds, the vertical blank's interrupt says where
+ */
+static volatile int step;
+static volatile uint32_t loops;
+
+static void watch(void)
+{
+	static uint32_t seen;
+	static int still;
+	char text[] = " stuck at 00 ";
+
+	if (loops != seen) {
+		seen = loops;
+		still = 0;
+		return;
+	}
+	if (++still != 180)
+		return;
+	text[10] = (char)('0' + step / 10 % 10);
+	text[11] = (char)('0' + step % 10);
+	page_text(0, 0, text, 0xFFFFFFFFu, false);
+}
+
 static void stop(const char *why)
 {
 	page_say("%s", why);
@@ -597,6 +622,8 @@ int main(void)
 		open_zone(zone);
 	}
 	map_project(start, &cx, &cy, &depth);
+	irqSet(IRQ_VBLANK, watch);
+	irqEnable(IRQ_VBLANK);
 
 	for (;;) {
 		uint32_t held, down;
@@ -605,6 +632,8 @@ int main(void)
 		bool changed;
 		const char *near;
 
+		loops++;
+		step = 1;
 		before = now;
 		now = xi_ms();
 		/* a stall, as a chunk loads, is not a leap */
@@ -645,8 +674,10 @@ int main(void)
 
 			if (down & KEY_START && !chat_typing())
 				xi_zone_logout(z);
+			step = 2;
 			if (!net_poll())
 				stop("The zone ended");
+			step = 3;
 			if (z->zone && z->zone != zone) {
 				zone = z->zone;
 				open_zone(zone);
@@ -654,8 +685,10 @@ int main(void)
 			if (z->logged_in) {
 				uint64_t t = xi_ms();
 
+				step = 4;
 				went = walk(z, held, dt);
 				walk_ms = xi_ms() - t;
+				step = 5;
 				lines_check(z);
 				chat_poll(z);
 				battle_poll(z);
@@ -663,6 +696,7 @@ int main(void)
 				death_poll(z);
 				macro_tick(z);
 			}
+			step = 6;
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
@@ -671,6 +705,7 @@ int main(void)
 			scroll(held, &cx, &cy);
 		}
 
+		step = 7;
 		changed = map_show_room(room);
 		zoom = zoom_toward(zoom, room ? INDOOR_ZOOM : 256);
 		if (room && dark < 12)
@@ -680,7 +715,9 @@ int main(void)
 		x = cx - (SCREEN_WIDTH << 7) / zoom;
 		y = cy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);
+		step = 8;
 		npc_draw(x, y, zoom, changed);
+		step = 9;
 		if (!z)
 			draw_cross();
 		if (z)
@@ -692,11 +729,14 @@ int main(void)
 		frames++;
 		if (keysDown() || g_tab_dirty || !(frames & 15)) {
 			g_tab_dirty = 0;
+			step = 10;
 			near = npc_near(cx, cy, 24);
 			draw_tab(z, zone, fps, (int)walk_ms, cx, cy, room,
 				 near);
 		}
+		step = 11;
 		cothread_yield_irq(IRQ_VBLANK);
+		step = 12;
 		npc_vblank();
 		map_vblank();
 		hud_vblank();

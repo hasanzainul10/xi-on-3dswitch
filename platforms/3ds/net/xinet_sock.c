@@ -502,6 +502,13 @@ intptr_t xi_udp_open(uint32_t ip, uint16_t port, uint16_t local)
 			sock_close((int)fd);
 		return -1;
 	}
+#if defined(__NDS__)
+	/*
+	 * A send or receive that waits stops the game: on a DSi the link
+	 * can stall, and a packet is better lost
+	 */
+	blocking((int)fd, 0);
+#endif
 	return fd;
 }
 

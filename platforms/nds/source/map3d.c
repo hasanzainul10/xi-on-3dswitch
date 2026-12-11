@@ -17,11 +17,16 @@
 #define HEAD 16
 #define ENTRY 24
 #define VIEW_HEAD 48
-/* a list's kind, and a chunk's roof cover: a bit a cell of CELL pixels */
+/*
+ * a list's kind, and a chunk's roof cover: for each cell of CELL pixels,
+ * how much deeper than the chunk's least the nearest roof is
+ */
 #define KIND_ROOF 1
-#define CELL 8
+#define CELL 16
 #define CELLS (CHUNK / CELL)
-#define COVER (4 + CELLS * CELLS / 8)
+#define NO_ROOF 0xFFFF
+/* how much nearer than the player a roof is to be over them, in pixels */
+#define OVER 16
 /* the frames the player is out from under roofs before they show again */
 #define ROOFS_BACK 20
 #define MAX_VIEWS 4
@@ -65,9 +70,17 @@ static int nviews, scale;
 static int shown, turned;
 static struct entry *entries;
 static int nentries;
-/* the view's chunks with roofs: COVER bytes each, by row then column */
+/*
+ * the view's chunks with roofs, column and row each, by row then column,
+ * and the one the player is in, read from the file when they enter it
+ */
 static uint8_t *cover;
 static int ncover;
+static uint32_t cover_at;
+static int here_col = INT32_MIN, here_row;
+static int32_t here_least;
+static uint16_t here[CELLS * CELLS];
+static bool here_roofed;
 /* whether the roofs are drawn, and frames since the player left them */
 static bool roofs = true;
 static int out_from_under;
@@ -219,9 +232,11 @@ static int use_view(int v)
 	}
 	free(table);
 	lists_at = w->at + w->chunks * ENTRY;
-	cover = w->roofed ? malloc((size_t)w->roofed * COVER) : NULL;
-	if (cover && !read_at(w->roofs_at, w->roofed * COVER, cover))
+	cover = w->roofed ? malloc((size_t)w->roofed * 4) : NULL;
+	if (cover && !read_at(w->roofs_at, w->roofed * 4, cover))
 		ncover = (int)w->roofed;
+	cover_at = w->roofs_at;
+	here_col = INT32_MIN;
 	shown = v;
 	wanted = -1;
 	return 0;
@@ -238,7 +253,7 @@ int map3d_open(const char *dir)
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
 	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 3) {
+	    s16_at(head + 4) != 4) {
 		if (file)
 			fclose(file);
 		file = NULL;
@@ -418,16 +433,17 @@ void map3d_view(int x, int y)
 	at_depth = depth;
 }
 
-/* Whether a roof shows over map pixel (x, y) in the view. */
-static bool covered(int x, int y)
+/* Reads the roof cover of the chunk at (col, row), if it has roofs. */
+static void enter(int col, int row)
 {
-	int col = x >> 8, row = y >> 8, lo = 0, hi = ncover, k;
+	int lo = 0, hi = ncover;
 
-	if (x < 0 || y < 0)
-		return false;
+	here_col = col;
+	here_row = row;
+	here_roofed = false;
 	while (lo < hi) {
 		int mid = (lo + hi) / 2;
-		const uint8_t *c = cover + mid * COVER;
+		const uint8_t *c = cover + mid * 4;
 		int r = s16_at(c + 2), cc = s16_at(c);
 
 		if (r < row || (r == row && cc < col))
@@ -435,16 +451,33 @@ static bool covered(int x, int y)
 		else
 			hi = mid;
 	}
-	if (lo == ncover || s16_at(cover + lo * COVER) != col ||
-	    s16_at(cover + lo * COVER + 2) != row)
-		return false;
-	k = ((y & (CHUNK - 1)) / CELL) * CELLS + (x & (CHUNK - 1)) / CELL;
-	return cover[lo * COVER + 4 + (k >> 3)] >> (k & 7) & 1;
+	if (lo == ncover || s16_at(cover + lo * 4) != col ||
+	    s16_at(cover + lo * 4 + 2) != row)
+		return;
+	here_roofed =
+		!read_at(cover_at + ncover * 4 + lo * 4, 4, &here_least) &&
+		!read_at(cover_at + ncover * 8 + lo * sizeof(here),
+			 sizeof(here), here);
 }
 
-void map3d_player(int x, int y)
+/* Whether a roof is over map pixel (x, y) and nearer than depth. */
+static bool covered(int x, int y, int32_t depth)
 {
-	if (covered(x, y)) {
+	int k;
+
+	if (x < 0 || y < 0)
+		return false;
+	if (x >> 8 != here_col || y >> 8 != here_row)
+		enter(x >> 8, y >> 8);
+	if (!here_roofed)
+		return false;
+	k = ((y & (CHUNK - 1)) / CELL) * CELLS + (x & (CHUNK - 1)) / CELL;
+	return here[k] != NO_ROOF && here_least + here[k] < depth - OVER;
+}
+
+void map3d_player(int x, int y, int32_t depth)
+{
+	if (covered(x, y, depth)) {
 		roofs = false;
 		out_from_under = 0;
 	} else if (!roofs && ++out_from_under >= ROOFS_BACK) {

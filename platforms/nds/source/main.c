@@ -22,6 +22,7 @@
 #include "../../3ds/target.h"
 #include "../../3ds/walk.h"
 #include "camera.h"
+#include "settings.h"
 #include "data.h"
 #include "battle.h"
 #include "chat.h"
@@ -750,9 +751,19 @@ int main(void)
 		npc_show_listed(false);
 		npc_ghost(z->login->character);
 	} else {
-		zone = OFFLINE_ZONE;
+		int32_t place[3];
+
+		/* settings.txt's zone=, to try a zone with no server */
+		zone = atoi(settings_get("zone", "0"));
+		if (zone <= 0)
+			zone = OFFLINE_ZONE;
 		open_zone(zone);
 		music_play(OFFLINE_MUSIC);
+		if (zone != OFFLINE_ZONE && npc_first_place(place)) {
+			for (int i = 0; i < 3; i++)
+				me[i] = place[i] / 256.0f;
+			me[0] += OFFLINE_ASIDE;
+		}
 	}
 	map_project(start, &cx, &cy, &depth);
 	irqSet(IRQ_VBLANK, watch);
@@ -880,7 +891,7 @@ int main(void)
 			dark++;
 		else if (!room && dark > 0)
 			dark--;
-		map_player(cx, cy);
+		map_player(cx, cy, depth);
 		x = vx - (SCREEN_WIDTH << 7) / zoom;
 		y = vy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);

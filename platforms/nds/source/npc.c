@@ -246,6 +246,14 @@ int npc_open(const char *dir)
 	return 0;
 }
 
+bool npc_first_place(int32_t pos[3])
+{
+	if (!nlisted)
+		return false;
+	memcpy(pos, listed[0].pos, sizeof(listed[0].pos));
+	return true;
+}
+
 void npc_turned(int step)
 {
 	int i;

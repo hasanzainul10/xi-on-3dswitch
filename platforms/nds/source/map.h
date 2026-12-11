@@ -59,8 +59,11 @@ void map_ground(float right[2], float ahead[2]);
 /* Whether the zone's map is 3D (map3d.h). */
 bool map_is_3d(void);
 
-/* Where the player stands, a map pixel: a 3D map hides roofs over it. */
-void map_player(int x, int y);
+/*
+ * Where the player stands, a map pixel, and their depth: a 3D map hides
+ * roofs nearer than them over it.
+ */
+void map_player(int x, int y, int32_t depth);
 
 /* Sends a 3D map's frame, with the characters npc_draw() stood in it. */
 void map_flush(void);

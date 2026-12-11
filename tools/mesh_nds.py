@@ -23,7 +23,7 @@ that the client sends with glCallList(). Its map's pixel (0, 0) is the
 corner of what it shows, as the 2D map's origin is.
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 3), how many views (u16), how many textures
+  "XN3D", version (u16, 4), how many views (u16), how many textures
   (u16), the scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes
   (u32), then the textures, each a DS direct colour picture (BGR555
   with the top bit set where the texel shows) one after another from
@@ -40,9 +40,10 @@ corner of what it shows, as the 2D map's origin is.
     GROUND or ROOF)
   then that view's lists, LZ11 (tools/lz11.py). Unpacked, a list is its
   length in words (u32), then the words. Then its chunks with roofs, by
-  row then column: column, row (s16 each), then a bit for each
-  ROOF_CELL square cell, row by row, the low bit first: 1 where a roof
-  shows.
+  row then column: first each one's column and row (s16 each), then
+  each one's least roof depth (s32, pixels), then for each ROOF_CELL
+  square cell, row by row, how much deeper than that the nearest roof
+  in it is (u16), NO_ROOF where none shows.
 
 A list's vertices are in pixels from its chunk's middle, 16 a pixel
 (VTX_16), with depth along the camera's forward. The client places a
@@ -75,11 +76,15 @@ TEXTURE_SMALLEST, TEXTURE_LARGEST = 8, 256
 # they all fit
 TEXTURE_SHRINK = 2
 CHUNK = 256
-# where a roof hides the ground is kept a cell of this many pixels a side
-ROOF_CELL = 8
+# where roofs show is kept a cell of this many pixels a side, with the
+# nearest one's depth
+ROOF_CELL = 16
 CELLS = CHUNK // ROOF_CELL
+NO_ROOF = 0xFFFF
 # a list's kind: the ground, or what is over the cut
 GROUND, ROOF = 0, 1
+# pixels a yalm, as the sprites are drawn
+SCALE = 16
 # a view's head in mesh.bin, and a chunk's entry
 VIEW_HEAD = 48
 ENTRY = 24
@@ -95,8 +100,10 @@ TEXCOORD_MOST = 32767
 
 COLOR, TEXCOORD, VTX_16 = 0x20, 0x22, 0x23
 POLYGON_ATTR, TEXIMAGE_PARAM, BEGIN_VTXS = 0x29, 0x2A, 0x40
-PARAMS = {COLOR: 1, TEXCOORD: 1, VTX_16: 2, POLYGON_ATTR: 1,
-          TEXIMAGE_PARAM: 1, BEGIN_VTXS: 1}
+# each command's parameter words, by its id
+PARAMS = np.zeros(256, np.int64)
+PARAMS[[COLOR, TEXCOORD, VTX_16, POLYGON_ATTR, TEXIMAGE_PARAM,
+        BEGIN_VTXS]] = [1, 1, 2, 1, 1, 1]
 # both sides shown, polygons through the far plane clipped, not dropped
 ATTR_SIDES = 3 << 6 | 1 << 13
 OPAQUE_ID, BLENDED_ID = 1, 2
@@ -192,35 +199,42 @@ def split_triangles(zone, floors, cut):
 def seen_triangles(corners, blended, basis, scale, roof=None):
     """Which triangles cover a pixel, SUPERSAMPLE times as fine. The
     blended ones are looked for over the opaque ones, which they do not
-    hide. With roof, which triangles are roofs, also the ROOF_CELL map
-    pixel cells (column, row, from the map's 0, 0 without an origin)
-    where an opaque roof shows."""
+    hide. With roof, which triangles are roofs, also where opaque roofs
+    show: ROOF_CELL map pixel cells (column, row, from the map's 0, 0
+    without an origin) and the nearest roof's depth in each (pixels
+    along the camera's forward)."""
     ctx, _ = gpu_raster.context()
     prog = ctx.program(vertex_shader=VISIBLE_VS, fragment_shader=VISIBLE_FS)
     right, up, forward = basis
     px = scale * SUPERSAMPLE
+    step = ROOF_CELL * SUPERSAMPLE
     sx = corners @ right * px
     sy = -(corners @ up) * px
     z = corners @ forward
+    near, far = float(z.min() - 1), float(z.max() + 1)
     for name, v in (('right', right), ('up', up), ('forward', forward)):
         prog[name].value = tuple(float(a) for a in v)
     prog['px'].value = px
-    prog['depths'].value = (float(z.min() - 1), float(z.max() + 1))
+    prog['depths'].value = (near, far)
     prog['size'].value = (TILE, TILE)
     prog['base'].value = 0
     ids = ctx.texture((TILE, TILE), 1, dtype='u4')
-    fbo = ctx.framebuffer([ids], ctx.depth_texture((TILE, TILE)))
+    depth = ctx.depth_texture((TILE, TILE))
+    fbo = ctx.framebuffer([ids], depth)
     groups = [np.flatnonzero(~blended), np.flatnonzero(blended)]
     arrays = []
     for order in groups:
         vbo = ctx.buffer(corners[order].astype('f4').tobytes())
         arrays.append(ctx.vertex_array(prog, [(vbo, '3f', 'place')]))
     seen = np.zeros(len(corners), bool)
-    cells = set()
+    cover = []
     zero = np.zeros(TILE * TILE, np.uint32).tobytes()
     ctx.enable(moderngl.DEPTH_TEST)
-    for ty in np.arange(sy.min(), sy.max(), TILE):
-        for tx in np.arange(sx.min(), sx.max(), TILE):
+    # tiles start on a cell's edge, so cells never cross them
+    x0 = np.floor(sx.min() / step) * step
+    y0 = np.floor(sy.min() / step) * step
+    for ty in np.arange(y0, sy.max(), TILE):
+        for tx in np.arange(x0, sx.max(), TILE):
             prog['start'].value = (float(tx), float(ty))
             fbo.use()
             fbo.clear(depth=1.0)
@@ -231,24 +245,39 @@ def seen_triangles(corners, blended, basis, scale, roof=None):
                 fbo.depth_mask = k == 0
                 vao.render(moderngl.TRIANGLES)
                 got = np.frombuffer(ids.read(), np.uint32)
-                seen[order[np.unique(got[got > 0]) - 1]] = True
+                hit = np.zeros(len(order) + 1, bool)
+                hit[got] = True
+                seen[order[hit[1:]]] = True
                 if roof is not None and k == 0:
-                    cells |= roof_cells(got, order, roof, tx, ty)
+                    d = np.frombuffer(depth.read(), np.float32)
+                    cover.append(roof_depths(got, d, order, roof, (tx, ty),
+                                             (near, far, scale)))
             fbo.depth_mask = True
-    return (seen, cells) if roof is not None else seen
+    if roof is None:
+        return seen
+    if cover:
+        cover = tuple(np.concatenate(a) for a in zip(*cover))
+    else:
+        cover = (np.zeros(0, np.int64),) * 2 + (np.zeros(0),)
+    return seen, cover
 
 
-def roof_cells(got, order, roof, tx, ty):
-    """The cells of a tile drawn from (tx, ty) where a roof shows."""
+def roof_depths(got, depth, order, roof, at, depths):
+    """The cells of a tile drawn from at where an opaque roof shows, and
+    the nearest roof's depth in each, in pixels."""
+    near, far, scale = depths
     img = got.reshape(TILE, TILE)[::-1]
-    shown = img > 0
+    d = depth.reshape(TILE, TILE)[::-1]
     is_roof = np.zeros(img.shape, bool)
+    shown = img > 0
     is_roof[shown] = roof[order[img[shown] - 1]]
-    rows, cols = np.nonzero(is_roof)
     step = ROOF_CELL * SUPERSAMPLE
-    cx = np.floor((cols + tx) / step).astype(np.int64)
-    cy = np.floor((rows + ty) / step).astype(np.int64)
-    return set(zip(cx.tolist(), cy.tolist()))
+    n = TILE // step
+    where = np.where(is_roof, (near + d * (far - near)) * scale, np.inf)
+    least = where.reshape(n, step, n, step).min(axis=(1, 3))
+    rows, cols = np.nonzero(np.isfinite(least))
+    return (cols + int(round(at[0] / step)), rows + int(round(at[1] / step)),
+            least[rows, cols])
 
 
 def ds_sizes(raw, areas=None):
@@ -312,56 +341,90 @@ def pack_textures(raw, mats_of, areas):
     return bytes(blob), params, sizes
 
 
-def pack(cmds):
+def pack(cmds, params):
     """Packed commands: four command bytes a word, then their
-    parameters."""
-    words = []
-    for i in range(0, len(cmds), 4):
-        group = cmds[i:i + 4]
-        head = 0
-        for k, (cmd, _) in enumerate(group):
-            head |= cmd << (8 * k)
-        words.append(head)
-        for _, params in group:
-            words.extend(params)
-    return words
+    parameters. cmds is each command's id, params their parameter
+    words, in order."""
+    cmds = np.asarray(cmds, np.uint32)
+    counts = PARAMS[cmds]
+    group = np.arange(len(cmds)) // 4
+    ngroups = int(group[-1]) + 1 if len(cmds) else 0
+    head = np.zeros(ngroups, np.uint32)
+    np.bitwise_or.at(head, group, cmds << (8 * (np.arange(len(cmds)) % 4)))
+    per_group = np.bincount(group, weights=counts,
+                            minlength=ngroups).astype(np.int64)
+    head_at = np.arange(ngroups) + np.cumsum(per_group) - per_group
+    before = np.cumsum(counts) - counts
+    first = before[group * 4]
+    starts = head_at[group] + 1 + before - first
+    out = np.zeros(ngroups + int(counts.sum()), np.uint32)
+    out[head_at] = head
+    owner = np.repeat(np.arange(len(cmds)), counts)
+    out[starts[owner] + np.arange(len(owner)) - before[owner]] = params
+    return out
+
+
+def texcoords(uvs, w, h):
+    """Each corner's TEXCOORD word: 12.4 texels, each triangle moved by
+    whole repeats so its least is in the first."""
+    u = uvs[..., 0] * (w * TEXEL_UNIT)[:, None]
+    v = uvs[..., 1] * (h * TEXEL_UNIT)[:, None]
+    u -= (np.floor(u.min(axis=1) / (w * TEXEL_UNIT)) * w * TEXEL_UNIT)[:, None]
+    v -= (np.floor(v.min(axis=1) / (h * TEXEL_UNIT)) * h * TEXEL_UNIT)[:, None]
+    u = np.clip(np.rint(u), -TEXCOORD_MOST, TEXCOORD_MOST).astype(np.int64)
+    v = np.clip(np.rint(v), -TEXCOORD_MOST, TEXCOORD_MOST).astype(np.int64)
+    return (v & 0xFFFF) << 16 | u & 0xFFFF
 
 
 def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
-    """One chunk's commands, a group a texture."""
-    cmds = []
-    attr = texture = colour = None
-    order = sorted(range(len(tris)), key=lambda i: (alphas[i] < 31,
-                                                    texs[i], -alphas[i]))
-    for i in order:
-        a = alphas[i]
-        want = (ATTR_SIDES | a << 16 |
-                (OPAQUE_ID if a == 31 else BLENDED_ID) << 24)
-        t = int(texs[i]) if 0 <= texs[i] < len(params) else -1
-        if want != attr or t != texture:
-            if want != attr:
-                cmds.append((POLYGON_ATTR, [want]))
-            cmds.append((TEXIMAGE_PARAM, [params[t] if t >= 0 else 0]))
-            cmds.append((BEGIN_VTXS, [0]))
-            attr, texture = want, t
-        w, h = sizes[t] if t >= 0 else (8, 8)
-        u = uvs[i][:, 0] * w * TEXEL_UNIT
-        v = uvs[i][:, 1] * h * TEXEL_UNIT
-        u -= np.floor(u.min() / (w * TEXEL_UNIT)) * w * TEXEL_UNIT
-        v -= np.floor(v.min() / (h * TEXEL_UNIT)) * h * TEXEL_UNIT
-        u = np.clip(np.rint(u), -TEXCOORD_MOST, TEXCOORD_MOST).astype(int)
-        v = np.clip(np.rint(v), -TEXCOORD_MOST, TEXCOORD_MOST).astype(int)
-        for k in range(3):
-            c = colours[i][k]
-            if c != colour:
-                cmds.append((COLOR, [c]))
-                colour = c
-            cmds.append((TEXCOORD, [(v[k] & 0xFFFF) << 16 | u[k] & 0xFFFF]))
-            x, y, z = place[i][k]
-            cmds.append((VTX_16, [(y & 0xFFFF) << 16 | x & 0xFFFF,
-                                  z & 0xFFFF]))
-    words = pack(cmds)
-    return struct.pack(f'<I{len(words)}I', len(words), *words)
+    """One chunk's commands, a group a texture: the opaque first, then
+    the blended, the most opaque of a texture first."""
+    order = np.lexsort((-alphas, texs, alphas < 31))
+    alphas, texs = alphas[order], texs[order]
+    place, uvs, colours = place[order], uvs[order], colours[order]
+    known = (texs >= 0) & (texs < len(params))
+    t = np.where(known, texs, -1)
+    attr = (ATTR_SIDES | alphas << 16 |
+            np.where(alphas == 31, OPAQUE_ID, BLENDED_ID) << 24)
+    sizes = np.array(list(sizes) + [(8, 8)], np.int64)
+    w, h = sizes[t, 0], sizes[t, 1]
+    tc = texcoords(uvs, w, h)
+    xy = (place[..., 1] & 0xFFFF) << 16 | place[..., 0] & 0xFFFF
+    z = place[..., 2] & 0xFFFF
+    param_of = np.array(list(params) + [0], np.int64)
+    new = np.ones(len(t), bool)
+    new[1:] = (attr[1:] != attr[:-1]) | (t[1:] != t[:-1])
+    starts = list(np.flatnonzero(new)) + [len(t)]
+    cmds, words, last_attr, colour = [], [], None, -1
+    for a, b in zip(starts[:-1], starts[1:]):
+        if attr[a] != last_attr:
+            cmds.append(np.array([POLYGON_ATTR]))
+            words.append(np.array([attr[a]]))
+            last_attr = attr[a]
+        cmds.append(np.array([TEXIMAGE_PARAM, BEGIN_VTXS]))
+        words.append(np.array([param_of[t[a]], 0]))
+        col = colours[a:b].reshape(-1)
+        change = np.ones(len(col), bool)
+        change[1:] = col[1:] != col[:-1]
+        change[0] = col[0] != colour
+        colour = col[-1]
+        per = 2 + change
+        at = np.cumsum(per) - per
+        c = np.empty(int(per.sum()), np.int64)
+        c[at[change]] = COLOR
+        c[at + change] = TEXCOORD
+        c[at + change + 1] = VTX_16
+        nparam = 3 + change
+        pat = np.cumsum(nparam) - nparam
+        p = np.empty(int(nparam.sum()), np.int64)
+        p[pat[change]] = col[change]
+        p[pat + change] = tc[a:b].reshape(-1)
+        p[pat + change + 1] = xy[a:b].reshape(-1)
+        p[pat + change + 2] = z[a:b].reshape(-1)
+        cmds.append(c)
+        words.append(p)
+    out = pack(np.concatenate(cmds), np.concatenate(words))
+    return struct.pack('<I', len(out)) + out.astype('<u4').tobytes()
 
 
 def view_lists(kept, cover, turn, pitch, scale, params, sizes):
@@ -398,12 +461,20 @@ def view_lists(kept, cover, turn, pitch, scale, params, sizes):
         chunks.append((column, row, depth, int(kind), lz11.compress(data),
                        len(data)))
     roofs = {}
-    for cx, cy in cover:
-        rx, ry = cx - origin[0] // ROOF_CELL, cy - origin[1] // ROOF_CELL
-        bits = roofs.setdefault((rx // CELLS, ry // CELLS),
-                                bytearray(CELLS * CELLS // 8))
-        k = (ry % CELLS) * CELLS + rx % CELLS
-        bits[k >> 3] |= 1 << (k & 7)
+    cx, cy, cd = cover
+    rx, ry = cx - origin[0] // ROOF_CELL, cy - origin[1] // ROOF_CELL
+    chunk = list(zip((rx // CELLS).tolist(), (ry // CELLS).tolist()))
+    for key in set(chunk):
+        roofs[key] = []
+    for i, key in enumerate(chunk):
+        roofs[key].append(i)
+    for key, idx in roofs.items():
+        idx = np.array(idx)
+        base = int(np.floor(cd[idx].min()))
+        cells = np.full(CELLS * CELLS, NO_ROOF, np.uint16)
+        k = (ry[idx] % CELLS) * CELLS + rx[idx] % CELLS
+        cells[k] = np.clip(np.rint(cd[idx] - base), 0, NO_ROOF - 1)
+        roofs[key] = (base, cells)
     axes = [fixed12(v) for v in (*right, *up, *forward)]
     return axes, origin, chunks, roofs, dropped
 
@@ -431,7 +502,7 @@ def views_seen(zone, high, alpha31, turns, pitch, scale):
         keeps.append(keep)
         covers.append(cover)
         print(f'turn {turn:g}: {int((keep & ~high).sum())} ground and '
-              f'{int((keep & high).sum())} roof triangles, {len(cover)} '
+              f'{int((keep & high).sum())} roof triangles, {len(cover[0])} '
               'roof cells', flush=True)
     return keeps, covers
 
@@ -440,7 +511,8 @@ def main(argv=None):
     args = parse_args(argv)
     with open(args.map, encoding='utf-8') as f:
         info = json.load(f)
-    scale, pitch = info['scale'], info['pitch']
+    # the sprites' scale, whatever the 2D map was drawn at
+    scale, pitch = SCALE, info['pitch']
     turns = [float(t) for t in args.turns.split(',')]
     corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump)
     lit = col[..., :3].max(axis=(1, 2)) > 0
@@ -494,7 +566,7 @@ def main(argv=None):
 
 
 def write_mesh(out, scale, blob, ntex, views):
-    head = struct.pack('<4sHHHHI', b'XN3D', 3, len(views), ntex,
+    head = struct.pack('<4sHHHHI', b'XN3D', 4, len(views), ntex,
                        fixed8(scale), len(blob))
     at = len(head) + len(blob) + VIEW_HEAD * len(views)
     view_heads, bodies = [], []
@@ -505,10 +577,10 @@ def write_mesh(out, scale, blob, ntex, views):
                                     len(packed), whole, kind))
             lists.append(packed)
             offset += len(packed)
-        cover = b''.join(struct.pack('<2h', c, r) + bytes(bits)
-                         for (c, r), bits in sorted(
-                             roofs.items(), key=lambda kv: (kv[0][1],
-                                                            kv[0][0])))
+        keys = sorted(roofs, key=lambda cr: (cr[1], cr[0]))
+        cover = b''.join(struct.pack('<2h', c, r) for c, r in keys)
+        cover += b''.join(struct.pack('<i', roofs[k][0]) for k in keys)
+        cover += b''.join(roofs[k][1].astype('<u2').tobytes() for k in keys)
         body = b''.join(rows) + b''.join(lists)
         view_heads.append(struct.pack('<HH9h2iIIII', int(round(turn)) % 360,
                                       0, *axes, *origin, len(chunks), at,

@@ -24,6 +24,12 @@ int npc_open(const char *dir);
  */
 void npc_turned(int step);
 
+/*
+ * The place of the zone's first listed NPC (1/256 yalm): where the
+ * offline viewer starts in a zone other than its own. False with none.
+ */
+bool npc_first_place(int32_t pos[3]);
+
 void npc_show_listed(bool show);
 
 /*

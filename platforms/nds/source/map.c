@@ -169,6 +169,14 @@ int map_open(const char *dir)
 
 	close_map();
 	snprintf(folder, sizeof(folder), "%s", dir);
+	/* a 3D map needs nothing of the 2D one's, nor its rooms */
+	three_d = !map3d_open(dir);
+	if (three_d) {
+		map3d_camera(axes, origin, &scale);
+		coarse = 0;
+		REG_DISPCNT &= ~(DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
+		return 0;
+	}
 	snprintf(path, sizeof(path), "%s/map.bin", dir);
 	data = read_file(path, &len);
 	if (!data || len < 554 || memcmp(data, "XNM1", 4)) {
@@ -207,13 +215,6 @@ int map_open(const char *dir)
 	memcpy(present, data + 554, cells);
 	free(data);
 	open_rooms();
-	three_d = !map3d_open(dir);
-	if (three_d) {
-		map3d_camera(axes, origin, &scale);
-		coarse = 0;
-		REG_DISPCNT &= ~(DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE);
-		return 0;
-	}
 	if (open_layers())
 		return -1;
 	fill_now = true;
@@ -704,10 +705,10 @@ bool map_is_3d(void)
 	return three_d;
 }
 
-void map_player(int x, int y)
+void map_player(int x, int y, int32_t depth)
 {
 	if (three_d)
-		map3d_player(x, y);
+		map3d_player(x, y, depth);
 }
 
 void map_flush(void)

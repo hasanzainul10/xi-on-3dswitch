@@ -42,10 +42,12 @@ void map3d_close(void);
 void map3d_view(int x, int y);
 
 /*
- * Where the player stands, as a map pixel: the roofs are left out while
- * one shows over it, so the player can be seen under bridges and domes.
+ * Where the player stands, as a map pixel, and their depth: the roofs
+ * are left out while one nearer than them shows over that pixel, so the
+ * player can be seen under bridges and domes, and not lose a walkway
+ * they stand on.
  */
-void map3d_player(int x, int y);
+void map3d_player(int x, int y, int32_t depth);
 
 /* Sends the frame to the 3D engine: call it once a frame, last. */
 void map3d_flush(void);

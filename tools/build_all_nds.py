@@ -3,7 +3,7 @@
   py -3.12 tools/build_all_nds.py <game folder> --dumps <folder>
       --navs <folder> --tables <folder> --npcs <npc_list.sql>
       --image <FFXiMain> --out <folder> [--zone N ...] [--jobs N]
-      [--again]
+      [--again] [--only STEP ...]
 
 Maps, rooms, NPCs, collision and zone lines. For each zone it runs, as
 the zone's own steps would be run by hand:
@@ -15,6 +15,8 @@ the zone's own steps would be run by hand:
   3. tools/mappack_nds.py  the pack the DS reads
   4. tools/npcpack_nds.py  its NPCs (npcs.bin in the pack), with their
                            sprites shared by every zone in npc/
+  5. tools/mesh_nds.py     its 3D map (mesh.bin in the pack), which the
+                           DS draws in place of the 2D one
 
 and once for all of them, tools/collision3ds.py's collision files,
 tools/lines3ds.py's zone lines (zones/lines.bin), and the game's text
@@ -31,7 +33,8 @@ Fields and dungeons (types 2 and 4) are drawn at COARSE_SCALE pixels a
 yalm, not MAP_SCALE, so they fit on the card. The DS scales them up.
 
 A zone whose steps all ran is left alone, so a stopped run goes on where
-it was. --again runs the zones named by --zone again. Each zone's output
+it was. --only runs just the steps named (map, rooms, pack, npcs, mesh).
+A 3D map takes only the 2D map's map.json from its steps. --again runs the zones named by --zone again. Each zone's output
 is in <out>/work/<zone> (its log is log.txt there), and the DS's files
 are in <out>/sd/xinds, ready to copy to the card. <out>/report.html shows
 each zone's map with its rooms, sizes, times and what failed.
@@ -103,6 +106,10 @@ def steps_of(args, zone, nav, work, pack):
                       os.path.join(args.out, 'sd', 'xinds', 'npc'),
                       '--jobs', args.inner),
          os.path.join(pack, 'npcs.bin')),
+        ('mesh', tool('mesh_nds.py', dump, nav,
+                      os.path.join(mapped, 'map.json'), '--out', pack,
+                      *where),
+         os.path.join(pack, 'mesh.bin')),
     ]
 
 
@@ -122,6 +129,8 @@ def build_zone(args, zone, name):
     again = args.again and zone in args.zone
     with open(os.path.join(work, 'log.txt'), 'a', encoding='utf-8') as log:
         for step, argv, made in steps_of(args, zone, nav, work, pack):
+            if args.only and step not in args.only:
+                continue
             if os.path.exists(made) and not again:
                 continue
             log.write(f'== {step}: {" ".join(argv)}\n')
@@ -258,6 +267,8 @@ def parse_args(argv=None):
     p.add_argument('--jobs', type=int, default=1,
                    help='zones built at once')
     p.add_argument('--again', action='store_true')
+    p.add_argument('--only', action='append', default=[],
+                   help='run just this step of each zone')
     args = p.parse_args(argv)
     args.inner = max(1, (os.cpu_count() or 2) // 2 // args.jobs)
     return args

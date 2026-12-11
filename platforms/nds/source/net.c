@@ -70,6 +70,9 @@ static bool load_huffman(void)
 
 	snprintf(path, sizeof(path), "%s/compress.dat", data_dir());
 	f = fopen(path, "rb");
+	/* the ROM's own NitroFS has one too */
+	if (!f)
+		f = fopen("nitro:/compress.dat", "rb");
 	if (!f)
 		return false;
 	ok = fread(table, 1, sizeof(table), f) == sizeof(table);

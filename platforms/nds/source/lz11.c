@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MIT
+#include <stdint.h>
+#include <string.h>
+
+#include <nds/ndstypes.h>
+
 #include "lz11.h"
 
 static size_t head_size(const uint8_t *src, size_t len, size_t *at)
@@ -25,108 +30,177 @@ size_t lz11_size(const uint8_t *src, size_t len)
 	return head_size(src, len, &at);
 }
 
-/* where decoded bytes go: one buffer, or pieces with a history ring */
-struct sink {
-	uint8_t *dst, *ring;
-	size_t room;
-	uint8_t *(*next)(void *ctx, size_t *len);
-	void *ctx;
-	int done;
-};
+/*
+ * The decoders run in ITCM as ARM code: a map chunk is 450 KB unpacked,
+ * and decoding it is the slowest thing the client does.
+ */
 
 /* The longest way back a copy looks */
 #define WINDOW 4096
 
-static uint8_t back(const struct sink *k, size_t out, size_t disp)
+/*
+ * One copy's length and distance back, from its first bytes at p, and
+ * how many bytes it took (0 if src ends first).
+ */
+static inline size_t ARM_CODE copy_of(const uint8_t *p, size_t left,
+				      size_t *count, size_t *disp)
 {
-	return k->ring ? k->ring[(out - disp) & (WINDOW - 1)] :
-			 k->dst[out - disp];
+	if (left < 2)
+		return 0;
+	switch (p[0] >> 4) {
+	case 0:
+		if (left < 3)
+			return 0;
+		*count = ((p[0] & 0xF) << 4 | p[1] >> 4) + 17;
+		*disp = ((p[1] & 0xF) << 8 | p[2]) + 1;
+		return 3;
+	case 1:
+		if (left < 4)
+			return 0;
+		*count = ((p[0] & 0xF) << 12 | p[1] << 4 | p[2] >> 4) + 273;
+		*disp = ((p[2] & 0xF) << 8 | p[3]) + 1;
+		return 4;
+	default:
+		*count = (p[0] >> 4) + 1;
+		*disp = ((p[0] & 0xF) << 8 | p[1]) + 1;
+		return 2;
+	}
 }
 
-static void put(struct sink *k, size_t out, uint8_t b)
+int ARM_CODE ITCM_CODE lz11_decode(const uint8_t *src, size_t len, uint8_t *dst)
 {
-	if (!k->ring) {
-		k->dst[out] = b;
-		return;
-	}
-	k->ring[out & (WINDOW - 1)] = b;
-	while (!k->room && !k->done) {
-		k->dst = k->next(k->ctx, &k->room);
-		k->done = !k->dst;
-	}
-	if (k->room) {
-		*k->dst++ = b;
-		k->room--;
-	}
-}
-
-static int decode(const uint8_t *src, size_t len, struct sink *k)
-{
-	size_t at, out = 0;
-	size_t n = head_size(src, len, &at);
-	const uint8_t *p;
+	size_t at, out = 0, n = head_size(src, len, &at);
 
 	while (out < n) {
-		uint8_t flags;
+		unsigned int flags;
+		int bit;
 
 		if (at >= len)
 			return -1;
 		flags = src[at++];
-		for (int bit = 0; bit < 8 && out < n; bit++, flags <<= 1) {
-			size_t count, disp;
+		for (bit = 0; bit < 8 && out < n; bit++, flags <<= 1) {
+			size_t count, disp, took;
+			const uint8_t *from;
 
 			if (!(flags & 0x80)) {
 				if (at >= len)
 					return -1;
-				put(k, out++, src[at++]);
+				dst[out++] = src[at++];
 				continue;
 			}
-			if (at + 2 > len)
+			took = copy_of(src + at, len - at, &count, &disp);
+			if (!took || disp > out || out + count > n)
 				return -1;
-			p = src + at;
-			switch (p[0] >> 4) {
-			case 0:
-				if (at + 3 > len)
-					return -1;
-				count = ((p[0] & 0xF) << 4 | p[1] >> 4) + 17;
-				disp = ((p[1] & 0xF) << 8 | p[2]) + 1;
-				at += 3;
-				break;
-			case 1:
-				if (at + 4 > len)
-					return -1;
-				count = (p[0] & 0xF) << 12 | p[1] << 4;
-				count = (count | p[2] >> 4) + 273;
-				disp = ((p[2] & 0xF) << 8 | p[3]) + 1;
-				at += 4;
-				break;
-			default:
-				count = (p[0] >> 4) + 1;
-				disp = ((p[0] & 0xF) << 8 | p[1]) + 1;
-				at += 2;
-				break;
-			}
-			if (disp > out || out + count > n)
-				return -1;
-			for (size_t i = 0; i < count; i++, out++)
-				put(k, out, back(k, out, disp));
+			at += took;
+			from = dst + out - disp;
+			while (count--)
+				dst[out++] = *from++;
 		}
 	}
 	return 0;
 }
 
-int lz11_decode(const uint8_t *src, size_t len, uint8_t *dst)
-{
-	struct sink k = { .dst = dst };
+/* the history of the one stream decoding */
+static uint8_t ring[WINDOW];
 
-	return decode(src, len, &k);
+int lz11_stream_start(struct lz11_stream *z, const uint8_t *src, size_t len,
+		      uint8_t *(*next)(void *ctx, size_t *len), void *ctx)
+{
+	memset(z, 0, sizeof(*z));
+	z->src = src;
+	z->len = len;
+	z->next = next;
+	z->ctx = ctx;
+	z->n = head_size(src, len, &z->at);
+	return z->n ? 0 : -1;
+}
+
+/*
+ * The next piece to decode into, when the last is full: *room bytes at
+ * the result, or NULL when the rest is dropped (*drop).
+ */
+static uint8_t *refill(struct lz11_stream *z, size_t *room)
+{
+	uint8_t *d = NULL;
+
+	while (!*room && !z->drop) {
+		d = z->next(z->ctx, room);
+		z->drop = !d;
+	}
+	return d;
+}
+
+int ARM_CODE ITCM_CODE lz11_stream_run(struct lz11_stream *z, size_t most)
+{
+	const uint8_t *src = z->src;
+	size_t at = z->at, out = z->out, len = z->len, room = z->room;
+	size_t count = z->count, disp = z->disp;
+	size_t end = most < z->n - out ? out + most : z->n;
+	unsigned int flags = z->flags;
+	int bit = z->bit, bad = 0;
+	uint8_t *d = z->d;
+
+	while (out < end) {
+		if (!count) {
+			if (!bit) {
+				if (at >= len) {
+					bad = 1;
+					break;
+				}
+				flags = src[at++];
+				bit = 8;
+			}
+			bit--;
+			disp = 0;
+			count = 1;
+			if (flags & 0x80) {
+				size_t took = copy_of(src + at, len - at,
+						      &count, &disp);
+
+				if (!took || disp > out || out + count > z->n) {
+					bad = 1;
+					break;
+				}
+				at += took;
+			} else if (at >= len) {
+				bad = 1;
+				break;
+			}
+			flags <<= 1;
+		}
+		while (count && out < end) {
+			uint8_t b = disp ? ring[(out - disp) & (WINDOW - 1)] :
+					   src[at++];
+
+			count--;
+			ring[out++ & (WINDOW - 1)] = b;
+			if (!room)
+				d = refill(z, &room);
+			if (room) {
+				*d++ = b;
+				room--;
+			}
+		}
+	}
+	z->at = at;
+	z->out = out;
+	z->room = room;
+	z->count = count;
+	z->disp = disp;
+	z->flags = flags;
+	z->bit = bit;
+	z->d = d;
+	if (bad)
+		return -1;
+	return out == z->n;
 }
 
 int lz11_decode_to(const uint8_t *src, size_t len,
 		   uint8_t *(*next)(void *ctx, size_t *len), void *ctx)
 {
-	static uint8_t ring[WINDOW];
-	struct sink k = { .ring = ring, .next = next, .ctx = ctx };
+	struct lz11_stream z;
 
-	return decode(src, len, &k);
+	if (lz11_stream_start(&z, src, len, next, ctx))
+		return -1;
+	return lz11_stream_run(&z, SIZE_MAX) == 1 ? 0 : -1;
 }

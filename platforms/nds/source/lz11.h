@@ -2,6 +2,7 @@
 #ifndef XINDS_LZ11_H
 #define XINDS_LZ11_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -21,5 +22,27 @@ int lz11_decode(const uint8_t *src, size_t len, uint8_t *dst);
  */
 int lz11_decode_to(const uint8_t *src, size_t len,
 		   uint8_t *(*next)(void *ctx, size_t *len), void *ctx);
+
+/*
+ * lz11_decode_to() a little at a time, so a large file need not stall a
+ * frame. One stream decodes at a time: they share a history.
+ */
+struct lz11_stream {
+	const uint8_t *src;
+	size_t len, at, out, n, count, disp, room;
+	unsigned int flags;
+	int bit;
+	bool drop;
+	uint8_t *d;
+	uint8_t *(*next)(void *ctx, size_t *len);
+	void *ctx;
+};
+
+/* Starts a stream over src, its pieces as lz11_decode_to's. 0 if LZ11. */
+int lz11_stream_start(struct lz11_stream *z, const uint8_t *src, size_t len,
+		      uint8_t *(*next)(void *ctx, size_t *len), void *ctx);
+
+/* Decodes up to most more bytes: 1 when done, 0 for more, -1 if bad. */
+int lz11_stream_run(struct lz11_stream *z, size_t most);
 
 #endif

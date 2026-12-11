@@ -9,6 +9,11 @@
  * The depths, and the roofs' pixels and numbers, stay in main RAM. The
  * sprites are masked against the depths.
  *
+ * A chunk is 450 KB unpacked, too much to load in one frame: as the
+ * view reaches it, its slot is cleared and map_work() loads it a slice
+ * at a time in what is left of each frame, so the screen never waits.
+ * The first view of a zone loads at once.
+ *
  * A map may be drawn coarser than the sprites, as fields are to fit on
  * the card: each of its pixels then covers 2 x 2 (or 4 x 4) map pixels,
  * and the backgrounds scale it up. Map pixels, as the rest of the
@@ -42,7 +47,8 @@
 
 struct slot {
 	int col, row;
-	bool loaded, roofs;
+	/* wanted: its chunk is still to load */
+	bool loaded, roofs, wanted;
 	int32_t near, roof_near;
 	uint16_t nroofs;
 	uint16_t ids[MAX_ROOFS];
@@ -78,7 +84,10 @@ static uint8_t *room_data, *room_pix;
 static uint16_t *room_depth;
 
 static void open_rooms(void);
+static void drop_job(void);
 static int bg_map, bg_roof;
+/* the first view of a zone is loaded at once; a chunk finished since */
+static bool fill_now, fresh;
 /* what map_vblank() writes: the backgrounds' scale and first pixel */
 static struct {
 	int16_t step;
@@ -116,9 +125,10 @@ static void close_map(void)
 	free(present);
 	present = NULL;
 	cols = rows = 0;
+	drop_job();
 	for (i = 0; i < 4; i++) {
 		slots[i].col = slots[i].row = INT32_MIN;
-		slots[i].loaded = false;
+		slots[i].loaded = slots[i].wanted = false;
 	}
 }
 
@@ -187,6 +197,7 @@ int map_open(const char *dir)
 	memcpy(present, data + 554, cells);
 	free(data);
 	open_rooms();
+	fill_now = true;
 	return 0;
 }
 
@@ -204,34 +215,41 @@ static uint16_t *slot_vram(int bg, int col, int row)
 	return bgGetGfxPtr(bg) + (row & 1) * CHUNK * 256 + (col & 1) * 128;
 }
 
-static void put_pixels(int bg, int col, int row, const uint8_t *pix)
+/* Writes rows y0 to y1 (not included) of a chunk's pixels to VRAM. */
+static void put_rows(int bg, int col, int row, const uint8_t *pix, int y0,
+		     int y1)
 {
-	uint16_t *dst = slot_vram(bg, col, row);
+	uint16_t *dst = slot_vram(bg, col, row) + y0 * 256;
 	int x, y;
 
-	for (y = 0; y < CHUNK; y++, dst += 256, pix += CHUNK) {
+	for (pix += y0 * CHUNK, y = y0; y < y1; y++, dst += 256, pix += CHUNK) {
 		for (x = 0; x < CHUNK / 2; x++)
 			dst[x] = pix[2 * x] | pix[2 * x + 1] << 8;
 	}
 }
 
-static void clear_pixels(int bg, int col, int row)
+static void clear_rows(int bg, int col, int row, int y0, int y1)
 {
-	uint16_t *dst = slot_vram(bg, col, row);
+	uint16_t *dst = slot_vram(bg, col, row) + y0 * 256;
 	int y;
 
-	for (y = 0; y < CHUNK; y++, dst += 256)
+	for (y = y0; y < y1; y++, dst += 256)
 		memset(dst, 0, CHUNK);
 }
 
-/* Writes the room's pixels over a slot to the roof layer. */
-static void put_room(const struct slot *s)
+static void clear_pixels(int bg, int col, int row)
+{
+	clear_rows(bg, col, row, 0, CHUNK);
+}
+
+/* Writes rows y0 to y1 of the room's pixels over a slot, roof layer. */
+static void put_room(const struct slot *s, int y0, int y1)
 {
 	const struct room *r = &rooms[shown - 1];
-	uint16_t *dst = slot_vram(bg_roof, s->col, s->row);
+	uint16_t *dst = slot_vram(bg_roof, s->col, s->row) + y0 * 256;
 	int x, y;
 
-	for (y = 0; y < CHUNK; y++, dst += 256) {
+	for (y = y0; y < y1; y++, dst += 256) {
 		int ry = s->row * CHUNK + y - r->at[1];
 		const uint8_t *row = room_pix + ry * r->pw;
 
@@ -250,15 +268,20 @@ static void put_room(const struct slot *s)
 	}
 }
 
-/* Fills a slot of the roof layer: the room shown, or the roofs. */
-static void put_layer3(struct slot *s)
+/* Fills rows of a slot of the roof layer: the room shown, or the roofs. */
+static void put_layer3_rows(struct slot *s, int y0, int y1)
 {
 	if (shown)
-		put_room(s);
+		put_room(s, y0, y1);
 	else if (s->roofs)
-		put_pixels(bg_roof, s->col, s->row, s->roof_pix);
+		put_rows(bg_roof, s->col, s->row, s->roof_pix, y0, y1);
 	else
-		clear_pixels(bg_roof, s->col, s->row);
+		clear_rows(bg_roof, s->col, s->row, y0, y1);
+}
+
+static void put_layer3(struct slot *s)
+{
+	put_layer3_rows(s, 0, CHUNK);
 }
 
 void map_vblank(void)
@@ -323,78 +346,257 @@ static uint8_t *next_piece(void *ctx, size_t *len)
 }
 
 /*
- * Adds up depths stored as each less the one on its left (XNC2, XNP2),
- * w a row.
+ * Adds up rows y0 to y1 of depths stored as each less the one on its
+ * left (XNC2, XNP2), w a row.
  */
-static void add_steps(uint16_t *depth, int w, int h)
+static void add_steps_rows(uint16_t *depth, int w, int y0, int y1)
 {
 	int x, y;
 
-	for (y = 0; y < h; y++, depth += w) {
+	for (depth += y0 * w, y = y0; y < y1; y++, depth += w) {
 		for (x = 1; x < w; x++)
 			depth[x] += depth[x - 1];
 	}
 }
 
-/*
- * Loads a chunk into its slot, unpacking it in place: a whole chunk
- * is 450 KB unpacked, too much to hold twice beside a room.
- */
-static void load(int col, int row)
+static void add_steps(uint16_t *depth, int w, int h)
 {
-	struct slot *s = &slots[(row & 1) * 2 + (col & 1)];
-	struct unpack u = { .s = s };
+	add_steps_rows(depth, w, 0, h);
+}
+
+/*
+ * The bytes of the card read, of output unpacked, and rows of the other
+ * steps, that one slice of a chunk's loading does.
+ */
+#define READ_SLICE (8 * 1024)
+#define UNPACK_SLICE (4 * 1024)
+#define ROW_SLICE 32
+/* the last screen line map_work() may still start a slice on */
+#define LAST_LINE 176
+
+/* the chunk loading: its slot, file, and how far it has gone */
+static struct {
+	struct slot *s;
+	enum { READ, UNPACK, STEPS, PIXELS, ROOFS } phase;
 	char path[96];
 	uint8_t *src;
-	size_t len;
+	uint32_t len, got;
+	/* rows of the step at hand, and of the ground shown so far */
+	int rows, shown_rows;
+	struct unpack u;
+	struct lz11_stream z;
+} job;
 
-	s->col = col;
-	s->row = row;
-	s->loaded = false;
-	snprintf(path, sizeof(path), "%s/c%d_%d.bin", folder, col, row);
-	src = there(col, row) ? read_file(path, &len) : NULL;
-	if (!src || lz11_decode_to(src, len, next_piece, &u) || u.bad ||
-	    u.step < 4) {
-		free(src);
-		s->roofs = false;
-		s->nroofs = 0;
-		clear_pixels(bg_map, col, row);
-		clear_pixels(bg_roof, col, row);
-		return;
+static void drop_job(void)
+{
+	free(job.src);
+	job.src = NULL;
+	job.s = NULL;
+}
+
+/* Gives up a slot's chunk: none of it shows, and nothing is masked by it. */
+static void empty(struct slot *s)
+{
+	s->roofs = false;
+	s->nroofs = 0;
+	s->loaded = s->wanted = false;
+	clear_pixels(bg_map, s->col, s->row);
+	clear_pixels(bg_roof, s->col, s->row);
+}
+
+/* Starts loading a slot's chunk. False when there is none to load. */
+static bool begin(struct slot *s)
+{
+	long n;
+
+	snprintf(job.path, sizeof(job.path), "%s/c%d_%d.bin", folder, s->col,
+		 s->row);
+	n = there(s->col, s->row) ? card_size(job.path) : -1;
+	job.src = n > 0 ? malloc(n) : NULL;
+	if (!job.src) {
+		empty(s);
+		return false;
 	}
-	free(src);
-	if (u.stepped) {
-		add_steps(s->depth, CHUNK, CHUNK);
+	job.s = s;
+	job.len = (uint32_t)n;
+	job.got = 0;
+	job.rows = job.shown_rows = 0;
+	job.phase = READ;
+	return true;
+}
+
+/*
+ * Does one slice of the chunk loading. False when it is done, or has
+ * failed and the slot is left empty.
+ */
+static bool slice(void)
+{
+	struct slot *s = job.s;
+	uint32_t n;
+	int r;
+
+	switch (job.phase) {
+	case READ:
+		n = MIN(READ_SLICE, job.len - job.got);
+		if (card_part(job.path, job.got, n, job.src + job.got))
+			break;
+		job.got += n;
+		if (job.got < job.len)
+			return true;
+		memset(&job.u, 0, sizeof(job.u));
+		job.u.s = s;
+		if (lz11_stream_start(&job.z, job.src, job.len, next_piece,
+				      &job.u))
+			break;
+		job.phase = UNPACK;
+		return true;
+	case UNPACK:
+		/*
+		 * the ground's pixels come first in the file: they are shown
+		 * while the depths and roofs unpack
+		 */
+		if (job.u.step > 2 && job.shown_rows < CHUNK) {
+			put_rows(bg_map, s->col, s->row, chunk_pix,
+				 job.shown_rows, job.shown_rows + ROW_SLICE);
+			job.shown_rows += ROW_SLICE;
+			return true;
+		}
+		r = lz11_stream_run(&job.z, UNPACK_SLICE);
+		if (r < 0 || job.u.bad)
+			break;
+		if (!r)
+			return true;
+		if (job.u.step < 4)
+			break;
+		free(job.src);
+		job.src = NULL;
+		s->near = s32_at(job.u.head + 8);
+		s->roof_near = s32_at(job.u.head + 12);
+		job.phase = job.u.stepped ? STEPS : PIXELS;
+		return true;
+	case STEPS:
+		add_steps_rows(s->depth, CHUNK, job.rows, job.rows + ROW_SLICE);
 		if (s->roofs)
-			add_steps(s->roof_depth, CHUNK, CHUNK);
+			add_steps_rows(s->roof_depth, CHUNK, job.rows,
+				       job.rows + ROW_SLICE);
+		job.rows += ROW_SLICE;
+		if (job.rows == CHUNK) {
+			job.rows = 0;
+			job.phase = PIXELS;
+		}
+		return true;
+	case PIXELS:
+		if (job.shown_rows < CHUNK) {
+			put_rows(bg_map, s->col, s->row, chunk_pix,
+				 job.shown_rows, job.shown_rows + ROW_SLICE);
+			job.shown_rows += ROW_SLICE;
+			return true;
+		}
+		job.rows = 0;
+		job.phase = ROOFS;
+		return true;
+	case ROOFS:
+		put_layer3_rows(s, job.rows, job.rows + ROW_SLICE);
+		job.rows += ROW_SLICE;
+		if (job.rows < CHUNK)
+			return true;
+		s->loaded = true;
+		s->wanted = false;
+		fresh = true;
+		drop_job();
+		return false;
 	}
-	s->near = s32_at(u.head + 8);
-	s->roof_near = s32_at(u.head + 12);
-	put_pixels(bg_map, col, row, chunk_pix);
-	put_layer3(s);
-	s->loaded = true;
+	drop_job();
+	empty(s);
+	return false;
+}
+
+/* the view's middle, in the map's own pixels, as map_view() last set */
+static int view_mx, view_my;
+
+/* The slot whose chunk is wanted nearest the view's middle, or NULL. */
+static struct slot *wanted(void)
+{
+	struct slot *best = NULL;
+	int i, far = INT32_MAX;
+
+	for (i = 0; i < 4; i++) {
+		struct slot *s = &slots[i];
+		int dx = s->col * CHUNK + CHUNK / 2 - view_mx;
+		int dy = s->row * CHUNK + CHUNK / 2 - view_my;
+
+		if (s->wanted && dx * dx + dy * dy < far) {
+			far = dx * dx + dy * dy;
+			best = s;
+		}
+	}
+	return best;
+}
+
+/* Does a slice when there is loading to do. False when there is none. */
+static bool work_once(void)
+{
+	struct slot *s;
+
+	while (!job.s) {
+		s = wanted();
+		if (!s)
+			return false;
+		begin(s);
+	}
+	slice();
+	return true;
+}
+
+void map_work(void)
+{
+	/* past the last visible line already: wait for the next frame */
+	bool started = REG_VCOUNT < SCREEN_HEIGHT;
+
+	for (;;) {
+		int line = REG_VCOUNT;
+
+		if (line < SCREEN_HEIGHT)
+			started = true;
+		if (started && line >= LAST_LINE)
+			return;
+		if (!work_once())
+			return;
+	}
 }
 
 bool map_view(int x, int y, int zoom)
 {
-	bool changed = false;
+	bool changed = fresh;
 	int col, row, w = (SCREEN_WIDTH << 8) / zoom;
 	int h = (SCREEN_HEIGHT << 8) / zoom;
 	/* the map's own pixels */
 	int mx = x >> coarse, my = y >> coarse;
 
+	fresh = false;
 	w = (w >> coarse) + 1;
 	h = (h >> coarse) + 1;
+	view_mx = mx + w / 2;
+	view_my = my + h / 2;
 	for (row = my >> 8; row <= (my + h - 1) >> 8; row++) {
 		for (col = mx >> 8; col <= (mx + w - 1) >> 8; col++) {
 			struct slot *s = &slots[(row & 1) * 2 + (col & 1)];
 
-			if (s->col != col || s->row != row) {
-				load(col, row);
-				changed = true;
-			}
+			if (s->col == col && s->row == row)
+				continue;
+			if (job.s == s)
+				drop_job();
+			s->col = col;
+			s->row = row;
+			empty(s);
+			s->wanted = true;
+			changed = true;
 		}
 	}
+	/* a zone's first view waits for its chunks */
+	while (fill_now && work_once())
+		;
+	fill_now = false;
 	/*
 	 * the map's own pixels a screen pixel steps, and the first, 8 bits
 	 * a pixel
@@ -575,5 +777,8 @@ bool map_show_room(int room)
 		if (slots[i].loaded)
 			put_layer3(&slots[i]);
 	}
+	/* a chunk loading writes its roof layer anew */
+	if (job.s && job.phase == ROOFS)
+		job.rows = 0;
 	return true;
 }

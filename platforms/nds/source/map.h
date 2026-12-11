@@ -17,10 +17,17 @@ int map_open(const char *dir);
 
 /*
  * Shows the map with its pixel (x, y) at the screen's top left, zoom
- * (256 for 1) screen pixels to a map pixel, loading the chunks that
- * come into view. True if any chunk was loaded.
+ * (256 for 1) screen pixels to a map pixel. The chunks that come into
+ * view are left for map_work() to load. True if a chunk came into view,
+ * or finished loading, since the last call: what masks sprites changed.
  */
 bool map_view(int x, int y, int zoom);
+
+/*
+ * Loads the chunks map_view() found wanting, a slice at a time, while
+ * the frame has time left: call it once a frame, after the drawing.
+ */
+void map_work(void);
 
 /*
  * Writes the scale and scroll map_view() set to the display. Call it in

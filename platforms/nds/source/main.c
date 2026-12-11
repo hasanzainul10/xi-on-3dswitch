@@ -71,32 +71,49 @@ static void setup_video(void)
  */
 static volatile int step;
 static volatile uint32_t loops;
-/* the milliseconds each step took, summed, for the log */
+/*
+ * The milliseconds each step took, summed, and its longest once, for
+ * the log: a stutter is a long frame that a sum hides.
+ */
 #define STEPS 13
-static uint32_t step_ms[STEPS];
+static uint32_t step_ms[STEPS], step_most[STEPS];
 static uint64_t step_at;
+/* frames longer than LONG_MS, and the longest, since the last log */
+#define LONG_MS 20
+static uint32_t long_frames, frame_most;
 
 /* the step begun: the last one's time added to its sum */
 static void step_to(int next)
 {
 	uint64_t now = xi_ms();
+	uint32_t took = (uint32_t)(now - step_at);
 
-	step_ms[step] += (uint32_t)(now - step_at);
+	step_ms[step] += took;
+	if (took > step_most[step])
+		step_most[step] = took;
 	step_at = now;
 	step = next;
 }
 
-/* the sums to the log, and begun again */
+/* the sums and longest ones to the log, and begun again */
 static void log_steps(void)
 {
-	char line[160];
-	int i, n = 0;
+	char line[160], most[160];
+	int i, n = 0, m = 0;
 
-	for (i = 1; i < STEPS; i++)
+	for (i = 1; i < STEPS; i++) {
 		n += snprintf(line + n, sizeof(line) - n, " %d:%lu", i,
 			      (unsigned long)step_ms[i]);
+		m += snprintf(most + m, sizeof(most) - m, " %d:%lu", i,
+			      (unsigned long)step_most[i]);
+	}
 	log_line("ms a step:%s\n", line);
+	log_line("longest once:%s\n", most);
+	log_line("frames over %d ms: %lu, longest %lu ms\n", LONG_MS,
+		 (unsigned long)long_frames, (unsigned long)frame_most);
 	memset(step_ms, 0, sizeof(step_ms));
+	memset(step_most, 0, sizeof(step_most));
+	long_frames = frame_most = 0;
 }
 
 static void watch(void)
@@ -721,6 +738,10 @@ int main(void)
 		gear_frame();
 		before = now;
 		now = xi_ms();
+		if (now - before > LONG_MS)
+			long_frames++;
+		if (now - before > frame_most)
+			frame_most = (uint32_t)(now - before);
 		/* a stall, as a chunk loads, is not a leap */
 		if (now - before > 100)
 			before = now - 100;
@@ -822,6 +843,8 @@ int main(void)
 			draw_tab(z, zone, fps, (int)walk_ms, cx, cy, room,
 				 near);
 		}
+		step_to(7);
+		map_work();
 		step_to(11);
 		cothread_yield_irq(IRQ_VBLANK);
 		step_to(12);

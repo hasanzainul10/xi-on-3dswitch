@@ -232,8 +232,7 @@ int map3d_open(const char *dir)
 		w->chunks = u32_at(at + 30);
 		w->at = u32_at(at + 34);
 	}
-	if (!nviews || use_view(turned % nviews) ||
-	    load_textures(tex_bytes)) {
+	if (!nviews || use_view(turned % nviews) || load_textures(tex_bytes)) {
 		log_line("%s: did not open\n", path);
 		fclose(file);
 		file = NULL;

@@ -107,9 +107,13 @@ INNER_SHADE = 0.75
 ALPHA_CUT = 0x45
 # drawn sizes: a character's height in yalms, against a Hume male's, is
 # raised to SIZE_CURVE (1 keeps the game's heights, 0 makes everyone as
-# tall as a Hume)
+# tall as a Hume). Between a Hume's height and SIZE_TALL (the tall races:
+# Elvaan, Galka) it is raised to SIZE_CURVE_TALL, so they stay clearly
+# taller than a Hume and apart from each other.
 SIZE_HUME = 1.78
+SIZE_TALL = 2.5
 SIZE_CURVE = 0.4
+SIZE_CURVE_TALL = 0.7
 # the added eyes' colour, and how far behind the face in front of them
 # (yalms) an eye still shows
 EYE = (24, 18, 30)
@@ -837,7 +841,13 @@ def size_for(tall):
     small ones grow and big ones shrink, as tactics games draw nearly
     everyone about a tile tall, but the order of heights is kept.
     """
-    return (max(tall, 0.05) / SIZE_HUME) ** (SIZE_CURVE - 1.0)
+    tall = max(tall, 0.05)
+    if tall <= SIZE_HUME:
+        drawn = (tall / SIZE_HUME) ** SIZE_CURVE
+    else:
+        drawn = ((min(tall, SIZE_TALL) / SIZE_HUME) ** SIZE_CURVE_TALL *
+                 (max(tall, SIZE_TALL) / SIZE_TALL) ** SIZE_CURVE)
+    return drawn * SIZE_HUME / tall
 
 
 def px_of(ch, args):

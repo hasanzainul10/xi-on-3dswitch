@@ -87,6 +87,12 @@ const char *ability_name(int kind, u16 id);
  */
 int use_on_us(const struct xi_zone *z, int action, u16 id, int t, int on_us);
 
+/*
+ * A spell (XI_MAGIC), weapon skill or job ability on entity t, or on us
+ * as use_on_us() says. A pet command is job ability 512 and its number.
+ */
+void command_use(struct xi_zone *z, int action, u16 id, int t, int on_us);
+
 /* a job ability used: the next new recast timer is taken as its */
 void ability_used(u16 id);
 /* 0x119's timers, each time they come */

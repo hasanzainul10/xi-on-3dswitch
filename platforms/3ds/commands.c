@@ -3,6 +3,7 @@
 
 #include "commands.h"
 #include "names.h"
+#include "page.h"
 #include "target.h"
 
 const char *const magic_kind_name[MAGIC_KINDS] = {
@@ -230,6 +231,18 @@ int use_on_us(const struct xi_zone *z, int action, u16 id, int t, int on_us)
 	fits = target_is_monster(z, t) ? can & TARGETS_ENEMY :
 					 can & ~TARGETS_US & ~TARGETS_ENEMY;
 	return can && !fits && (can & TARGETS_US);
+}
+
+void command_use(struct xi_zone *z, int action, u16 id, int t, int on_us)
+{
+	int us = use_on_us(z, action, id, t, on_us);
+	u32 who = us ? z->login->character : z->entity[t].id;
+	u16 index = us ? z->self_index : (u16)t;
+
+	if (action == XI_JOB_ABILITY)
+		ability_used(id);
+	xi_zone_use(z, who, index, action, id);
+	log_line("use %d %u on %08lx\n", action, id, (unsigned long)who);
 }
 
 void ability_used(u16 id)

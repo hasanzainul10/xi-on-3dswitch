@@ -71,6 +71,7 @@
 #include "commands.h"
 #include "items.h"
 #include "talk.h"
+#include "xbar.h"
 #include "names.h"
 #include "battletext.h"
 #include "../../third_party/qrcodegen/qrcodegen.h"
@@ -18004,14 +18005,7 @@ static void open_menu(void)
  */
 static void use_on(int action, u16 id, int t, int on_us)
 {
-	int us = use_on_us(&g_zone, action, id, t, on_us);
-	u32 who = us ? g_login.character : g_zone.entity[t].id;
-	u16 index = us ? g_zone.self_index : (u16)t;
-
-	if (action == XI_JOB_ABILITY)
-		ability_used(id);
-	xi_zone_use(&g_zone, who, index, action, id);
-	log_line("use %d %u on %08lx\n", action, id, who);
+	command_use(&g_zone, action, id, t, on_us);
 }
 
 /* the list's entry at the cursor as a hotbar slot; HB_EMPTY for none */
@@ -18053,33 +18047,9 @@ static void hotbar_save(void)
 		log_line("hotbar: %s not written\n", HOTBAR_FILE);
 }
 
-/* the first inventory slot that holds item id, or -1 */
-static int item_slot(u16 id)
-{
-	for (int i = 1; i < XI_BAG_SLOTS; ++i)
-		if (g_zone.bag[0][i].id == id && g_zone.bag[0][i].count)
-			return i;
-	return -1;
-}
-
 static const char *slot_name(const struct hb_slot *s)
 {
-	switch (s->kind) {
-	case HB_MAGIC:
-		return name_in(&g_spell_names, s->id);
-	case HB_ABILITY:
-		return name_in(&g_ability_names, 512 + s->id);
-	case HB_PET:
-		return name_in(&g_ability_names, 1024 + s->id);
-	case HB_SKILL:
-		return name_in(&g_ability_names, s->id);
-	case HB_ITEM:
-		return item_name(s->id);
-	case HB_MACRO:
-		return s->id < g_hb.nmacros ? g_hb.macro[s->id].name : "?";
-	default:
-		return "";
-	}
+	return xbar_name(&g_hb, s);
 }
 
 /*
@@ -18089,34 +18059,7 @@ static const char *slot_name(const struct hb_slot *s)
  */
 static int slot_ready(const struct hb_slot *s, u32 *wait)
 {
-	const u8 *r;
-	u16 mp = 0;
-
-	*wait = 0;
-	switch (s->kind) {
-	case HB_MAGIC:
-		*wait = spell_wait(s->id);
-		r = spell_row(s->id);
-		if (r)
-			memcpy(&mp, r + 2, 2);
-		return bit_of(g_zone.spells, 1024, s->id) && !*wait &&
-		       mp <= g_zone.mp;
-	case HB_ABILITY:
-		*wait = ability_wait(&g_zone, s->id);
-		return bit_of(g_zone.job_abilities, 512, s->id) && !*wait;
-	case HB_PET:
-		*wait = ability_wait(&g_zone, s->id + 512);
-		return bit_of(g_zone.pet_abilities, 512, s->id) && !*wait;
-	case HB_SKILL:
-		return bit_of(g_zone.weapon_skills, 512, s->id) &&
-		       g_zone.tp >= 1000 && g_engaged;
-	case HB_ITEM:
-		return item_slot(s->id) >= 0;
-	case HB_MACRO:
-		return s->id < g_hb.nmacros;
-	default:
-		return 0;
-	}
+	return xbar_ready(&g_zone, &g_hb, s, wait);
 }
 
 static void macro_start(int m);
@@ -18128,33 +18071,14 @@ static void macro_start(int m);
 static void slot_use(const struct hb_slot *s, int t, int on_us)
 {
 	char line[64];
-	int slot;
 
-	switch (s->kind) {
-	case HB_MAGIC:
-		use_on(XI_MAGIC, s->id, t, on_us);
+	switch (xbar_use(&g_zone, s, t, on_us)) {
+	case XBAR_NO_ITEM:
+		snprintf(line, sizeof(line), "You have no %s.",
+			 item_name(s->id));
+		say_coloured(line, BAD_COLOUR);
 		break;
-	case HB_ABILITY:
-		use_on(XI_JOB_ABILITY, s->id, t, on_us);
-		break;
-	case HB_PET:
-		use_on(XI_JOB_ABILITY, s->id + 512, t, on_us);
-		break;
-	case HB_SKILL:
-		use_on(XI_WEAPON_SKILL, s->id, t, on_us);
-		break;
-	case HB_ITEM:
-		slot = item_slot(s->id);
-		if (slot >= 0) {
-			item_on(&g_zone, slot,
-				!on_us && t >= 0 && in_party(t) ? t : -1);
-		} else {
-			snprintf(line, sizeof(line), "You have no %s.",
-				 item_name(s->id));
-			say_coloured(line, BAD_COLOUR);
-		}
-		break;
-	case HB_MACRO:
+	case XBAR_MACRO:
 		macro_start(s->id);
 		break;
 	}

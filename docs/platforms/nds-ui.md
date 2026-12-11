@@ -1,40 +1,84 @@
 # NDS client: the UI
 
 The DS client (`platforms/nds`) shows its UI as text for now. This page
-says how it is laid out and what a drawn UI, in the game's own art as
-the 3DS client has, would need.
+says how it is laid out, which buttons do what, and what a drawn UI, in
+the game's own art as the 3DS client has, would need.
+
+## Buttons
+
+| Button | Does |
+|---|---|
+| D-pad | walks; moves a list's cursor while a list is open |
+| A | talks to the NPC targeted, attacks the monster targeted, or stops |
+| B | lets the target go; goes back in a list |
+| X | opens the menu, or shuts it |
+| Y | opens the keyboard to chat |
+| L or R tapped | the next target, the nearest first |
+| L or R held, and A, B, X or Y | uses a cross bar slot |
+| SELECT | the next bottom-screen tab |
+| START | logs out |
+| touch | picks a list's row; a second touch uses it |
 
 ## What there is
 
 **Top screen.** The map, the characters, and the HUD over them
 (`source/hud.c`):
 
-- our name, with HP, MP and TP as numbers and bars
-- the target's window: its name and HP bar
+- the target's name and HP bar over its head, in the colour of its claim
 - the cast bar
 - the newest three log lines, which fade after 8 seconds
-- the cross bar's four slots, while L or R is held
-- the target's name over its head
+- the cross bar's four slots under the cast bar while L or R is held:
+  L's at the left, R's at the right
 
 The HUD is text drawn by the CPU into 4-bit sprites in VRAM bank G
 (16 KB, mapped after bank E as more sprite memory). Each piece is a box
-of sprites. Behind each sprite is a half see-through panel. The HUD
+of sprites, with a half see-through panel behind each sprite. The HUD
 takes OBJ palette 15 and OAM entries 32 to 125. Characters are at
-sprite priority 1 and the HUD at 0.
+sprite priority 1 and the HUD at 0. Its text comes from a copy of the
+console's font in RAM, as the Map tab takes the font's VRAM.
 
 **Bottom screen.** The libnds console, 32 x 24 characters
 (`source/page.c`):
 
 | Rows | Holds |
 |---|---|
-| 0 to 20 | the tab shown: a title, then 8 list rows of 2 lines each |
+| 0 to 5 | us and our party: name, HP, MP and TP, with bars |
+| 7 to 19 | the tab shown: a title, a rule, then 8 rows of a list |
 | 21 and 22 | what the buttons do |
 | 23 | the tabs: Log, Menu, Party, Map, Info |
 
+The tabs:
+
+- **Log.** The chat and battle log, wrapped and coloured by kind.
+  While typing, the libnds keyboard takes the lower rows, and L and R
+  change who hears it (say, shout, party, linkshell, tell). A line
+  starting with `/` runs as a macro's line (`source/macro.c`).
+- **Menu.** Magic, Abilities and Weapon Skills (their kinds, then what
+  we know with MP and recasts), Items, Equipment (each slot, and what
+  may be worn there) and Status. L or R held and a face button over a
+  list's row puts it on the cross bar.
+- **Party.** The party list.
+- **Map.** The game's map of where we stand (`source/mapview.c`). It
+  takes the whole bottom screen as an 8-bit bitmap in banks H and I, so
+  leaving it sets the console and the keyboard up again.
+- **Info.** Frame rate, place, free memory and the connection.
+
+Some things take the tab's rows while they last, whatever tab is shown:
+an event's lines and choices (`source/dialog.c`), and the defeat page
+with its Raise or Tractor question (`source/death.c`).
+
 Lists use the 3DS client's `page.h` calls, so a page written for the
 3DS works here with the same row builders. Colours are kept in the
-console's 16 palettes. The lit row is drawn from a second copy of the
-font, with its empty pixels lit.
+console's palettes 1 to 15; palette 0 is the keyboard's. The lit row is
+drawn from a second copy of the font, with its empty pixels lit.
+
+## Memory
+
+melonDS runs as a plain DS, with 4 MB. The sprite and gear caches fill
+what is left, so `source/reserve.c` keeps 96 KB that an event's script
+blocks and a game map's file are read into. Tables too large to keep
+(item names, `equip.bin`) are read from the card a row at a time. A
+DSi has 16 MB, and none of this is tight there.
 
 ## What a drawn UI needs
 
@@ -47,8 +91,9 @@ Either of these would make room:
   slots
 
 **Background memory on the bottom screen.** The bottom screen has banks
-H and I, 48 KB. A drawn UI needs a tiled layer for windows and a layer
-for text over it. Either of these would free a bank for the sub engine:
+H and I, 48 KB, and the Map tab already needs all of it. A drawn UI
+needs a tiled layer for windows and a layer for text over it. Either of
+these would free a bank for the sub engine:
 
 - the map's layers made 512 x 256, or its roof layer 4-bit, so bank C
   can be the sub engine's

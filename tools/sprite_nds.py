@@ -122,6 +122,8 @@ EYE_SHADOW = (150, 144, 150)
 #   closed: a short line in the face's own colour darkened (LID_SHADE),
 #     for a face whose eyes are shut (a Moogle)
 #   round: a 2x2 eye with a white glint, for eyes large for the face
+#   bead: a dark upright dot, no white, for eyes that show none
+#     (Tarutaru)
 #   dot, dot2: a mark (a nose) of one or two pixels
 STYLES = {
     'open': ((0, 0, 'top'), (0, 1, 'low'), (-1, 0, 'shadow'),
@@ -129,6 +131,7 @@ STYLES = {
     'closed': ((0, 0, 'lid'), (-1, 0, 'lid')),
     'round': ((0, 0, 'top'), (-1, 0, 'white'), (0, 1, 'low'),
               (-1, 1, 'top')),
+    'bead': ((0, 0, 'top'), (0, 1, 'top')),
     'dot': ((0, 0, 'mark'),),
     'dot2': ((0, 0, 'mark'), (1, 0, 'mark')),
 }

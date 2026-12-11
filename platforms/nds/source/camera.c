@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "camera.h"
+#include "page.h"
 #include "settings.h"
 
 /* half the box the character walks free in, across and up, map pixels */
@@ -36,6 +37,7 @@ enum camera_mode camera_mode(void)
 		if (!strcmp(name, names[i]))
 			mode = (enum camera_mode)i;
 	}
+	log_line("camera %s\n", names[mode]);
 	return mode;
 }
 
@@ -43,6 +45,7 @@ void camera_set_mode(enum camera_mode m)
 {
 	mode = m < CAMERAS ? m : CAMERA_DRIFT;
 	settings_set("camera", names[mode]);
+	log_line("camera %s\n", names[mode]);
 }
 
 const char *camera_name(enum camera_mode m)

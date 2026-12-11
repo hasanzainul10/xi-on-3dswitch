@@ -387,6 +387,16 @@ static struct {
 	struct lz11_stream z;
 } job;
 
+/* chunk loads begun, and given up before they were done */
+static int loads_begun, loads_dropped;
+
+void map_loads(int *begun, int *dropped)
+{
+	*begun = loads_begun;
+	*dropped = loads_dropped;
+	loads_begun = loads_dropped = 0;
+}
+
 static void drop_job(void)
 {
 	free(job.src);
@@ -417,6 +427,7 @@ static bool begin(struct slot *s)
 		empty(s);
 		return false;
 	}
+	loads_begun++;
 	job.s = s;
 	job.len = (uint32_t)n;
 	job.got = 0;
@@ -584,8 +595,10 @@ bool map_view(int x, int y, int zoom)
 
 			if (s->col == col && s->row == row)
 				continue;
-			if (job.s == s)
+			if (job.s == s) {
+				loads_dropped++;
 				drop_job();
+			}
 			s->col = col;
 			s->row = row;
 			empty(s);

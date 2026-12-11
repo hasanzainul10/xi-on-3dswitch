@@ -72,6 +72,7 @@
 #include "items.h"
 #include "talk.h"
 #include "xbar.h"
+#include "gmap.h"
 #include "names.h"
 #include "battletext.h"
 #include "../../third_party/qrcodegen/qrcodegen.h"
@@ -6120,13 +6121,6 @@ static void tag_cursors(void)
  */
 #define GMAP_SIZE 512
 #define GMAP_NAME "gamemap"
-struct game_map {
-	u16 zone, item;
-	u8 number, scale;
-	s16 ox, oy;
-};
-static struct game_map *g_gmaps;
-static u32 g_ngmaps;
 static C3D_Tex g_gmap_tex;
 static const struct game_map *g_gmap; /* the one in g_gmap_tex */
 static int g_gmap_close = 1; /* the map opens zoomed in */
@@ -6135,31 +6129,8 @@ static int g_pack_zone, g_ui;
 
 static const struct game_map *game_map(int zone, int number)
 {
-	static int loaded;
-
-	if (!loaded) {
-		size_t size = 0;
-		u8 *f = read_all(DATA_FILE("maps/maps.bin"), &size, 0);
-		u32 n;
-
-		loaded = 1;
-		if (f && size >= 12 && !memcmp(f, "XM3M0001", 8)) {
-			memcpy(&n, f + 8, 4);
-			if (12 + (size_t)n * sizeof(*g_gmaps) <= size) {
-				g_gmaps = malloc(n * sizeof(*g_gmaps));
-				if (g_gmaps) {
-					memcpy(g_gmaps, f + 12,
-					       n * sizeof(*g_gmaps));
-					g_ngmaps = n;
-				}
-			}
-		}
-		free(f);
-	}
-	for (u32 i = 0; i < g_ngmaps; ++i)
-		if (g_gmaps[i].zone == zone && g_gmaps[i].number == number)
-			return &g_gmaps[i];
-	return NULL;
+	gmap_load(DATA_FILE("maps/maps.bin"));
+	return gmap_find(zone, number);
 }
 
 /*
@@ -6241,12 +6212,10 @@ static int game_map_load(const struct game_map *m)
 	return 1;
 }
 
-/* where place p is on map m's image, as the game works it out */
 static void game_map_texel(const struct game_map *m, const float p[3], float *x,
 			   float *y)
 {
-	*x = (float)((int)(p[0] * m->scale / 5.0f + 0.5f) - m->ox);
-	*y = (float)(-(int)(p[2] * m->scale / 5.0f + 0.5f) - m->oy);
+	gmap_texel(m, p, x, y);
 }
 
 /*
@@ -6970,18 +6939,13 @@ static void wf_draw(void)
 /* the game's map, when it has one for where we stand: 1 when drawn */
 static int render_game_map(void)
 {
-	static int number;
-	const struct game_map *m;
+	const struct game_map *m, *mine;
 	float k, x0, y0, x, y, mx, my, size;
-	int on = col_map(g_me[0], g_me[1], g_me[2]);
 	int ours = g_gmap_zone < 0 || g_gmap_zone == g_pack_zone;
 	char square[16];
 
-	if (on >= 0)
-		number = on;
-	m = game_map(g_pack_zone, number);
-	if (!m && number)
-		m = game_map(g_pack_zone, 0);
+	game_map(0, 0);
+	m = mine = gmap_ours(g_pack_zone, g_me);
 	if (g_gmap_pick >= 0)
 		m = game_map(ours ? g_pack_zone : g_gmap_zone, g_gmap_pick);
 	if (!m || !g_ui || !game_map_load(m))
@@ -7032,7 +6996,7 @@ static int render_game_map(void)
 	}
 	x = x0 + mx * k;
 	y = y0 + my * k;
-	if (ours && m->number == number) {
+	if (ours && m == mine) {
 		way_on_map(m, x0, y0, k);
 		map_me(x, y, g_me_yaw);
 		/* the square we are in, as the game names it: (F-8) */
@@ -7043,7 +7007,7 @@ static int render_game_map(void)
 		snprintf(square, sizeof(square), "%.15s",
 			 map_zone_name(m->zone));
 	}
-	gmap_guide(x0, y0, k, mx, my, ours && m->number == number);
+	gmap_guide(x0, y0, k, mx, my, ours && m == mine);
 	ui_fill(GMAP_EDGE + 2, GMAP_H - 22,
 		GMAP_EDGE + 6 + ui_print_width(square), GMAP_H - 4,
 		0x00000090u);
@@ -7108,21 +7072,13 @@ static int render_game_map(void)
 /* the grid square we stand in on our zone's map, "(F-8)"; 0 for none */
 static int our_square(char *out, size_t size)
 {
-	static int number;
 	const struct game_map *m;
-	int on = col_map(g_me[0], g_me[1], g_me[2]);
-	float mx, my;
 
-	if (on >= 0)
-		number = on;
-	m = game_map(g_pack_zone, number);
-	if (!m && number)
-		m = game_map(g_pack_zone, 0);
+	game_map(0, 0);
+	m = gmap_ours(g_pack_zone, g_me);
 	if (!m)
 		return 0;
-	game_map_texel(m, g_me, &mx, &my);
-	snprintf(out, size, "(%c-%d)", 'A' + (int)floorf((mx - 16.0f) / 32.0f),
-		 (int)floorf((my - 16.0f) / 32.0f) + 1);
+	gmap_square(m, g_me, out, size);
 	return 1;
 }
 

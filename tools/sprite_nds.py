@@ -50,6 +50,7 @@ Out, in the --out folder:
 Sprites are made from your own game files. Keep them on your own device.
 """
 import argparse
+import colorsys
 import functools
 import json
 import math
@@ -105,7 +106,26 @@ EYE_SHADOW = (150, 144, 150)
 # have
 EYE_SHAPE = ((0, 0, EYE), (0, 1, EYE), (-1, 0, EYE_SHADOW),
              (-1, 1, EYE_WHITE))
-EYE_COLOURS = 3
+EYE_COLOURS = 4
+# the eye's own colour, from the face's texture, is kept as its hue and
+# given these brightnesses: the line's top, its bottom (the iris), and
+# the least saturation, so a dark brown eye still reads as brown
+IRIS_TOP = 0.16
+IRIS_LOW = 0.34
+IRIS_SATURATION = 0.5
+# the close-up the colour is read from: its size in pixels and in the
+# eyes' distance, the disc read around each eye's middle as a share of
+# that distance. The colour is read from the disc's pixels darker than
+# IRIS_DARK times the face's middle brightness, leaving out black ones
+# (lashes, pupils) under IRIS_FLOOR brightness or saturation. Where
+# IRIS_OFF of them or more are IRIS_HUE or further from the skin's hue,
+# the eye is their colour; else it is brown, the skin's own hue.
+IRIS_VIEW, IRIS_SPAN = 160, 2.0
+IRIS_DISC = 0.18
+IRIS_DARK = 0.7
+IRIS_FLOOR = 0.15
+IRIS_OFF = 0.03
+IRIS_HUE = 40 / 360
 # the face's hair classes: eyes show through a fringe, as drawn sprites
 # keep them
 HAIR = (1, 2)
@@ -604,8 +624,9 @@ def render_full(ch, args, frames):
 
 def eye_spots(ch, args, frames, full):
     """For each view of render_full, the eyes the face in front does
-    not hide (its hair does not count): each one's sprite pixel (x, y)
-    and the side (1 or -1) away from the middle of the head.
+    not hide (its hair does not count): each one's sprite pixel
+    (x, y), the side (1 or -1) away from the middle of the head, and
+    the eye's colours from the face's texture (iris_of).
     """
     if ch.eyes is None:
         return [[] for _ in full]
@@ -640,7 +661,64 @@ def eye_spots(ch, args, frames, full):
                     side = 1 if eye @ right >= middle else -1
                     spots.append((x / k, y / k, side))
             out.append(eye_pair(spots))
-    return out
+    iris = iris_of(ch)
+    return [[(x, y, side, iris) for x, y, side in view] for view in out]
+
+
+def iris_of(ch):
+    """The eye's two colours (its line's top and bottom): the hue of the
+    eyes' middles in a close-up of the face from in front, at IRIS_TOP
+    and IRIS_LOW brightness. Made once a character; None when the eyes
+    are not drawn there.
+    """
+    if hasattr(ch, 'iris'):
+        return ch.iris
+    ch.iris = None
+    basis = camera_basis(0, 0)
+    right, up, _ = basis
+    yaw = facing_yaw('s', basis)
+    eyes = ch.eye_points(0, yaw)
+    if len(eyes) != 2:
+        return None
+    centre = eyes.mean(axis=0)
+    apart = np.linalg.norm(eyes[0] - eyes[1])
+    if apart <= 0:
+        return None
+    px = IRIS_VIEW / (IRIS_SPAN * apart)
+    tris, normals = ch.corners(0, yaw)
+    img, _, ids = rasterize(ch, (tris - centre, normals),
+                            (IRIS_VIEW, IRIS_VIEW),
+                            (IRIS_VIEW / 2, IRIS_VIEW / 2), px, basis)
+    reach = IRIS_DISC * apart * px
+    ys, xs = np.mgrid[:IRIS_VIEW, :IRIS_VIEW]
+    disc = np.zeros(ids.shape, bool)
+    for eye in eyes - centre:
+        x = IRIS_VIEW / 2 + eye @ right * px
+        y = IRIS_VIEW / 2 - eye @ up * px
+        disc |= (xs - x) ** 2 + (ys - y) ** 2 <= reach ** 2
+    drawn = img[ids >= 0][:, :3].astype(np.float64) / 255
+    rgb = img[disc & (ids >= 0)][:, :3].astype(np.float64) / 255
+    if not len(rgb):
+        return None
+    lum = np.array([0.299, 0.587, 0.114])
+    skin = np.median(drawn, axis=0)
+    rgb = rgb[rgb @ lum < IRIS_DARK * (skin @ lum)]
+    hsv = np.array([colorsys.rgb_to_hsv(*c) for c in rgb]).reshape(-1, 3)
+    hsv = hsv[(hsv[:, 1] >= IRIS_FLOOR) & (hsv[:, 2] >= IRIS_FLOOR)]
+    if not len(hsv):
+        return None
+    away = abs(hsv[:, 0] - colorsys.rgb_to_hsv(*skin)[0])
+    off = np.minimum(away, 1 - away) >= IRIS_HUE
+    if off.sum() >= IRIS_OFF * len(hsv):
+        hsv = hsv[off]
+    # hue is an angle: its mean is taken on the circle
+    turn = hsv[:, 0] * 2 * np.pi
+    hue = np.arctan2((np.sin(turn) * hsv[:, 1]).sum(),
+                     (np.cos(turn) * hsv[:, 1]).sum()) / (2 * np.pi) % 1
+    sat = max(hsv[:, 1].mean(), IRIS_SATURATION)
+    ch.iris = tuple(tuple(round(c * 255) for c in colorsys.hsv_to_rgb(
+        hue, sat, v)) for v in (IRIS_TOP, IRIS_LOW))
+    return ch.iris
 
 
 def eye_pair(spots):
@@ -664,8 +742,10 @@ def paint_eyes(images, spots):
     """
     for img, points in zip(images, spots):
         h, w = img.shape[:2]
-        for x, y, side in points:
-            for dx, dy, colour in EYE_SHAPE:
+        for x, y, side, iris in points:
+            for n, (dx, dy, colour) in enumerate(EYE_SHAPE):
+                if iris is not None and n < len(iris):
+                    colour = iris[n]
                 px, py = x + dx * side, y + dy
                 if 0 <= px < w and 0 <= py < h and img[py, px, 3] == 255:
                     img[py, px, :3] = colour

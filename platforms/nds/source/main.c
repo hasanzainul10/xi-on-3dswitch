@@ -47,6 +47,14 @@
 
 /* the zone the viewer shows offline, and its music */
 #define OFFLINE_ZONE 235
+/*
+ * the character it walks: a Hume, at the server's usual speed, a few
+ * yalms east of Brunhilde, with an id no NPC has
+ */
+#define OFFLINE_RACE 1
+#define OFFLINE_SPEED 40
+#define OFFLINE_ASIDE 2.0f
+#define OFFLINE_SELF 0x7FFFFFF0u
 #define OFFLINE_MUSIC 152
 /* the zoom (256 for 1) in a room: 512 is twice as close */
 #define INDOOR_ZOOM 256
@@ -146,53 +154,18 @@ static void stop(const char *why)
 		cothread_yield_irq(IRQ_VBLANK);
 }
 
-static void draw_cross(void)
-{
-	/* the cross is an 8 x 8 sprite in the last OAM entry and slot */
-	static const uint32_t cross[8] = {
-		0x00010000, 0x00010000, 0x00010000, 0x11101110,
-		0x00010000, 0x00010000, 0x00010000, 0x00000000,
-	};
-	uint16_t *gfx = SPRITE_GFX + 15 * 2048;
-	int i;
-
-	for (i = 0; i < 8; i++) {
-		gfx[2 * i] = cross[i] & 0xFFFF;
-		gfx[2 * i + 1] = cross[i] >> 16;
-	}
-	SPRITE_PALETTE[15 * 16 + 1] = RGB15(31, 31, 31);
-	oamSet(&oamMain, SPRITE_COUNT - 1, SCREEN_WIDTH / 2 - 4,
-	       SCREEN_HEIGHT / 2 - 3, 0, 15, SpriteSize_8x8,
-	       SpriteColorFormat_16Color, gfx, -1, false, false, false, false,
-	       false);
-}
-
-/* moves the view, by the D-pad, in viewer mode */
-static void scroll(uint32_t held, int *x, int *y)
-{
-	int step = held & KEY_B ? 6 : 2;
-
-	if (held & KEY_LEFT)
-		*x -= step;
-	if (held & KEY_RIGHT)
-		*x += step;
-	if (held & KEY_UP)
-		*y -= step;
-	if (held & KEY_DOWN)
-		*y += step;
-}
-
 /*
- * Walks our character by the D-pad, along the screen: right is the
- * map's right, and up is away from the camera along the ground. How
- * far it went, in yalms.
+ * Walks a character at pos by the D-pad, along the screen: right is the
+ * camera's right, and up is away from it along the ground. speed is in
+ * tenths of a yalm a second, as the server's. How far it went, in
+ * yalms.
  */
-static float walk(struct xi_zone *z, uint32_t held, float dt)
+static float walk_at(float pos[3], float *yaw, int speed, uint32_t held,
+		     float dt)
 {
-	/* the server's speed is in tenths of a yalm a second */
-	const float step = (z->speed ? z->speed : 40) * 0.1f * dt;
+	const float step = speed * 0.1f * dt;
 	const float half = 0.70710678f;
-	float sx = 0, sy = 0, mx, mz, x = z->pos[0], w = z->pos[2];
+	float sx = 0, sy = 0, mx, mz, x = pos[0], w = pos[2];
 	float right[2], ahead[2];
 
 	if (held & KEY_LEFT)
@@ -212,9 +185,14 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
 	map_ground(right, ahead);
 	mx = (sx * right[0] + sy * ahead[0]) * step;
 	mz = (sx * right[1] + sy * ahead[1]) * step;
-	move_step(z->pos, mx, mz);
-	z->yaw = atan2f(-mz, mx);
-	return hypotf(z->pos[0] - x, z->pos[2] - w);
+	move_step(pos, mx, mz);
+	*yaw = atan2f(-mz, mx);
+	return hypotf(pos[0] - x, pos[2] - w);
+}
+
+static float walk(struct xi_zone *z, uint32_t held, float dt)
+{
+	return walk_at(z->pos, &z->yaw, z->speed ? z->speed : 40, held, dt);
 }
 
 /* The motion a character holds while it stands, by its status. */
@@ -263,6 +241,21 @@ static void to_fixed(const float pos[3], int32_t out[3])
 {
 	for (int i = 0; i < 3; i++)
 		out[i] = (int32_t)(pos[i] * 256);
+}
+
+/* Draws the character the offline viewer walks, a Hume with no gear. */
+static void add_offline_self(const float pos[3], float yaw, float pace,
+			     float dt)
+{
+	static float phase;
+	int32_t at[3];
+	int sprite = npc_sprite(OFFLINE_RACE, NULL), motion;
+
+	to_fixed(pos, at);
+	motion = gait(pace, OFFLINE_SPEED, standing(0), sprite, NULL, dt,
+		      &phase);
+	npc_add(OFFLINE_SELF, at, yaw, sprite, NULL, motion,
+		(uint16_t)(phase * 65535), NULL);
 }
 
 /*
@@ -733,6 +726,10 @@ int main(void)
 	int room = 0;
 	int zoom = 256, zone = 0, seconds = 0;
 	bool turned = false;
+	/* the character the offline viewer walks, in yalms */
+	float me[3] = { start[0] / 256.0f + OFFLINE_ASIDE, start[1] / 256.0f,
+			start[2] / 256.0f },
+	      me_yaw = 0;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
 
@@ -818,7 +815,7 @@ int main(void)
 		/* SELECT turns a 3D map's camera a quarter turn */
 		else if (down & KEY_SELECT && !chat_typing() &&
 			 map_turn(1, &cx, &cy,
-				  z ? (int32_t)(z->pos[1] * 256) : start[1])) {
+				  (int32_t)((z ? z->pos[1] : me[1]) * 256))) {
 			sound_play(SOUND_MOVE);
 			npc_turned(1);
 			turned = true;
@@ -862,9 +859,18 @@ int main(void)
 			turned = false;
 			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		} else {
-			scroll(held, &cx, &cy);
-			vx = cx;
-			vy = cy;
+			int32_t at[3];
+
+			went = walk_at(me, &me_yaw, OFFLINE_SPEED, held, dt);
+			to_fixed(me, at);
+			map_project(at, &cx, &cy, &depth);
+			add_offline_self(me, me_yaw, dt > 0 ? went / dt : 0,
+					 dt);
+			room = room_for(at);
+			if (turned)
+				camera_snap(cx, cy);
+			turned = false;
+			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		}
 
 		step_to(7);
@@ -883,8 +889,6 @@ int main(void)
 			demo_effects(cx, cy);
 		fx_draw(z && z->logged_in ? z : NULL, x, y);
 		step_to(9);
-		if (!z)
-			draw_cross();
 		if (z)
 			hud_online(z, layer);
 		else

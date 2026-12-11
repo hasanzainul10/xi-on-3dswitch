@@ -137,10 +137,40 @@ struct xi_zone *net_start(void)
 	return zone;
 }
 
+/*
+ * A link the hotspot dropped is joined again, from the connections the
+ * console keeps, while the zone waits for it (XI_SILENCE_MS)
+ */
+static void keep_link(void)
+{
+	static uint64_t asked;
+	static bool lost;
+	int s = Wifi_AssocStatus();
+
+	if (s == ASSOCSTATUS_ASSOCIATED) {
+		if (lost)
+			log_line("Wi-Fi back\n");
+		lost = false;
+		return;
+	}
+	if (s != ASSOCSTATUS_DISCONNECTED && s != ASSOCSTATUS_CANNOTCONNECT)
+		return;
+	if (!lost) {
+		log_line("Wi-Fi lost (%d), joining again\n", s);
+		chat_line(0, "Wi-Fi lost: joining again...");
+	}
+	lost = true;
+	if (xi_ms() - asked >= 5000) {
+		asked = xi_ms();
+		Wifi_AutoConnect();
+	}
+}
+
 bool net_poll(void)
 {
 	if (!zone)
 		return false;
+	keep_link();
 	if (!xi_zone_poll(zone, 0)) {
 		page_say("%s", zone->err);
 		zone = NULL;

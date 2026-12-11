@@ -25,7 +25,8 @@ LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/libnds \
 		   $(BLOCKSDSEXT)/mbedtls
 # 0x9FF is the highest entity index a server sends: the DS's 4 MB need the
 # rest
-DEFINES		:= -std=gnu11 -DXI_ENTITIES=2560
+# a dropped link is joined again (source/net.c), which takes some seconds
+DEFINES		:= -std=gnu11 -DXI_ENTITIES=2560 -DXI_SILENCE_MS=45000
 INCLUDEDIRS	:= shim
 
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile

@@ -320,6 +320,8 @@ static const struct gear_look *our_look(const struct xi_zone *z,
 
 /* yalms: past this the screen does not reach, so no gear is read */
 #define DRESS_REACH 20.0f
+/* yalms either way: characters further are not drawn or moved */
+#define SHOW_REACH 24.0f
 
 /*
  * A character dead (motion MOTION_DEAD): its fall played once from when
@@ -367,16 +369,24 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		swing >= 0 ? swing : motion, phase, NULL);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
-		float place[3], their_pace;
+		float place[3], their_pace, dx, dz;
 
 		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED &&
 		     e->kind != XI_MODEL) ||
 		    !e->seen || e->hidden || e->id == z->login->character)
 			continue;
+		/*
+		 * the DS does its sums without a float unit: those the
+		 * screen cannot show are left before any
+		 */
+		dx = e->pos[0] - z->pos[0];
+		dz = e->pos[2] - z->pos[2];
+		if (dx > SHOW_REACH || dx < -SHOW_REACH || dz > SHOW_REACH ||
+		    dz < -SHOW_REACH)
+			continue;
 		sprite = sprite_of(e);
 		/* gear only for those near enough to be on the screen */
-		dress = hypotf(e->pos[0] - z->pos[0], e->pos[2] - z->pos[2]) <
-					DRESS_REACH ?
+		dress = dx * dx + dz * dz < DRESS_REACH * DRESS_REACH ?
 				look_of(e, &look) :
 				NULL;
 		if (sprite < 0 && !dress)

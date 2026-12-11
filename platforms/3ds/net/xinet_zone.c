@@ -32,8 +32,14 @@
  * smoother movement, but not each frame.
  */
 #define SEND_EVERY_MS 100
-/* with nothing from the server this long, the zone is gone */
-#define SILENCE_MS 15000
+/*
+ * with nothing from the server this long, the zone is gone: a client
+ * that rejoins its Wi-Fi when the link drops waits longer
+ */
+#ifndef XI_SILENCE_MS
+#define XI_SILENCE_MS 15000
+#endif
+#define SILENCE_MS XI_SILENCE_MS
 
 static uint16_t rd16(const uint8_t *p)
 {

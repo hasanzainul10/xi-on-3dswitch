@@ -24,6 +24,7 @@
 #include "battle.h"
 #include "chat.h"
 #include "crossbar.h"
+#include "death.h"
 #include "dialog.h"
 #include "gear.h"
 #include "hud.h"
@@ -409,14 +410,17 @@ static void draw_tab(struct xi_zone *z, int zone, int fps, int walk_ms, int cx,
 	const char *hint = "A fight or talk  L/R target  Y chat  X menu";
 
 	mapview_show(tab_shown() == TAB_MAP && !chat_typing() &&
-		     !dialog_open());
+		     !dialog_open() && !death_open());
 	if (mapview_shown()) {
 		mapview_draw(zone, z ? z->pos : NULL, z);
 		return;
 	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
-	if (dialog_open()) {
-		dialog_draw();
+	if (dialog_open() || death_open()) {
+		if (dialog_open())
+			dialog_draw();
+		else
+			death_draw();
 		party_draw(z);
 		tabs_draw(NULL);
 		return;
@@ -556,6 +560,8 @@ int main(void)
 		tabs_input(down, touch.px, touch.py);
 		down = dialog_input(down, touch.py);
 		if (!chat_typing() && !dialog_open())
+			down = death_input(down);
+		if (!chat_typing() && !dialog_open() && !death_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.py);
 		chat_input(z, down);
@@ -563,7 +569,7 @@ int main(void)
 		if (!chat_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
-		if (menu_open() || dialog_open())
+		if (menu_open() || dialog_open() || death_open())
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		if (z) {
 			int32_t at[3];
@@ -585,6 +591,7 @@ int main(void)
 				chat_poll(z);
 				battle_poll(z);
 				dialog_poll(z);
+				death_poll(z);
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);

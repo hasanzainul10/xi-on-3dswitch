@@ -257,6 +257,9 @@ static void actions(struct xi_zone *z)
 		if (a->category == 4 && a->actor == self_id() &&
 		    a->arg < 0x10000)
 			spell_cast((u16)a->arg);
+		log_line("action %u/%u arg %lu value %lu\n", a->category,
+			 a->message, (unsigned long)a->arg,
+			 (unsigned long)a->value);
 		if (a->category == 12 && !a->message) {
 			/* a shot begun says nothing: its result (2) does */
 		} else if (action_message(a, &b, line, sizeof(line))) {
@@ -265,7 +268,8 @@ static void actions(struct xi_zone *z)
 			g_later_line = 0;
 		} else {
 			action_words(a, line, sizeof(line));
-			say(line, LOG_COLOUR);
+			if (line[0])
+				say(line, LOG_COLOUR);
 		}
 		if (a->added && added_message(a, &b, line, sizeof(line)))
 			say_message(&b, line);

@@ -68,6 +68,12 @@ void map_player(int x, int y, int32_t depth);
 /* Sends a 3D map's frame, with the characters npc_draw() stood in it. */
 void map_flush(void);
 
+/* A 3D map's place to stand (1/256 yalm). False for a 2D map. */
+bool map_start(int32_t pos[3]);
+
+/* Whether the map draws anything at a place (1/256 yalm). */
+bool map_drawn_at(const int32_t pos[3]);
+
 /* How many quarter turns the camera is from the first view. */
 int map_turns(void);
 

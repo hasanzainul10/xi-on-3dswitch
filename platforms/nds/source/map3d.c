@@ -14,7 +14,7 @@
 #include "pak.h"
 
 #define CHUNK 256
-#define HEAD 16
+#define HEAD 32
 #define ENTRY 24
 #define VIEW_HEAD 48
 /*
@@ -66,6 +66,8 @@ struct view {
 
 static struct view views[MAX_VIEWS];
 static int nviews, scale;
+/* a place to stand, from mesh.bin */
+static int32_t start[3];
 /* the view drawn, and the one the player turned to, kept across zones */
 static int shown, turned;
 static struct entry *entries;
@@ -84,6 +86,9 @@ static bool here_roofed;
 /* whether the roofs are drawn, and frames since the player left them */
 static bool roofs = true;
 static int out_from_under;
+/* the player's depth, the middle of what the camera sees */
+static int32_t player_depth;
+static bool have_player;
 static uint32_t lists_at;
 static bool on;
 /* a loaded list, and the frame it was last drawn in */
@@ -253,7 +258,7 @@ int map3d_open(const char *dir)
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
 	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 4) {
+	    s16_at(head + 4) != 5) {
 		if (file)
 			fclose(file);
 		file = NULL;
@@ -262,6 +267,8 @@ int map3d_open(const char *dir)
 	nviews = s16_at(head + 6);
 	scale = (uint16_t)s16_at(head + 10);
 	tex_bytes = u32_at(head + 12);
+	for (i = 0; i < 3; i++)
+		start[i] = (int32_t)u32_at(head + 16 + 4 * i);
 	if (nviews < 1 || nviews > MAX_VIEWS)
 		nviews = 0;
 	for (i = 0; i < nviews; i++) {
@@ -312,6 +319,11 @@ int map3d_turn(int step)
 	turned = v;
 	log_line("view %d: turn %d\n", v, views[v].turn);
 	return 0;
+}
+
+void map3d_start(int32_t pos[3])
+{
+	memcpy(pos, start, sizeof(start));
 }
 
 int map3d_shown(void)
@@ -383,8 +395,11 @@ void map3d_view(int x, int y)
 		return;
 	frame++;
 	wanted = -1;
-	/* the depth of the chunk nearest the view's middle is its middle */
-	for (row = r0; row <= r1; row++) {
+	/*
+	 * the camera sees DEPTH_RANGE either side of the player, or without
+	 * one, of the chunk nearest the view's middle
+	 */
+	for (row = r0; row <= r1 && !have_player; row++) {
 		for (i = first_at(row, c0);
 		     i < nentries && entries[i].row == row &&
 		     entries[i].col <= c1;
@@ -398,6 +413,8 @@ void map3d_view(int x, int y)
 			}
 		}
 	}
+	if (have_player)
+		depth = player_depth;
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
 	glOrthof32(0, inttof32(SCREEN_WIDTH), inttof32(SCREEN_HEIGHT), 0,
@@ -431,6 +448,17 @@ void map3d_view(int x, int y)
 	at_x = x;
 	at_y = y;
 	at_depth = depth;
+}
+
+bool map3d_drawn_at(int x, int y)
+{
+	int i;
+
+	if (!on || x < 0 || y < 0)
+		return false;
+	i = first_at(y >> 8, x >> 8);
+	return i < nentries && entries[i].row == y >> 8 &&
+	       entries[i].col == x >> 8;
 }
 
 /* Reads the roof cover of the chunk at (col, row), if it has roofs. */
@@ -477,6 +505,8 @@ static bool covered(int x, int y, int32_t depth)
 
 void map3d_player(int x, int y, int32_t depth)
 {
+	player_depth = depth;
+	have_player = true;
 	if (covered(x, y, depth)) {
 		roofs = false;
 		out_from_under = 0;

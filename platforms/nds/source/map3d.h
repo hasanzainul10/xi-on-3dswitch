@@ -29,6 +29,9 @@ int map3d_turn(int step);
  */
 void map3d_camera(int16_t axes[9], int32_t origin[2], int *px_scale);
 
+/* A place to stand in the zone (1/256 yalm), from mesh.bin. */
+void map3d_start(int32_t pos[3]);
+
 /* The view drawn, from 0 for the first. */
 int map3d_shown(void);
 
@@ -48,6 +51,9 @@ void map3d_view(int x, int y);
  * they stand on.
  */
 void map3d_player(int x, int y, int32_t depth);
+
+/* Whether the view has a chunk at map pixel (x, y). */
+bool map3d_drawn_at(int x, int y);
 
 /* Sends the frame to the 3D engine: call it once a frame, last. */
 void map3d_flush(void);

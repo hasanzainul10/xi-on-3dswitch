@@ -717,6 +717,22 @@ void map_flush(void)
 		map3d_flush();
 }
 
+bool map_start(int32_t pos[3])
+{
+	if (!three_d)
+		return false;
+	map3d_start(pos);
+	return true;
+}
+
+bool map_drawn_at(const int32_t pos[3])
+{
+	int x, y, depth;
+
+	map_project(pos, &x, &y, &depth);
+	return three_d ? map3d_drawn_at(x, y) : there(x >> 8, y >> 8);
+}
+
 int map_turns(void)
 {
 	return three_d ? map3d_shown() : 0;

@@ -23,9 +23,10 @@ that the client sends with glCallList(). Its map's pixel (0, 0) is the
 corner of what it shows, as the 2D map's origin is.
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 4), how many views (u16), how many textures
+  "XN3D", version (u16, 5), how many views (u16), how many textures
   (u16), the scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes
-  (u32), then the textures, each a DS direct colour picture (BGR555
+  (u32), a place to stand (3 x s32, 1/256 yalm: the walkable square
+  nearest the middle of them), 0 (u32), then the textures, each a DS direct colour picture (BGR555
   with the top bit set where the texel shows) one after another from
   texture memory's start, then for each view, VIEW_HEAD bytes:
     its turn (u16, degrees), 0 (u16), the camera's right, up and forward
@@ -483,6 +484,21 @@ def fixed12(v):
     return max(-32768, min(32767, int(round(v * 4096))))
 
 
+def start_place(floors):
+    """A place to stand: the walkable square nearest the middle of all
+    of them, on its lowest floor, in 1/256 yalm."""
+    rows, cols = np.nonzero(floors.walkable)
+    if not len(rows):
+        return (0, 0, 0)
+    mid_r, mid_c = rows.mean(), cols.mean()
+    k = int(np.argmin((rows - mid_r) ** 2 + (cols - mid_c) ** 2))
+    row, col = rows[k], cols[k]
+    levels = floors.levels[row, col]
+    y = float(np.nanmax(levels))
+    return (int((col + floors.x0 + 0.5) * 256), int(y * 256),
+            int((row + floors.z0 + 0.5) * 256))
+
+
 def views_seen(zone, high, alpha31, turns, pitch, scale):
     """For each view, the triangles it keeps and where roofs show. The
     ground is what shows once the roofs are gone, with what shows over
@@ -516,9 +532,10 @@ def main(argv=None):
     turns = [float(t) for t in args.turns.split(',')]
     corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump)
     lit = col[..., :3].max(axis=(1, 2)) > 0
+    floors = map_nds.floors_of(args)
     zone, high = split_triangles(
-        (corners[lit], uv[lit], col[lit], tex[lit], mat[lit]),
-        map_nds.floors_of(args), info['cut'])
+        (corners[lit], uv[lit], col[lit], tex[lit], mat[lit]), floors,
+        info['cut'])
     corners, uv, col, tex, mat = zone
     blended = (mat & map_nds.BLENDED) != 0
     # a blended ground layer shows as much as its vertices' alpha, four
@@ -562,12 +579,13 @@ def main(argv=None):
               f'{len(roofs)} with roofs, {dropped} too far from their '
               'chunk', flush=True)
         views.append((turn, axes, origin, chunks, roofs))
-    write_mesh(args.out, scale, blob, len(sizes), views)
+    write_mesh(args.out, scale, blob, len(sizes), views,
+               start_place(floors))
 
 
-def write_mesh(out, scale, blob, ntex, views):
-    head = struct.pack('<4sHHHHI', b'XN3D', 4, len(views), ntex,
-                       fixed8(scale), len(blob))
+def write_mesh(out, scale, blob, ntex, views, start):
+    head = struct.pack('<4sHHHHI3i4x', b'XN3D', 5, len(views), ntex,
+                       fixed8(scale), len(blob), *start)
     at = len(head) + len(blob) + VIEW_HEAD * len(views)
     view_heads, bodies = [], []
     for turn, axes, origin, chunks, roofs in views:

@@ -759,10 +759,21 @@ int main(void)
 			zone = OFFLINE_ZONE;
 		open_zone(zone);
 		music_play(OFFLINE_MUSIC);
-		if (zone != OFFLINE_ZONE && npc_first_place(place)) {
+		/*
+		 * by the first listed NPC where the map is drawn, else where
+		 * the 3D map says to stand
+		 */
+		for (int k = 0; zone != OFFLINE_ZONE; k++) {
+			if (!npc_listed_place(k, place)) {
+				if (!map_start(place))
+					break;
+			} else if (!map_drawn_at(place)) {
+				continue;
+			}
 			for (int i = 0; i < 3; i++)
 				me[i] = place[i] / 256.0f;
 			me[0] += OFFLINE_ASIDE;
+			break;
 		}
 	}
 	map_project(start, &cx, &cy, &depth);

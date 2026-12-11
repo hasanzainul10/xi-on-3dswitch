@@ -9,6 +9,7 @@
 #include "crossbar.h"
 #include "data.h"
 #include "hud.h"
+#include "macro.h"
 #include "page.h"
 
 #define BAD_COLOUR 0xE87070FFu
@@ -57,10 +58,7 @@ void crossbar_use(struct xi_zone *z, int layer, int k)
 		hud_log(line, BAD_COLOUR);
 		break;
 	case XBAR_MACRO:
-		snprintf(line, sizeof(line), "%s: macros run on the 3DS only.",
-			 xbar_name(&bar, s));
-		hist_add(0, line, BAD_COLOUR);
-		hud_log(line, BAD_COLOUR);
+		macro_start(&bar, s->id);
 		break;
 	}
 }

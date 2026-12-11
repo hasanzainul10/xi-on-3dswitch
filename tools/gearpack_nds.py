@@ -8,10 +8,12 @@ from them.
 ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
 its Look word), as numbers with spaces between. A line of seven numbers
 is a character instead: its race, face, and head, body, hands, legs and
-feet models. Lines starting with # are left out. Each part is drawn
-once, by tools/gearsprites_nds.py's rule: the slot's model on a race
-with every other armour slot empty, keeping the pixels where the model
-is in front, split by material class.
+feet models. Lines starting with # are left out. List model 0 of each
+armour slot (1 to 5) for each race too: it is the slot with nothing
+worn, and the client draws no one whose slots it cannot all find.
+Each part is drawn once, by tools/gearsprites_nds.py's rule: the slot's
+model on a race with every other armour slot empty, keeping the pixels
+where the model is in front, split by material class.
 
 A part's motions come in files of their own, so the client loads only
 what it plays:

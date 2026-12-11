@@ -18,6 +18,12 @@ void chat_init(void);
 /* the lines the server sent since the last call, into the log */
 void chat_poll(struct xi_zone *z);
 bool chat_typing(void);
+/*
+ * A line said: kind as xi_zone_say's, 3 a tell to to. It shows in the
+ * log, as the server does not send our own lines back.
+ */
+void chat_say(struct xi_zone *z, int kind, const char *to,
+	      const char *line);
 /* the console's rows the keyboard leaves to show: 24 while it is away */
 int chat_rows(void);
 /*

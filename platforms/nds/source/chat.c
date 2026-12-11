@@ -6,6 +6,7 @@
 
 #include "../../3ds/chatlog.h"
 #include "chat.h"
+#include "macro.h"
 #include "hud.h"
 #include "page.h"
 #include "ui_tabs.h"
@@ -99,31 +100,38 @@ bool chat_typing(void)
 	return typing;
 }
 
-static void say(struct xi_zone *z)
+void chat_say(struct xi_zone *z, int kind, const char *to, const char *line)
 {
 	const char *me = z && self_name(z) ? self_name(z) : "Testone";
-	int kind = say_kind();
-	char line[160];
+	char shown[160];
 
-	if (text[0] == '/') {
-		chat_line(0, "Commands do not work yet.");
-		return;
-	}
 	if (kind == 3) {
-		const char *to = g_tell_to[0] ? g_tell_to : g_tell_name;
-
 		if (z)
-			xi_zone_tell(z, to, text);
-		snprintf(line, sizeof(line), ">>%s : %s", to, text);
-		chat_line(3, line);
-		g_tell_to[0] = 0;
+			xi_zone_tell(z, to, line);
+		snprintf(shown, sizeof(shown), ">>%s : %s", to, line);
+		chat_line(3, shown);
 		return;
 	}
 	if (z)
-		xi_zone_say(z, kind, text);
+		xi_zone_say(z, kind, line);
 	/* the server does not send our own lines back */
-	own_line(kind, me, text, line, sizeof(line));
-	chat_line((u8)kind, line);
+	own_line(kind, me, line, shown, sizeof(shown));
+	chat_line((u8)kind, shown);
+}
+
+static void say(struct xi_zone *z)
+{
+	int kind = say_kind();
+
+	/* a command runs as a macro's line does */
+	if (text[0] == '/') {
+		if (z)
+			macro_line_now(z, text);
+		return;
+	}
+	chat_say(z, kind, g_tell_to[0] ? g_tell_to : g_tell_name, text);
+	if (kind == 3)
+		g_tell_to[0] = 0;
 }
 
 static void close_keyboard(void)

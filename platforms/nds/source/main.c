@@ -12,6 +12,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <filesystem.h>
 #include <nds.h>
@@ -29,6 +30,7 @@
 #include "gear.h"
 #include "hud.h"
 #include "lines.h"
+#include "macro.h"
 #include "map.h"
 #include "mapview.h"
 #include "move.h"
@@ -223,6 +225,47 @@ static int sprite_of(const struct xi_entity *e)
  * pace is how fast we went this frame, in yalms a second. The others
  * are drawn between the places the server gives (walk.c).
  */
+/*
+ * Our own look: the server sends no 0x00D for us, so it is the last
+ * 0x051's (after a change of gear), else the character list's
+ */
+static const struct gear_look *our_look(const struct xi_zone *z,
+					struct gear_look *look)
+{
+	const struct xi_entity *e = z->self_index < XI_ENTITIES ?
+					    &z->entity[z->self_index] :
+					    NULL;
+	const uint16_t *from = NULL;
+	int i;
+
+	if (e && e->race) {
+		look->race = e->race;
+		from = e->look;
+	}
+	for (i = 0; !from && i < z->login->ncharacters; i++)
+		if (z->login->characters[i].id == z->login->character) {
+			look->race = z->login->characters[i].race;
+			from = z->login->characters[i].look;
+		}
+	if (!from)
+		return NULL;
+	look->face = from[0];
+	for (i = 0; i < 5; i++)
+		look->armour[i] = from[i + 1];
+	{
+		static struct gear_look was;
+
+		if (memcmp(&was, look, sizeof(was))) {
+			was = *look;
+			log_line("our look: race %d face %x %x %x %x %x %x\n",
+				 look->race, look->face, look->armour[0],
+				 look->armour[1], look->armour[2],
+				 look->armour[3], look->armour[4]);
+		}
+	}
+	return look;
+}
+
 static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float phases[XI_ENTITIES], our_phase;
@@ -234,8 +277,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 
 	to_fixed(z->pos, at);
 	sprite = npc_sprite(net_race(), NULL);
-	if (z->self_index < XI_ENTITIES)
-		dress = look_of(&z->entity[z->self_index], &look);
+	dress = our_look(z, &look);
 	motion = gait(pace, z->speed_base, standing(z->status), sprite, dress,
 		      dt, &our_phase);
 	phase = (uint16_t)(our_phase * 65535);
@@ -592,6 +634,7 @@ int main(void)
 				battle_poll(z);
 				dialog_poll(z);
 				death_poll(z);
+				macro_tick(z);
 			}
 			to_fixed(z->pos, at);
 			map_project(at, &cx, &cy, &depth);

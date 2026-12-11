@@ -127,15 +127,20 @@ static int nearest(uint32_t c)
 
 void hud_init(void)
 {
-	u16 solid = PANEL | PANEL << 4 | PANEL << 8 | PANEL << 12;
+	/*
+	 * every other pixel of the panel, which reads as see-through: the
+	 * display's blending is the effects' (fx.c)
+	 */
+	u16 even = PANEL | PANEL << 8, odd = PANEL << 4 | PANEL << 12;
 	u16 *gfx = BOXES_GFX;
 	int i;
 
 	vramSetBankG(VRAM_G_MAIN_SPRITE_0x06410000);
 	for (i = 0; i < 16; i++)
 		SPRITE_PALETTE[PAL * 16 + i] = palette[i];
+	/* two u16 a tile's row of 8 pixels, the rows in turn */
 	for (i = 0; i < 64 * 32 / 4; i++)
-		PANEL_GFX[i] = solid;
+		PANEL_GFX[i] = (i / 2) & 1 ? odd : even;
 	for (i = 0; i < BOXES; i++) {
 		struct box *b = &boxes[i];
 
@@ -326,14 +331,12 @@ static SpriteSize shape(const struct box *b)
 			     SpriteSize_32x8;
 }
 
-static int put(int j, int x, int y, SpriteSize size, u16 *gfx, bool panel)
+static int put(int j, int x, int y, SpriteSize size, u16 *gfx)
 {
 	if (j > LAST_OAM)
 		return j;
 	oamSet(&oamMain, j, x, y, 0, PAL, size, SpriteColorFormat_16Color,
 	       gfx, -1, false, false, false, false, false);
-	if (panel)
-		oamSetBlendMode(&oamMain, j, SpriteMode_Blended);
 	return j + 1;
 }
 
@@ -353,8 +356,7 @@ void hud_draw(void)
 			for (k = 0; k < n; k++)
 				j = put(j, b->x + b->sw * k, b->y, shape(b),
 					pass ? PANEL_GFX :
-					       b->gfx + k * b->sw * b->sh / 4,
-					pass);
+					       b->gfx + k * b->sw * b->sh / 4);
 		}
 	}
 	for (; j <= LAST_OAM; j++)

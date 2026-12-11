@@ -46,10 +46,13 @@
 #define ENTRY2 4
 #define ENTRY3 8
 /*
- * Slots of 4 KB, enough for 64 x 64 in 256 colours. The last holds the
- * player's ghost: the pixels the map hides, drawn see-through on top.
+ * Slots of 4 KB, enough for 64 x 64 in 256 colours: SHOWN for the
+ * characters, FX_SLOTS (six 64 x 64 cells of 16 colours) lent to the
+ * effects (fx.c), and the last for the player's ghost: the pixels the
+ * map hides, drawn every other one on top.
  */
-#define SHOWN 15
+#define SHOWN 12
+#define FX_SLOTS 3
 /* the OAM entries characters take, the nearest first: up to two each */
 #define CHAR_OAM (SHOWN * WIDEST)
 #define GHOST_SLOT 15
@@ -487,10 +490,10 @@ static void mask(uint16_t *tiles, uint16_t *hid, const struct npc *n,
 				continue;
 			if (covered(d, mx, my)) {
 				/*
-				 * the others show through what hides them as
-				 * every other pixel, which reads as see-through
+				 * what hides a character lets every other pixel
+				 * show, which reads as see-through
 				 */
-				if (!hid && ((mx + my) & 1))
+				if ((mx + my) & 1)
 					continue;
 				if (hid) {
 					to = hid;
@@ -525,10 +528,10 @@ static void mask8(uint8_t *tiles, uint8_t *hid, const struct npc *n,
 				continue;
 			if (covered(d, mx, my)) {
 				/*
-				 * the others show through what hides them as
-				 * every other pixel, which reads as see-through
+				 * what hides a character lets every other pixel
+				 * show, which reads as see-through
 				 */
-				if (!hid && ((mx + my) & 1))
+				if ((mx + my) & 1)
 					continue;
 				if (hid) {
 					to = hid;
@@ -813,7 +816,6 @@ void npc_draw(int x, int y, int zoom, bool remask)
 		oamClearSprite(&oamMain, o);
 	if (ghost_n && ghost_any) {
 		place(GHOST_OAM, ghost_k, GHOST_SLOT, ghost_n, 0, x, y, zoom);
-		oamSetBlendMode(&oamMain, GHOST_OAM, SpriteMode_Blended);
 	} else {
 		oamClearSprite(&oamMain, GHOST_OAM);
 	}
@@ -861,6 +863,12 @@ const char *npc_near(int x, int y, int reach)
 		}
 	}
 	return best;
+}
+
+uint16_t *npc_fx_cell(int k)
+{
+	return k >= 0 && k < 2 * FX_SLOTS ? SLOT_GFX(SHOWN) + k * (FRAME / 4) :
+					    NULL;
 }
 
 void npc_ghost(uint32_t id)

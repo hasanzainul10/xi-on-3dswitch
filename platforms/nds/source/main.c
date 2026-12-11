@@ -35,6 +35,7 @@
 #include "mapview.h"
 #include "move.h"
 #include "net.h"
+#include "fx.h"
 #include "menu.h"
 #include "music.h"
 #include "sound.h"
@@ -484,17 +485,38 @@ static int room_for(const int32_t at[3])
 	return room;
 }
 
+/*
+ * Offline, the viewer plays these effects in turn, every DEMO_MS, from
+ * a little left of the view's middle to it, to see them
+ */
+#define DEMO_MS 4000
+#define DEMO_FROM 48
+#define DEMOS 4
+static const int demo[DEMOS] = { 959, 144, 1, 280 };
+
+static void demo_effects(int cx, int cy)
+{
+	static uint64_t next;
+	static unsigned int k;
+
+	if (xi_ms() < next)
+		return;
+	next = xi_ms() + DEMO_MS;
+	fx_play(demo[k++ % DEMOS], 0, 0, cx - DEMO_FROM, cy, cx, cy);
+}
+
 /* How dark all but the room is, 0 to 16 */
 static int dark;
 
 /*
  * Writes the darkening to the hardware in the vertical blank: the map
  * layer fades, and the room (layer 3) and the sprites do not. The
- * player's ghost (npc.h) is blended over the map's two layers.
+ * semi-transparent sprites, the effects' glow (fx.h), are added to the
+ * map's two layers.
  */
 static void shade_vblank(void)
 {
-	REG_BLDALPHA = BLDALPHA_EVA(8) | BLDALPHA_EVB(8);
+	REG_BLDALPHA = BLDALPHA_EVA(16) | BLDALPHA_EVB(16);
 	REG_BLDCNT = BLEND_FADE_BLACK | BLEND_SRC_BG2 | BLEND_SRC_BACKDROP |
 		     BLEND_DST_BG2 | BLEND_DST_BG3;
 	REG_BLDY = BLDY_EVY(dark);
@@ -834,6 +856,9 @@ int main(void)
 		changed |= map_view(x, y, zoom);
 		step_to(8);
 		npc_draw(x, y, zoom, changed);
+		if (!z)
+			demo_effects(cx, cy);
+		fx_draw(z && z->logged_in ? z : NULL, x, y);
 		step_to(9);
 		if (!z)
 			draw_cross();

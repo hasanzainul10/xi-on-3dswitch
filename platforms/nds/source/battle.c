@@ -17,6 +17,7 @@
 #include "data.h"
 #include "hud.h"
 #include "motion.h"
+#include "fx.h"
 #include "page.h"
 #include "sound.h"
 
@@ -276,6 +277,11 @@ static void actions(struct xi_zone *z)
 			sound_heard(z, a->actor, SOUND_ATTACKS);
 		if (a->target && (hit || deals_damage(a->message)))
 			sound_heard(z, a->target, SOUND_IS_HIT);
+		/* a spell, skill, ability, item or move done: its effect */
+		if (a->anim && !a->later && a->target &&
+		    ((a->category >= 3 && a->category <= 6) ||
+		     a->category == 11 || a->category >= 13))
+			fx_play(a->anim, a->actor, a->target, 0, 0, 0, 0);
 		if (a->category == 4 && a->actor == self_id() &&
 		    a->arg < 0x10000)
 			spell_cast((u16)a->arg);

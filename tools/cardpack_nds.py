@@ -10,8 +10,10 @@ an index it keeps in memory (platforms/nds/source/pak.c).
 
 The folders packed: each zone's map pieces (maps/<zone>), the gear
 layers (g/<race>/<slot>), the monsters' sprites (m), the NPCs'
-(npc/<race>) and the sound effects (se, tools/sfx_nds.py). npcs.bin is left in its folder, as the client reads it a
-piece at a time. So are any two files whose names hash the same.
+(npc/<race>), the sound effects (se, tools/sfx_nds.py) and the
+spells' effects (fx, tools/vfx_nds.py). npcs.bin is left in its folder,
+as the client reads it a piece at a time. So are any two files whose
+names hash the same.
 
 A pack: "XNPK", how many files (u32), then each file's entry, sorted by
 name hash: the hash (FNV-1a of its name, u32), where it starts and how
@@ -26,7 +28,7 @@ import glob
 import os
 import struct
 
-FOLDERS = ('maps/*', 'g/*/*', 'm', 'npc/*', 'se')
+FOLDERS = ('maps/*', 'g/*/*', 'm', 'npc/*', 'se', 'fx')
 LEFT_OUT = {'npcs.bin'}
 
 

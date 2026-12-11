@@ -81,4 +81,14 @@ const char *npc_near(int x, int y, int reach);
  */
 void npc_ghost(uint32_t id);
 
+/*
+ * The VRAM of effect cell k (0 to NPC_FX_CELLS - 1): 64 x 64 in 16
+ * colours, lent to fx.c. NULL past the last.
+ */
+#define NPC_FX_CELLS 6
+uint16_t *npc_fx_cell(int k);
+
+/* the OAM entries after the characters', for the effects' cells */
+#define NPC_FX_OAM 24
+
 #endif

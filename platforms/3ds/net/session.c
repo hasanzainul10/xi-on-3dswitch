@@ -7,6 +7,7 @@
 #include <3ds.h>
 
 #include "account.h"
+#include "local.h"
 #include "session.h"
 #include "xifo.h"
 #include "xinet_sock.h"
@@ -309,6 +310,46 @@ int net_profile_versions(struct net_profile *p)
 	return 1;
 }
 
+/*
+ * Signs in to the offline server inside this app (local.h) with the local
+ * account, made on the server the first time
+ */
+static int local_signin(struct xi_login *l, const struct net_settings *s,
+			const char *path, char *err, size_t errn)
+{
+	char user[64] = { 0 }, password[64] = { 0 };
+	struct xi_server server;
+	int ok;
+
+	if (!local_account(path, user, sizeof(user), password,
+			   sizeof(password))) {
+		snprintf(err, errn, "the offline account cannot be kept");
+		return 0;
+	}
+	memset(&server, 0, sizeof(server));
+	local_address(&server);
+	memcpy(server.loader, s->loader, sizeof(server.loader));
+	snprintf(server.client_version, sizeof(server.client_version), "%s",
+		 s->version);
+
+	memset(l, 0, sizeof(*l));
+	l->server = server;
+	ok = xi_signin(l, user, password, err, errn);
+	if (!ok && strstr(err, "invalid name or password") &&
+	    xi_create_account(&server, user, password, err, errn)) {
+		memset(l, 0, sizeof(*l));
+		l->server = server;
+		ok = xi_signin(l, user, password, err, errn);
+	}
+	memset(g_password, 0, sizeof(g_password));
+	if (ok) {
+		snprintf(g_user, sizeof(g_user), "%s", user);
+		snprintf(g_password, sizeof(g_password), "%s", password);
+	}
+	memset(password, 0, sizeof(password));
+	return ok;
+}
+
 int net_signin(struct xi_login *l, const struct net_profile *p, int k,
 	       char *err, size_t errn)
 {
@@ -325,6 +366,8 @@ int net_signin(struct xi_login *l, const struct net_profile *p, int k,
 		memcpy(s.loader, p->loader, sizeof(s.loader));
 	xi_tls_pin(p->pin);
 	net_account_path(k, path, sizeof(path));
+	if (!strcmp(s.server, LOCAL_SERVER))
+		return local_signin(l, &s, path, err, errn);
 	/* none here, or sealed to another console (an emulator's): ask */
 	typed = !account_load(path, user, sizeof(user), password,
 			      sizeof(password));

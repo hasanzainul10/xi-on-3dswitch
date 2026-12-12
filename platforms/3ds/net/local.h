@@ -1,0 +1,46 @@
+/*
+ * The offline server inside the 3DS app, for "Play offline": LandSandBoat
+ * built for the 3DS (the xilocal library of the xi3ds-lsb fork, linked
+ * only by tools/build_3ds.py's offline CIA). Without it, local_available()
+ * is 0 and Play offline opens the viewer as before.
+ *
+ * The servers run on their own threads from LOCAL_DIR and listen on
+ * 127.0.0.1: auth 57231, data 57230, view 57001; their lobby speaks no TLS.
+ * A profile whose server is LOCAL_SERVER signs in to them.
+ */
+#pragma once
+
+#include "xinet.h"
+
+#define LOCAL_DIR "sdmc:/3ds/xiserver"
+#define LOCAL_SERVER "local"
+
+/*
+ * The server's own functions (xilocal.h, of the xi3ds-lsb fork). Only
+ * local.c calls them, through the local_ functions below.
+ */
+int xi_local_start(const char *dir);
+int xi_local_state(void);
+const char *xi_local_status(void);
+
+/* Whether this build has the server and the card has its data. */
+int local_available(void);
+
+/* Starts the servers: 1, or 0 when they cannot start. */
+int local_start(void);
+
+/* 1 when they are ready, 0 while they start, -1 when they stopped. */
+int local_state(void);
+
+/* What they are doing, a line for the screen. */
+const char *local_status(void);
+
+/* The offline server's address and ports. */
+void local_address(struct xi_server *s);
+
+/*
+ * The local account's name and password: the ones kept in path, or new
+ * ones, kept there. 1, or 0 when none can be kept.
+ */
+int local_account(const char *path, char *user, size_t usern, char *password,
+		  size_t passwordn);

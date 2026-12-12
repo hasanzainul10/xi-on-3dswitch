@@ -62,6 +62,11 @@ struct xi_server {
 	int loader[3];
 	/* the game's version, as patch.ver carries it ("30251226_0") */
 	char client_version[16];
+	/*
+	 * no TLS on any port: the offline server inside this program
+	 * (local.h), whose bytes never leave it
+	 */
+	int plain;
 };
 
 struct xi_character {
@@ -92,6 +97,12 @@ struct xi_login {
 };
 
 /* Signs in and lists the characters, if any; 1, or 0 with a message */
+/*
+ * Makes an account on the server (the lobby's create command): 1, or 0
+ * with a message in err ("taken" when the name is in use).
+ */
+int xi_create_account(const struct xi_server *s, const char *user,
+		      const char *password, char *err, size_t errn);
 int xi_signin(struct xi_login *l, const char *user, const char *password,
 	      char *err, size_t errn);
 /* Picks a character; 1, or 0 with a message */
@@ -895,6 +906,8 @@ struct xi_zone {
 	struct xi_entity entity[XI_ENTITIES];
 	/* packets the server sent, and those our key could not open */
 	uint32_t received, unreadable;
+	/* the sizes of the last unreadable packet and of the largest read */
+	uint32_t unreadable_size, largest_read;
 	/* the largest packet, and the reads that failed and their error */
 	uint32_t largest, recv_failed;
 	int recv_error;

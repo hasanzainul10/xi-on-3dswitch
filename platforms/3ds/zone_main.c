@@ -54,6 +54,7 @@
 #include "homepoint.h"
 #include "net/account.h"
 #include "net/json.h"
+#include "net/local.h"
 #include "net/session.h"
 #include "iolock.h"
 #include "hotbar.h"
@@ -96,7 +97,12 @@
  * memory, for the GPU, the zone's textures and the cells near (as many
  * as fit) and the characters' meshes
  */
+#ifdef XI_LOCAL_SERVER
+/* the offline server (net/local.h) shares the heap: 80 MB more */
+u32 __ctru_heap_size = 100u << 20;
+#else
 u32 __ctru_heap_size = 20u << 20;
+#endif
 u32 __ctru_linear_heap_size = 40u << 20;
 
 static unsigned long heap_free_kb(void)
@@ -11872,8 +11878,11 @@ static void net_frame(float dt)
 	/* until the zone answers: what comes, and what our key opens */
 	if (!g_zone.logged_in && osGetTime() - g_waited >= 2000) {
 		g_waited = osGetTime();
-		log_line("waiting: %lu packets, %lu unreadable, %lu not sent\n",
-			 g_zone.received, g_zone.unreadable, g_zone.not_sent);
+		log_line(
+			"waiting: %lu in, %lu bad (last %lu B, top %lu B), %lu out\n",
+			g_zone.received, g_zone.unreadable,
+			(unsigned long)g_zone.unreadable_size,
+			(unsigned long)g_zone.largest_read, g_zone.not_sent);
 	}
 	if (g_zone.logged_in &&
 	    ((int)g_zone.zone != g_pack_zone || g_zone.mog_room != g_pack_room))
@@ -28621,12 +28630,63 @@ static void title_sign_in(void)
 	}
 }
 
+/*
+ * Play offline with the offline server inside this app (net/local.h):
+ * starts it, shows what it does until it is ready, and signs in with the
+ * offline profile, made the first time.
+ */
+static void title_offline(void)
+{
+	char doing[160];
+	int k;
+
+	for (k = 0; k < g_nprofiles; ++k)
+		if (!strcmp(g_profiles[k].server, LOCAL_SERVER))
+			break;
+	if (k == g_nprofiles) {
+		if (g_nprofiles == NET_PROFILES) {
+			snprintf(g_title_said, sizeof(g_title_said), "%s",
+				 "Forget a profile to make room for offline.");
+			return;
+		}
+		memset(&g_profiles[k], 0, sizeof(g_profiles[k]));
+		snprintf(g_profiles[k].label, sizeof(g_profiles[k].label),
+			 "Offline (this 3DS)");
+		snprintf(g_profiles[k].server, sizeof(g_profiles[k].server),
+			 "%s", LOCAL_SERVER);
+		++g_nprofiles;
+		net_profiles_save(g_profiles, g_nprofiles);
+	}
+
+	if (!net_ready()) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "The 3DS's network did not start.");
+		return;
+	}
+	local_start();
+	while (local_state() == 0 && aptMainLoop()) {
+		snprintf(doing, sizeof(doing), "Starting the offline world: %s",
+			 local_status());
+		title_draw(doing);
+	}
+	if (local_state() < 0) {
+		snprintf(g_title_said, sizeof(g_title_said),
+			 "The offline world stopped: %s", local_status());
+		return;
+	}
+	g_title_at = k;
+	title_sign_in();
+}
+
 /* the profiles page: 0 to play offline, -1 to go on */
 static int title_profiles(u32 down)
 {
 	if (down & KEY_A)
 		g_title_good = 0;
-	if (down & KEY_A && g_title_at < g_nprofiles) {
+	if (down & KEY_A && g_title_at < g_nprofiles &&
+	    !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER)) {
+		title_offline();
+	} else if (down & KEY_A && g_title_at < g_nprofiles) {
 		title_sign_in();
 	} else if (down & KEY_A && g_title_at == g_nprofiles) {
 		struct net_profile p;
@@ -28637,6 +28697,8 @@ static int title_profiles(u32 down)
 		}
 	} else if (down & KEY_A && g_title_at == g_nprofiles + 1) {
 		title_scan();
+	} else if (down & KEY_A && local_available()) {
+		title_offline();
 	} else if (down & KEY_A) {
 		return 0;
 	} else if (down & KEY_X && g_title_at < g_nprofiles &&

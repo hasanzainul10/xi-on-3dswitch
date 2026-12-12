@@ -385,15 +385,16 @@ static void log_parts(void)
 	static const char *const name[PARTS] = { "ours", "loop", "walk",
 						 "gait", "add" };
 	char line[120];
-	int i, n = 0, begun, dropped;
+	int i, n = 0, begun, dropped, behind;
 
 	for (i = 0; i < PARTS; i++)
 		n += snprintf(line + n, sizeof(line) - n, " %s:%lu", name[i],
 			      (unsigned long)(part_lines[i] * 635 / 10000));
 	log_line("characters ms:%s, %lu handled\n", line,
 		 (unsigned long)parts_chars);
-	map_loads(&begun, &dropped);
-	log_line("map chunks: %d loaded, %d given up\n", begun, dropped);
+	map_loads(&begun, &dropped, &behind);
+	log_line("map chunks: %d loaded, %d given up, %d frames behind\n",
+		 begun, dropped, behind);
 	memset(part_lines, 0, sizeof(part_lines));
 	parts_chars = 0;
 }

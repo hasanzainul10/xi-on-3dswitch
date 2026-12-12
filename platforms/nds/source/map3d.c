@@ -35,11 +35,15 @@
 #define GHOST_ID 4
 /* chunks loaded at once, and how far past the screen a chunk is drawn */
 #define CACHE 32
+/* a list's pieces at most, SEGMENT pixels square (tools/mesh_nds.py) */
+#define PIECES 16
 #define MARGIN 128
 /* how far in front of and behind the view's middle the camera sees */
 #define DEPTH_RANGE 4096
 /* how far behind the camera's nearest a sprite in front is drawn */
 #define FRONT_GAP 256
+/* GXSTAT: the geometry engine is running commands */
+#define GE_BUSY (1u << 27)
 /*
  * texture memory, banks A to D in LCD mode: the map's textures fill A to
  * C, and D is the characters' (npc.c)
@@ -87,6 +91,9 @@ static uint16_t here[CELLS * CELLS];
 static bool here_roofed;
 /* whether the roofs are drawn, and frames since the player left them */
 static bool roofs = true;
+/* the frame is left out, as the geometry engine is behind; how often */
+static bool behind;
+static uint32_t skipped;
 static int out_from_under;
 /* the player's depth, the middle of what the camera sees */
 static int32_t player_depth;
@@ -94,10 +101,18 @@ static bool have_player;
 static uint32_t lists_at;
 static bool on;
 /* a loaded list, and the frame it was last drawn in */
+/* a list's pieces: each its own list, and what it covers in map pixels */
+struct piece {
+	const uint32_t *list;
+	int32_t box[4];
+};
+
 static struct {
 	int e;
 	uint32_t *list;
 	uint32_t drawn;
+	int npieces;
+	struct piece pieces[PIECES];
 } cache[CACHE];
 static uint32_t frame;
 /* the last view's corner and middle depth, which sprites are drawn by */
@@ -260,7 +275,7 @@ int map3d_open(const char *dir)
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
 	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 5) {
+	    s16_at(head + 4) != 6) {
 		if (file)
 			fclose(file);
 		file = NULL;
@@ -371,16 +386,59 @@ static int cached(int e)
 	return -1;
 }
 
+/*
+ * Finds a loaded list's pieces: how many, then each one's box (4 x s16,
+ * pixels from the chunk's middle) and its own list. False if they do
+ * not fit what was loaded.
+ */
+static bool find_pieces(int c, const struct entry *e, const uint32_t *list)
+{
+	uint32_t words = e->whole / 4, at = 1;
+	int mid_x = e->col * CHUNK + CHUNK / 2;
+	int mid_y = e->row * CHUNK + CHUNK / 2;
+	int k, n = words ? (int)list[0] : 0;
+
+	if (n > PIECES)
+		return false;
+	for (k = 0; k < n; k++) {
+		struct piece *p = &cache[c].pieces[k];
+		const int16_t *box = (const int16_t *)&list[at];
+
+		if (at + 3 > words || at + 3 + list[at + 2] > words)
+			return false;
+		p->box[0] = mid_x + box[0];
+		p->box[1] = mid_y + box[1];
+		p->box[2] = mid_x + box[2];
+		p->box[3] = mid_y + box[3];
+		p->list = &list[at + 2];
+		at += 3 + list[at + 2];
+	}
+	cache[c].npieces = n;
+	return true;
+}
+
+/* Whether a box covers any of the screen from (x, y). */
+static bool on_screen(const int32_t *b, int x, int y)
+{
+	return b[2] >= x && b[0] < x + SCREEN_WIDTH && b[3] >= y &&
+	       b[1] < y + SCREEN_HEIGHT;
+}
+
 static void draw(int c, int x, int y, int32_t depth)
 {
 	const struct entry *e = &entries[cache[c].e];
+	int k;
 
 	glPushMatrix();
 	glTranslatef32(inttof32(e->col * CHUNK + CHUNK / 2 - x),
 		       inttof32(e->row * CHUNK + CHUNK / 2 - y),
 		       inttof32(depth - e->depth));
 	glScalef32(inttof32(256), inttof32(256), inttof32(-256));
-	glCallList(cache[c].list);
+	/* the geometry engine is slow: only the pieces on screen */
+	for (k = 0; k < cache[c].npieces; k++) {
+		if (on_screen(cache[c].pieces[k].box, x, y))
+			glCallList(cache[c].pieces[k].list);
+	}
 	glPopMatrix(1);
 	cache[c].drawn = frame;
 }
@@ -397,6 +455,16 @@ void map3d_view(int x, int y)
 		return;
 	frame++;
 	wanted = -1;
+	/*
+	 * the geometry engine still waiting to swap the last frame: once one
+	 * frame is late, each next one would wait a frame for the FIFO, so
+	 * this one is left out and the engine catches up
+	 */
+	behind = GFX_STATUS & GE_BUSY;
+	if (behind) {
+		skipped++;
+		return;
+	}
 	/*
 	 * the camera sees DEPTH_RANGE either side of the player, or without
 	 * one, of the chunk nearest the view's middle
@@ -517,9 +585,17 @@ void map3d_player(int x, int y, int32_t depth)
 	}
 }
 
+uint32_t map3d_behind(void)
+{
+	uint32_t n = skipped;
+
+	skipped = 0;
+	return n;
+}
+
 void map3d_flush(void)
 {
-	if (on)
+	if (on && !behind)
 		glFlush(0);
 }
 
@@ -534,7 +610,7 @@ void map3d_sprite(const struct map3d_sprite *s)
 	int u0 = s->flip ? s->w : 0, u1 = s->flip ? 0 : s->w;
 	int i;
 
-	if (!on)
+	if (!on || behind)
 		return;
 	glPushMatrix();
 	if (s->front)
@@ -593,7 +669,8 @@ bool map3d_work(void)
 	list = malloc(e->whole);
 	if (packed && list && !read_at(lists_at + e->at, e->n, packed) &&
 	    lz11_size(packed, e->n) == e->whole &&
-	    !lz11_decode(packed, e->n, (uint8_t *)list)) {
+	    !lz11_decode(packed, e->n, (uint8_t *)list) &&
+	    find_pieces(c, e, list)) {
 		DC_FlushRange(list, e->whole);
 		cache[c].list = list;
 		cache[c].e = wanted;

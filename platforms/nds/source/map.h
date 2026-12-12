@@ -29,8 +29,11 @@ bool map_view(int x, int y, int zoom);
  */
 void map_work(void);
 
-/* The chunk loads begun and given up unfinished since the last call. */
-void map_loads(int *begun, int *dropped);
+/*
+ * The chunk loads begun and given up unfinished since the last call,
+ * and the 3D frames left out as the geometry engine was behind.
+ */
+void map_loads(int *begun, int *dropped, int *behind);
 
 /*
  * Writes the scale and scroll map_view() set to the display. Call it in

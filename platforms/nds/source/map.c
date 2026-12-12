@@ -412,10 +412,11 @@ static struct {
 /* chunk loads begun, and given up before they were done */
 static int loads_begun, loads_dropped;
 
-void map_loads(int *begun, int *dropped)
+void map_loads(int *begun, int *dropped, int *behind)
 {
 	*begun = loads_begun;
 	*dropped = loads_dropped;
+	*behind = (int)map3d_behind();
 	loads_begun = loads_dropped = 0;
 }
 

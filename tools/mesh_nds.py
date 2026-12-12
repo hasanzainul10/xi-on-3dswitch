@@ -23,7 +23,7 @@ that the client sends with glCallList(). Its map's pixel (0, 0) is the
 corner of what it shows, as the 2D map's origin is.
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 5), how many views (u16), how many textures
+  "XN3D", version (u16, 6), how many views (u16), how many textures
   (u16), the scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes
   (u32), a place to stand (3 x s32, 1/256 yalm: the walkable square
   nearest the middle of them), 0 (u32), then the textures, each a DS direct colour picture (BGR555
@@ -39,8 +39,9 @@ corner of what it shows, as the 2D map's origin is.
     camera's forward), where its list starts past the view's chunks
     (u32), its bytes packed (u32) and unpacked (u32), its kind (u32:
     GROUND or ROOF)
-  then that view's lists, LZ11 (tools/lz11.py). Unpacked, a list is its
-  length in words (u32), then the words. Then its chunks with roofs, by
+  then that view's lists, LZ11 (tools/lz11.py). Unpacked, a list is
+  how many pieces it has (u32), then each piece (segments()): its box
+  and its own list, its length in words (u32) then the words. Then its chunks with roofs, by
   row then column: first each one's column and row (s16 each), then
   each one's least roof depth (s32, pixels), then for each ROOF_CELL
   square cell, row by row, how much deeper than that the nearest roof
@@ -77,6 +78,8 @@ TEXTURE_SMALLEST, TEXTURE_LARGEST = 8, 256
 # they all fit
 TEXTURE_SHRINK = 2
 CHUNK = 256
+# a chunk's list is pieces this many pixels square, sent on their own
+SEGMENT = 64
 # where roofs show is kept a cell of this many pixels a side, with the
 # nearest one's depth
 ROOF_CELL = 16
@@ -431,6 +434,29 @@ def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
     return struct.pack('<I', len(out)) + out.astype('<u4').tobytes()
 
 
+def segments(tris, place, attrs, params, sizes):
+    """A chunk's list as SEGMENT square pieces, by each triangle's middle,
+    so the client sends the geometry engine only those on screen: how
+    many (u32), then each one's box (4 x s16: left, top, right, bottom,
+    pixels from the chunk's middle) and its list."""
+    uv, colours, alpha31, tex = attrs
+    mid = place[..., :2].mean(axis=1) / VERTEX_UNIT + CHUNK // 2
+    piece = (np.clip(mid[:, 1] // SEGMENT, 0, CHUNK // SEGMENT - 1) *
+             (CHUNK // SEGMENT) +
+             np.clip(mid[:, 0] // SEGMENT, 0, CHUNK // SEGMENT - 1))
+    out = []
+    for k in np.unique(piece):
+        mine = piece == k
+        t, pl = tris[mine], place[mine]
+        lo = np.floor(pl[..., :2].min(axis=(0, 1)) / VERTEX_UNIT) - 1
+        hi = np.ceil(pl[..., :2].max(axis=(0, 1)) / VERTEX_UNIT) + 1
+        out.append(struct.pack('<4h', int(lo[0]), int(lo[1]), int(hi[0]),
+                               int(hi[1])) +
+                   chunk_list(t, pl, uv[t], colours[t], alpha31[t], tex[t],
+                              params, sizes))
+    return struct.pack('<I', len(out)) + b''.join(out)
+
+
 def view_lists(kept, cover, turn, pitch, scale, params, sizes):
     """One view's axes, origin, chunks (column, row, depth, kind, packed
     list, its unpacked size each) and roof cover ({(column, row): bits})."""
@@ -460,8 +486,8 @@ def view_lists(kept, cover, turn, pitch, scale, params, sizes):
         fits = np.abs(place).max(axis=(1, 2)) <= VERTEX_MOST
         dropped += int((~fits).sum())
         tris, place = tris[fits], place[fits]
-        data = chunk_list(tris, place, uv[tris], colours[tris],
-                          alpha31[tris], tex[tris], params, sizes)
+        data = segments(tris, place, (uv, colours, alpha31, tex), params,
+                        sizes)
         chunks.append((column, row, depth, int(kind), lz11.compress(data),
                        len(data)))
     roofs = {}
@@ -587,7 +613,7 @@ def main(argv=None):
 
 
 def write_mesh(out, scale, blob, ntex, views, start):
-    head = struct.pack('<4sHHHHI3i4x', b'XN3D', 5, len(views), ntex,
+    head = struct.pack('<4sHHHHI3i4x', b'XN3D', 6, len(views), ntex,
                        fixed8(scale), len(blob), *start)
     at = len(head) + len(blob) + VIEW_HEAD * len(views)
     view_heads, bodies = [], []

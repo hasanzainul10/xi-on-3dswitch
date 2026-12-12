@@ -759,6 +759,7 @@ int main(void)
 			zone = OFFLINE_ZONE;
 		open_zone(zone);
 		music_play(OFFLINE_MUSIC);
+		npc_ghost(OFFLINE_SELF);
 		/*
 		 * by the first listed NPC where the map is drawn, else where
 		 * the 3D map says to stand

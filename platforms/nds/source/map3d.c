@@ -38,6 +38,8 @@
 #define MARGIN 128
 /* how far in front of and behind the view's middle the camera sees */
 #define DEPTH_RANGE 4096
+/* how far behind the camera's nearest a sprite in front is drawn */
+#define FRONT_GAP 256
 /*
  * texture memory, banks A to D in LCD mode: the map's textures fill A to
  * C, and D is the characters' (npc.c)
@@ -535,6 +537,8 @@ void map3d_sprite(const struct map3d_sprite *s)
 	if (!on)
 		return;
 	glPushMatrix();
+	if (s->front)
+		glTranslatef32(0, 0, inttof32(DEPTH_RANGE - FRONT_GAP));
 	glScalef32(inttof32(256), inttof32(256), inttof32(-256));
 	GFX_POLY_FORMAT = POLY_ALPHA(s->alpha) | POLY_CULL_NONE |
 			  POLY_ID(s->alpha == 31 ? SPRITE_ID : GHOST_ID);

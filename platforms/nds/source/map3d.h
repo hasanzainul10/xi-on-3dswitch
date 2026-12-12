@@ -72,6 +72,8 @@ struct map3d_sprite {
 	uint32_t texture, palette;
 	bool flip;
 	int alpha;
+	/* drawn in front of everything, as near as the camera sees */
+	bool front;
 };
 
 /* Draws s in the frame map3d_view() began, by its view. */

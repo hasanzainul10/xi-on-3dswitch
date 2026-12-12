@@ -84,12 +84,12 @@
 /*
  * With a 3D map, each slot's picture is a 256-colour texture in bank D,
  * texture slot 3, a 128 x 64 one's room each, its palette at its slot in
- * bank F. The player's see-through copy is drawn this much nearer.
+ * bank F. The player's see-through copy is drawn in front of all, this
+ * faint, so what hides them lets them show through.
  */
 #define TEX_BASE 0x60000
 #define TEX_SLOT (SIZE * SIZE * WIDEST)
 #define TEX_256 4
-#define GHOST_NEARER 1024
 #define GHOST_ALPHA 10
 /*
  * How much nearer each sprite row above the feet is, in 1/256 of 1/16
@@ -637,7 +637,7 @@ static void stand(int slot, const struct npc *n, bool ghostly)
 		.w = w,
 		.h = SIZE,
 		.feet = n->feet,
-		.depth = n->depth - SLACK - (ghostly ? GHOST_NEARER : 0),
+		.depth = n->depth - SLACK,
 		.rise = ROW_NEARER,
 		.fall = FLOOR_NEARER,
 		.texture = (TEX_BASE + slot * TEX_SLOT) >> 3 |
@@ -646,6 +646,7 @@ static void stand(int slot, const struct npc *n, bool ghostly)
 		.palette = slot * 256 * 2 / 16,
 		.flip = n->facing >= DRAWN,
 		.alpha = ghostly ? GHOST_ALPHA : 31,
+		.front = ghostly,
 	};
 
 	map3d_sprite(&s);

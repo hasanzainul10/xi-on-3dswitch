@@ -4,7 +4,7 @@
       [--image <FFXiMain>]
 
 The game does not walk on the zone's drawn model. Its zone file (100 +
-the zone, or 83800 + zone - 256) has a ZoneDef chunk (type 0x1C) holding
+the zone, or 83635 + the zone from 256) has a ZoneDef chunk (type 0x1C) holding
 an invisible triangle mesh, and the client moves a sphere for the body
 against it: standing on what is under it, stopped by what it runs into.
 
@@ -15,10 +15,11 @@ the first 16 bytes of each of the nodes after +0x20 (0x64 bytes each)
 are xor'd with 0x55.
 
 Then, as LandSandBoat's navmesh builder and xi-tools read it: the first
-non-zero word from +8 points at the collision's head, whose word at
-+0x10 points at a grid of words, (+0x0C) * 10 by (+0x0D) * 10 of them.
-A grid word points at a list ending in a zero: a word of where it is,
-then pairs of a transform (16 floats, column-major, to world) and a
+non-zero word from +8 points at the collision's head, whose words at
++0x0C and +0x10 bound the lists a grid of cells points at, one after
+another, read here in turn (some zones' grids, Port Jeuno's, point
+elsewhere). A list ends in a zero: a word of where it is, then pairs of
+a transform (16 floats, column-major, to world) and a
 mesh. A mesh is where its vertices are (3 floats each), its normals and
 its triangles, the triangles' count (16 bits) and flags (16 bits, 1:
 the camera sees through its walls). The transform's word at +0xA4
@@ -66,6 +67,9 @@ KEY_SIG = bytes([0xE2, 0xE5, 0x06, 0xA9, 0xED, 0x26, 0xF4, 0x42,
 CELL = 16.0
 UNIT = 32.0
 MAGIC = b'XC3C0002'
+# no zone reaches this far (yalms): a mesh placed farther, as one of
+# Ceizak Battlegrounds' is, millions away, is left out
+FAR = 8192
 ZONES = 300
 # The Mog House rooms' files: 100 + the room for the towns' rooms
 ROOM_FILES = {room: 100 + room for room in
@@ -148,26 +152,24 @@ def triangles(b):
     head = word(b, at)
     if not 0 < head < len(b):
         return []
-    grid = word(b, head + 0x10)
-    if not 0 < grid < len(b):
+    start, end = word(b, head + 0x0C), word(b, head + 0x10)
+    if not 0 < start < end <= len(b):
         return []
-    width, height = b[0x0C] * 10, b[0x0D] * 10
-    placed, out = set(), []
-    for cell in range(width * height):
-        at = word(b, grid + 4 * cell)
-        if not 0 < at < len(b):
-            continue
+    placed, out, at = set(), [], start
+    while at < end:
         entry = []
-        while word(b, at):
+        while at < end and word(b, at):
             entry.append(word(b, at))
             at += 4
+        at += 4
         for k in range(1, len(entry) - 1, 2):
             pair = (entry[k], entry[k + 1])
             if pair in placed or not all(0 < v < len(b) for v in pair):
                 continue
             placed.add(pair)
             out += mesh_triangles(b, *pair)
-    return out
+    return [t for t in out
+            if all(abs(v) < FAR for point in t[0] for v in point)]
 
 
 def write(path, tris):
@@ -207,7 +209,7 @@ def write(path, tris):
 
 
 def zone_file(files, zone):
-    return files.path(100 + zone if zone < 256 else 83800 + zone - 256)
+    return files.path(100 + zone if zone < 256 else 83635 + zone)
 
 
 def main():

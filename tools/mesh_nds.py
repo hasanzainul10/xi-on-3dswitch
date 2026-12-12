@@ -41,8 +41,9 @@ corner of what it shows, as the 2D map's origin is.
     GROUND or ROOF)
   then that view's lists, LZ11 (tools/lz11.py). Unpacked, a list is
   how many pieces it has (u32), then each piece (segments()): its box
-  and its own list, its length in words (u32) then the words. Then its chunks with roofs, by
-  row then column: first each one's column and row (s16 each), then
+  and its own list, its length in words (u32) then the words. Then its
+  chunks with roofs, by row then column: first each one's column and
+  row (s16 each), then
   each one's least roof depth (s32, pixels), then for each ROOF_CELL
   square cell, row by row, how much deeper than that the nearest roof
   in it is (u16), NO_ROOF where none shows.

@@ -225,6 +225,9 @@ def seen_triangles(corners, blended, basis, scale, roof=None):
     groups = [np.flatnonzero(~blended), np.flatnonzero(blended)]
     arrays = []
     for order in groups:
+        if not len(order):
+            arrays.append(None)
+            continue
         vbo = ctx.buffer(corners[order].astype('f4').tobytes())
         arrays.append(ctx.vertex_array(prog, [(vbo, '3f', 'place')]))
     seen = np.zeros(len(corners), bool)

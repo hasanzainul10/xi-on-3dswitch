@@ -45,12 +45,27 @@ void map3d_close(void);
 void map3d_view(int x, int y, int zoom);
 
 /*
- * Where the player stands (1/256 yalm) and their depth. Indoors, in a
- * room or a dungeon, the camera sees only a little way in front of
- * them, which cuts away the walls between, and the roofs over them are
- * left out.
+ * Where the player stands (1/256 yalm). Under a roof, in a room or a
+ * dungeon, the camera comes down and in under it, and what is nearer
+ * than it is left out. True while the camera's pitch changes: then
+ * map3d_camera()'s axes have changed.
  */
-void map3d_player(const int32_t pos[3], int32_t depth);
+bool map3d_player(const int32_t pos[3]);
+
+/*
+ * How far up to move the view (map pixels, at zoom 256 for 1) so the
+ * player stands low on the screen, with the ground in front of the
+ * camera under them: 0 in the open.
+ */
+int map3d_lift(int zoom);
+
+/*
+ * How much nearer the camera each row of a character's picture is
+ * (1/256 of a depth unit): those standing up over the feet, and those
+ * lying on the floor under them, at the camera's pitch now.
+ */
+int map3d_rise(void);
+int map3d_fall(void);
 
 /* Whether the map has a tile at pos (1/256 yalm). */
 bool map3d_has(const int32_t pos[3]);

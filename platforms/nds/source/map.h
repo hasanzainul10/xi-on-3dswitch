@@ -65,10 +65,14 @@ void map_ground(float right[2], float ahead[2]);
 bool map_is_3d(void);
 
 /*
- * Where the player stands (1/256 yalm) and their depth: indoors, a 3D
- * map cuts away what is in front of them and the roofs over them.
+ * Where the player stands (1/256 yalm): under a roof, a 3D map's camera
+ * comes down and in under it. True while the camera's pitch changes, as
+ * map_project() then does.
  */
-void map_player(const int32_t pos[3], int32_t depth);
+bool map_player(const int32_t pos[3]);
+
+/* How far up to move the view under a roof (map3d_lift()). */
+int map_lift(int zoom);
 
 /* Sends a 3D map's frame, with the characters npc_draw() stood in it. */
 void map_flush(void);

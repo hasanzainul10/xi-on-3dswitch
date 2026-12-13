@@ -314,8 +314,8 @@ static void stand(const struct play *p, const struct cell *cell)
 		.h = CELL,
 		.feet = feet > CELL ? CELL : feet,
 		.depth = p->cd + (p->td - p->cd) * cell->step / STEPS,
-		.rise = NPC_ROW_NEARER,
-		.fall = NPC_FLOOR_NEARER,
+		.rise = map3d_rise(),
+		.fall = map3d_fall(),
 		.texture = (NPC_FX_TEX + cell->vram * CELL_BYTES) >> 3 |
 			   3 << 20 | 3 << 23 | TEX_16 << 26 | 1 << 29,
 		.palette = (NPC_FX_PALETTE + cell->layer * 32) / 16,

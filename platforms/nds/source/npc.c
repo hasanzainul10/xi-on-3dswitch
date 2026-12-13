@@ -663,8 +663,8 @@ static void stand(int slot, const struct npc *n, bool ghostly)
 		.h = SIZE,
 		.feet = n->feet,
 		.depth = n->depth - SLACK,
-		.rise = ROW_NEARER,
-		.fall = FLOOR_NEARER,
+		.rise = map3d_rise(),
+		.fall = map3d_fall(),
 		.texture = (TEX_BASE + slot * TEX_SLOT) >> 3 |
 			   (n->cols == 2 ? 4 : 3) << 20 | 3 << 23 |
 			   TEX_256 << 26 | 1 << 29,

@@ -28,8 +28,12 @@
 /* the HUD's OAM entries, after the characters' and before the ghost's */
 #define FIRST_OAM 32
 #define LAST_OAM (SPRITE_COUNT - 3)
-/* the HP bar under a name over a head, in pixels */
+/*
+ * the HP bar under a name over a head, and the gap from the head to
+ * them, in pixels
+ */
 #define LABEL_BAR 40
+#define LABEL_GAP 10
 /* how long a log line stays on the top screen */
 #define LOG_MS 8000
 
@@ -301,26 +305,32 @@ void hud_label(const char *name, int hpp, uint32_t colour, int x, int y)
 	static char was[40];
 	struct box *b = &boxes[LABEL];
 	char now[40];
-	int n, w;
+	int n, w, tx;
 
 	b->shown = name;
 	if (!name)
 		return;
 	n = strlen(name);
-	if (n > b->w / 8)
-		n = b->w / 8;
-	w = n * 8 > LABEL_BAR ? n * 8 : LABEL_BAR;
+	if (n > (b->w - 2) / 8)
+		n = (b->w - 2) / 8;
+	w = n * 8 + 2 > LABEL_BAR ? n * 8 + 2 : LABEL_BAR;
 	b->x = x - w / 2;
-	b->y = y - 16;
+	b->y = y - 16 - LABEL_GAP;
 	snprintf(now, sizeof(now), "%s %d %lx", name, hpp,
 		 (unsigned long)colour);
 	if (!strcmp(was, now))
 		return;
 	strcpy(was, now);
 	box_clear(b);
-	box_text(b, (w - n * 8) / 2, 0, name, nearest(colour));
+	/* no panel behind it: a dark edge keeps it readable on the map */
+	tx = (w - n * 8) / 2;
+	box_text(b, tx - 1, 1, name, BAR_BACK);
+	box_text(b, tx + 1, 1, name, BAR_BACK);
+	box_text(b, tx, 0, name, BAR_BACK);
+	box_text(b, tx, 2, name, BAR_BACK);
+	box_text(b, tx, 1, name, nearest(colour));
 	if (hpp >= 0)
-		box_bar(b, (w - LABEL_BAR) / 2, 8, LABEL_BAR, hpp,
+		box_bar(b, (w - LABEL_BAR) / 2, 10, LABEL_BAR, hpp,
 			hpp > 25 ? GREEN : RED);
 }
 
@@ -351,7 +361,7 @@ void hud_draw(void)
 			struct box *b = &boxes[i];
 			int n = (b->used + b->sw - 1) / b->sw;
 
-			if (!b->shown)
+			if (!b->shown || (pass && i == LABEL))
 				continue;
 			for (k = 0; k < n; k++)
 				j = put(j, b->x + b->sw * k, b->y, shape(b),

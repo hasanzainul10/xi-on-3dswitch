@@ -65,7 +65,7 @@
  * 3D one, where the camera comes in under it: 512 is twice as close
  */
 #define INDOOR_ZOOM 256
-#define COVERED_ZOOM 448
+#define COVERED_ZOOM 358
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
 static const int32_t start[3] = { -305775 * 256 / 1000, -10319 * 256 / 1000,
 				  -152173 * 256 / 1000 };
@@ -956,9 +956,16 @@ int main(void)
 			dark++;
 		else if (!room && dark > 0)
 			dark--;
-		map_player(at, depth);
+		/* the camera coming down: everyone is somewhere else on it */
+		if (map_player(at)) {
+			map_project(at, &cx, &cy, &depth);
+			camera_snap(cx, cy);
+			vx = cx;
+			vy = cy;
+			npc_turned();
+		}
 		x = vx - (SCREEN_WIDTH << 7) / zoom;
-		y = vy - (SCREEN_HEIGHT << 7) / zoom;
+		y = vy - (SCREEN_HEIGHT << 7) / zoom - map_lift(zoom);
 		changed |= map_view(x, y, zoom);
 		step_to(8);
 		npc_draw(x, y, zoom, changed);

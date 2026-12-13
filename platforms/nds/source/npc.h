@@ -110,9 +110,10 @@ uint16_t *npc_fx_cell(int k);
 #define NPC_FX_PALETTE 0x1800
 
 /*
- * How much nearer each sprite row above the feet is, in 1/256 of 1/16
- * yalm: tan(30 degrees), the camera's pitch, over 16 pixels a yalm,
- * times 16; and how much nearer the floor gets each row below them.
+ * On the 2D map: how much nearer each sprite row above the feet is, in
+ * 1/256 of 1/16 yalm: tan(30 degrees), the camera's pitch, over 16
+ * pixels a yalm, times 16; and how much nearer the floor gets each row
+ * below them. The 3D map's follow its pitch (map3d_rise()).
  */
 #define NPC_ROW_NEARER 148
 #define NPC_FLOOR_NEARER 443

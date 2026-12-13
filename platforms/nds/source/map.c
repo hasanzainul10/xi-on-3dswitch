@@ -717,10 +717,17 @@ float map_yaw(void)
 	return map3d_yaw();
 }
 
-void map_player(const int32_t pos[3], int32_t depth)
+bool map_player(const int32_t pos[3])
 {
-	if (three_d)
-		map3d_player(pos, depth);
+	if (!three_d || !map3d_player(pos))
+		return false;
+	map3d_camera(axes, origin, &scale);
+	return true;
+}
+
+int map_lift(int zoom)
+{
+	return three_d ? map3d_lift(zoom) : 0;
 }
 
 void map_flush(void)

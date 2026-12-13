@@ -42,15 +42,13 @@ void map_loads(int *begun, int *dropped, int *behind);
 void map_vblank(void);
 
 /*
- * Turns a 3D map's camera to degrees clockwise from north. (x, y), a
- * map pixel on the ground at height ground (1/256 yalm, the game's y),
- * becomes where that place is in the new view. False when the map does
- * not turn.
+ * Turns a 3D map's camera to degrees clockwise from north. False when
+ * the map does not turn.
  */
-bool map_set_yaw(float degrees, int *x, int *y, int32_t ground);
+bool map_set_yaw(float degrees);
 
-/* Whether a 3D map has the player under something (map3d_covered()). */
-bool map_covered(void);
+/* Tilts a 3D map's camera and brings it closer (map3d_tilt()). */
+void map_tilt(float degrees, int closer);
 
 /* A 3D map's camera turn, degrees clockwise from north. */
 float map_yaw(void);
@@ -64,15 +62,8 @@ void map_ground(float right[2], float ahead[2]);
 /* Whether the zone's map is 3D (map3d.h). */
 bool map_is_3d(void);
 
-/*
- * Where the player stands (1/256 yalm): under a roof, a 3D map's camera
- * comes down and in under it. True while the camera's pitch changes, as
- * map_project() then does.
- */
-bool map_player(const int32_t pos[3]);
-
-/* How far up to move the view under a roof (map3d_lift()). */
-int map_lift(int zoom);
+/* Where the player stands (1/256 yalm): a 3D map's camera follows. */
+void map_player(const int32_t pos[3]);
 
 /* Sends a 3D map's frame, with the characters npc_draw() stood in it. */
 void map_flush(void);
@@ -89,7 +80,16 @@ bool map_drawn_at(const int32_t pos[3]);
  */
 int map_facing(float yaw);
 
-/* A place (1/256 yalm) as a map pixel and a depth (1/16 yalm). */
+/*
+ * Screen pixels for a picture's pixel at depth (map_project()'s), 8.8
+ * fixed: 256 on the 2D map, smaller the further on the 3D one.
+ */
+int map_sprite_scale(int depth);
+
+/*
+ * A place (1/256 yalm) as a map pixel and a depth (1/16 yalm): on a 3D
+ * map, a screen pixel and how far in front of the camera it is.
+ */
 void map_project(const int32_t pos[3], int *x, int *y, int *depth);
 
 /*

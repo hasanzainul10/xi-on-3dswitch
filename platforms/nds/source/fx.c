@@ -306,16 +306,14 @@ static void stand(const struct play *p, const struct cell *cell)
 	bool flip = p->tx < p->cx;
 	int ax = p->cx + (p->tx - p->cx) * cell->step / STEPS;
 	int ay = p->cy + (p->ty - p->cy) * cell->step / STEPS;
-	int feet = -cell->dy < 0 ? 0 : -cell->dy;
 	struct map3d_sprite s = {
-		.left = flip ? ax - cell->dx - CELL : ax + cell->dx,
-		.top = ay + cell->dy,
+		.x = ax,
+		.y = ay,
+		.dx = flip ? -cell->dx - CELL : cell->dx,
+		.dy = cell->dy,
 		.w = CELL,
 		.h = CELL,
-		.feet = feet > CELL ? CELL : feet,
 		.depth = p->cd + (p->td - p->cd) * cell->step / STEPS,
-		.rise = map3d_rise(),
-		.fall = map3d_fall(),
 		.texture = (NPC_FX_TEX + cell->vram * CELL_BYTES) >> 3 |
 			   3 << 20 | 3 << 23 | TEX_16 << 26 | 1 << 29,
 		.palette = (NPC_FX_PALETTE + cell->layer * 32) / 16,

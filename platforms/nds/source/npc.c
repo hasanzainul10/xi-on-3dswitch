@@ -657,21 +657,20 @@ static void stand(int slot, const struct npc *n, bool ghostly)
 {
 	int w = SIZE * n->cols;
 	struct map3d_sprite s = {
-		.left = n->x - w / 2,
-		.top = n->y - n->feet,
+		.x = n->x,
+		.y = n->y,
+		.dx = -w / 2,
+		.dy = -n->feet,
 		.w = w,
 		.h = SIZE,
-		.feet = n->feet,
-		.depth = n->depth - SLACK,
-		.rise = map3d_rise(),
-		.fall = map3d_fall(),
+		.depth = n->depth,
 		.texture = (TEX_BASE + slot * TEX_SLOT) >> 3 |
 			   (n->cols == 2 ? 4 : 3) << 20 | 3 << 23 |
 			   TEX_256 << 26 | 1 << 29,
 		.palette = slot * 256 * 2 / 16,
 		.flip = n->facing >= DRAWN,
 		.alpha = ghostly ? GHOST_ALPHA : 31,
-		.front = ghostly,
+		.ghost = ghostly,
 	};
 
 	map3d_sprite(&s);
@@ -822,7 +821,9 @@ bool npc_at(const int32_t pos[3], int *sx, int *sy)
 
 	map_project(pos, &x, &y, &depth);
 	*sx = (x - view_x) * view_zoom >> 8;
-	*sy = (y - SIZE / 4 - view_y) * view_zoom >> 8;
+	*sy = (y - (SIZE / 4 * map_sprite_scale(depth) >> 8) - view_y) *
+		      view_zoom >>
+	      8;
 	return *sx >= 0 && *sx < SCREEN_WIDTH && *sy >= 0 &&
 	       *sy < SCREEN_HEIGHT;
 }
@@ -838,7 +839,8 @@ bool npc_head(uint32_t id, int *sx, int *sy)
 		if (n->id != id)
 			continue;
 		/* the sprite's top row with anything drawn, about */
-		top = n->y - n->feet + SIZE / 8;
+		top = n->y -
+		      ((n->feet - SIZE / 8) * map_sprite_scale(n->depth) >> 8);
 		*sx = (n->x - view_x) * view_zoom >> 8;
 		*sy = (top - view_y) * view_zoom >> 8;
 		return *sx >= 0 && *sx < SCREEN_WIDTH && *sy >= 0 &&

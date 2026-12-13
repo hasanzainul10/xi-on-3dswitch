@@ -76,8 +76,6 @@ TEXT = (('items3ds', 'equip.bin'), ('skills3ds', 'spells.bin'),
 # LandSandBoat's zone types drawn coarser, as they are large: fields
 # and dungeons
 COARSE = (2, 4)
-# the type indoors all over
-DUNGEON = 4
 # map pixels a yalm, and for COARSE zones, which the DS scales up
 MAP_SCALE, COARSE_SCALE = 16, 8
 
@@ -94,7 +92,6 @@ def steps_of(args, zone, nav, work, pack):
     mapped = os.path.join(work, 'map')
     rooms = os.path.join(work, 'rooms')
     scale = COARSE_SCALE if args.types.get(zone) in COARSE else MAP_SCALE
-    indoor = ['--indoor'] if args.types.get(zone) == DUNGEON else []
     return [
         ('map', tool('map_nds.py', dump, nav, '--out', mapped, *where,
                      '--scale', scale, '--jobs', args.inner),
@@ -110,10 +107,7 @@ def steps_of(args, zone, nav, work, pack):
                       os.path.join(args.out, 'sd', 'xinds', 'npc'),
                       '--jobs', args.inner),
          os.path.join(pack, 'npcs.bin')),
-        ('mesh', tool('mesh_nds.py', dump, nav,
-                      os.path.join(mapped, 'map.json'), '--out', pack,
-                      '--rooms', os.path.join(rooms, 'rooms.json'), *indoor,
-                      *where),
+        ('mesh', tool('mesh_nds.py', dump, nav, '--out', pack, *where),
          os.path.join(pack, 'mesh.bin')),
     ]
 
@@ -127,7 +121,7 @@ def current(step, made):
         return True
     with open(made, 'rb') as f:
         head = f.read(6)
-    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] == 9
+    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] == 10
 
 
 def build_zone(args, zone, name):

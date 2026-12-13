@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <filesystem.h>
 #include <nds.h>
@@ -34,6 +35,7 @@
 #include "lines.h"
 #include "macro.h"
 #include "map.h"
+#include "map3d.h"
 #include "mapview.h"
 #include "move.h"
 #include "net.h"
@@ -57,15 +59,17 @@
 #define OFFLINE_ASIDE 2.0f
 #define OFFLINE_SELF 0x7FFFFFF0u
 #define OFFLINE_MUSIC 152
-/* how fast Y and the D-pad turn the camera, and its first turn, degrees */
-#define TURN_RATE 120.0f
-#define FIRST_YAW 45.0f
 /*
- * the zoom (256 for 1) in a room of the 2D map, and under a roof on the
- * 3D one, where the camera comes in under it: 512 is twice as close
+ * how fast Y with the D-pad turns and tilts the camera, degrees a
+ * second, and with L or R brings it nearer (1/16 yalm a second)
  */
+#define TURN_RATE 120.0f
+#define TILT_RATE 60.0f
+#define ZOOM_RATE 96.0f
+/* how fast the camera swings behind a walking character, degrees a second */
+#define FOLLOW_RATE 90.0f
+/* the zoom (256 for 1) in a room of the 2D map: 512 is twice as close */
 #define INDOOR_ZOOM 256
-#define COVERED_ZOOM 358
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
 static const int32_t start[3] = { -305775 * 256 / 1000, -10319 * 256 / 1000,
 				  -152173 * 256 / 1000 };
@@ -199,31 +203,38 @@ static float walk_at(float pos[3], float *yaw, int speed, uint32_t held,
 }
 
 /*
- * Y held with the D-pad turns a 3D map's camera: left and right turn it,
- * up puts it back. A tap of Y on its own is chat's, given back on its
- * release. Takes the keys the camera used out of held and down. True
- * when the camera turned.
+ * Y held turns a 3D map's camera with the D-pad's left and right, tilts
+ * it with up and down, and brings it closer with L or further with R. A
+ * tap of Y on its own is chat's, given back on its release; Y pressed
+ * while L or R is held is the cross bar's. Takes the keys the camera
+ * used out of held and down. True when the camera moved.
  */
-static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt,
-			int *cx, int *cy, int32_t ground)
+static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt)
 {
 	const uint32_t pad = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
-	static bool used;
-	float yaw = map_yaw();
-	bool turn = false;
+	static bool used, ours;
+	float yaw = map_yaw(), tilt = 0;
+	int closer = 0;
 
+	if (*down & KEY_Y)
+		ours = !(*held & (KEY_L | KEY_R));
 	if (*held & KEY_Y && (*held & (pad | KEY_L | KEY_R)))
 		used = true;
-	if (*held & KEY_Y && !(*held & (KEY_L | KEY_R)) && map_is_3d()) {
+	if (*held & KEY_Y && ours && map_is_3d()) {
 		if (*held & KEY_LEFT)
 			yaw -= TURN_RATE * dt;
 		if (*held & KEY_RIGHT)
 			yaw += TURN_RATE * dt;
-		if (*down & KEY_UP)
-			yaw = FIRST_YAW;
-		turn = yaw != map_yaw();
-		*held &= ~pad;
-		*down &= ~pad;
+		if (*held & KEY_UP)
+			tilt -= TILT_RATE * dt;
+		if (*held & KEY_DOWN)
+			tilt += TILT_RATE * dt;
+		if (*held & KEY_L)
+			closer += (int)(ZOOM_RATE * dt);
+		if (*held & KEY_R)
+			closer -= (int)(ZOOM_RATE * dt);
+		*held &= ~(pad | KEY_L | KEY_R);
+		*down &= ~(pad | KEY_L | KEY_R);
 	}
 	*down &= ~KEY_Y;
 	if (up & KEY_Y) {
@@ -231,7 +242,26 @@ static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt,
 			*down |= KEY_Y;
 		used = false;
 	}
-	return turn && map_set_yaw(yaw, cx, cy, ground);
+	if (tilt != 0 || closer)
+		map_tilt(tilt, closer);
+	return (yaw != map_yaw() && map_set_yaw(yaw)) || tilt != 0 || closer;
+}
+
+/*
+ * Swings a 3D map's camera round behind a character walking at yaw (the
+ * game's: radians, 0 east), at most FOLLOW_RATE degrees a second.
+ */
+static void follow(float yaw, float dt)
+{
+	float behind = atan2f(cosf(yaw), -sinf(yaw)) * 180.0f / (float)M_PI;
+	float turn = fmodf(behind - map_yaw() + 540.0f, 360.0f) - 180.0f;
+	float most = FOLLOW_RATE * dt;
+
+	if (turn > most)
+		turn = most;
+	if (turn < -most)
+		turn = -most;
+	map_set_yaw(map_yaw() + turn);
 }
 
 static float walk(struct xi_zone *z, uint32_t held, float dt)
@@ -605,6 +635,7 @@ static void open_zone(int zone)
 	snprintf(dir, sizeof(dir), "%s/maps/%d", data_dir(), zone);
 	if (map_open(dir))
 		say_problem("No map for zone %d.", zone);
+	map3d_sky(zone);
 	if (npc_open(dir))
 		say_problem("No NPCs in zone %d.", zone);
 	if (!move_open(zone))
@@ -613,6 +644,20 @@ static void open_zone(int zone)
 		 largest_free_kb());
 	lines_open(zone);
 	dialog_zone(zone);
+}
+
+/*
+ * The sky's colours from Vana'diel's hour and weather: the server's
+ * clock and weather online, the DS's clock and fine weather offline. A
+ * Vana'diel hour is 144 Earth seconds.
+ */
+static void sky_now(const struct xi_zone *z)
+{
+	double seconds =
+		z ? z->vana_seconds + (double)(xi_ms() - z->vana_ms) / 1000.0 :
+		    (double)time(NULL);
+
+	map3d_weather((float)fmod(seconds / 144.0, 24.0), z ? z->weather : 0);
 }
 
 /* how many characters are near enough to target */
@@ -769,7 +814,7 @@ int main(void)
 	struct xi_zone *z = NULL;
 	int x, y, cx, cy, vx, vy, depth, frames = 0, fps = 0, shown = 0;
 	int room = 0;
-	int zoom = 256, mark, zone = 0, seconds = 0;
+	int zoom = 256, zone = 0, seconds = 0;
 	bool turned = false;
 	/* the character the offline viewer walks, in yalms */
 	float me[3] = { start[0] / 256.0f + OFFLINE_ASIDE, start[1] / 256.0f,
@@ -852,6 +897,7 @@ int main(void)
 			fps = shown;
 			shown = 0;
 			second = now;
+			sky_now(z);
 			if (++seconds % 10 == 0) {
 				log_line("%d fps, %d KB in one piece free\n",
 					 fps, largest_free_kb());
@@ -887,12 +933,8 @@ int main(void)
 			uint32_t keys = down;
 
 			if (!chat_typing() &&
-			    camera_keys(
-				    &held, &keys, keysUp(), dt, &cx, &cy,
-				    (int32_t)((z ? z->pos[1] : me[1]) * 256))) {
-				npc_turned();
+			    camera_keys(&held, &keys, keysUp(), dt))
 				turned = true;
-			}
 			chat_input(z, chat_typing() ? down : keys);
 		}
 		if (z) {
@@ -923,6 +965,7 @@ int main(void)
 			}
 			step_to(6);
 			to_fixed(z->pos, at);
+			map_player(at);
 			map_project(at, &cx, &cy, &depth);
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
 			room = room_for(at);
@@ -934,6 +977,7 @@ int main(void)
 		} else {
 			went = walk_at(me, &me_yaw, OFFLINE_SPEED, held, dt);
 			to_fixed(me, at);
+			map_player(at);
 			map_project(at, &cx, &cy, &depth);
 			add_offline_self(me, me_yaw, dt > 0 ? went / dt : 0,
 					 dt);
@@ -944,28 +988,23 @@ int main(void)
 			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		}
 
+		if (map_is_3d() && camera_follows() && went > 0)
+			follow(z ? z->yaw : me_yaw, dt);
 		step_to(7);
 		changed = map_show_room(room);
-		mark = 256;
-		if (room)
-			mark = INDOOR_ZOOM;
-		else if (map_covered())
-			mark = COVERED_ZOOM;
-		zoom = zoom_toward(zoom, mark);
+		zoom = zoom_toward(zoom, room ? INDOOR_ZOOM : 256);
 		if (room && dark < 12)
 			dark++;
 		else if (!room && dark > 0)
 			dark--;
-		/* the camera coming down: everyone is somewhere else on it */
-		if (map_player(at)) {
-			map_project(at, &cx, &cy, &depth);
-			camera_snap(cx, cy);
-			vx = cx;
-			vy = cy;
+		x = vx - (SCREEN_WIDTH << 7) / zoom;
+		y = vy - (SCREEN_HEIGHT << 7) / zoom;
+		if (map_is_3d()) {
+			/* the screen is the camera's */
+			x = y = 0;
+			zoom = 256;
 			npc_turned();
 		}
-		x = vx - (SCREEN_WIDTH << 7) / zoom;
-		y = vy - (SCREEN_HEIGHT << 7) / zoom - map_lift(zoom);
 		changed |= map_view(x, y, zoom);
 		step_to(8);
 		npc_draw(x, y, zoom, changed);

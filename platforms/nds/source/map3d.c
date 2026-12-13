@@ -8,7 +8,9 @@
 
 #include <nds.h>
 
+#include "../../3ds/collide.h"
 #include "../../3ds/net/xinet.h"
+#include "../../3ds/sky.h"
 #include "lz11.h"
 #include "map3d.h"
 #include "npc.h"
@@ -18,15 +20,6 @@
 #define HEAD 32
 #define TABLE 16
 #define ENTRY 24
-/*
- * mesh.bin's flags: the zone is covered all over, a dungeon, and the
- * masks have a second row of turns, at COVER_PITCH
- */
-#define FLAG_INDOOR 1
-#define FLAG_COVER_ROW 2
-/* a square not covered, and how far from its floor is still under it */
-#define NOT_COVERED 0x7FFF
-#define COVER_HEIGHT (3 * 16)
 #define MAX_TILE 32
 /* polygon ids: a sprite's, and the see-through copy's, which must differ */
 #define SPRITE_ID 3
@@ -39,36 +32,53 @@
 #define CACHE_BYTES (512 * 1024)
 #define GROUPS 32
 /*
- * how far round the screen's middle tiles are looked for, yalms, and how
- * far past a tile's middle its triangles are taken to reach on screen,
- * pixels
+ * the camera (1/16 yalm): what it sees, from NEAR to FAR, the place it
+ * looks at over the player's feet, and how far it stands from it
  */
-#define REACH 40
-#define TILE_REACH 96
-/* how far in front of and behind the player the camera sees, pixels */
-#define DEPTH_RANGE 4096
-#define DEPTH_FINE 16
-/*
- * the camera's pitch, and under a roof, where it comes down and in:
- * degrees, and how many frames it takes to get there or back
- */
-#define MAP_PITCH 30.0f
-#define COVER_PITCH 15.0f
-#define EASE_FRAMES 15
-/*
- * under a roof (1/16 yalm): the camera looks at the player's chest, EYE
- * over their feet, from MARGIN under the roof, CAMERA_MIN to CAMERA_MAX
- * away, or CAMERA_AWAY where the roof is not known
- */
+#define NEAR 4
+#define FAR (30 * 16)
 #define EYE 16
-#define MARGIN 8
-#define CAMERA_MIN 24
-#define CAMERA_MAX 192
-#define CAMERA_AWAY 96
-/* the ground under the player kept on the screen, pixels */
-#define FOOTING 8
-/* a sprite in front is drawn this part of the way to the camera's nearest */
-#define FRONT_SHARE 2
+#define AWAY_MIN (3 * 16)
+#define AWAY_MAX (15 * 16)
+#define AWAY_FIRST (6 * 16)
+/*
+ * when something is between it and the player, it stands PULL_GAP short
+ * of it, no nearer than PULL_LEAST, and goes back out by PULL_STEP a
+ * frame once the way is clear (1/16 yalm)
+ */
+#define PULL_GAP 5
+#define PULL_LEAST 8
+#define PULL_STEP 3
+/* its tilt down, degrees, and its view from top to bottom */
+#define PITCH_MIN 10.0f
+#define PITCH_MAX 60.0f
+#define PITCH_FIRST 30.0f
+#define VIEW_DEGREES 60
+/*
+ * the screen's half width and height over the distance, 4.12: the
+ * view's half angle's tangent, and the width's by the screen's shape
+ */
+#define TAN_Y 2365
+#define TAN_X (TAN_Y * SCREEN_WIDTH / SCREEN_HEIGHT)
+/* pixels from the screen's middle to its top for a tangent of 1 */
+#define FOCAL (SCREEN_HEIGHT / 2 * 4096 / TAN_Y)
+/*
+ * the triangles a frame draws at most: the 3D engine keeps 2048, and the
+ * characters and effects need some
+ */
+#define BUDGET 1800
+/*
+ * the fog starts FOG_FROM (1/16 yalm) from the camera and is whole by
+ * FAR. Its 32 steps are FOG_STEP of the 3D engine's 24-bit depths each,
+ * the widest they can be: near the far plane, depths grow slowly, so
+ * they cover the last few yalms.
+ */
+#define FOG_FROM (24 * 16)
+#define FOG_SHIFT 0
+/* the colour the camera sees where nothing is, before a zone's sky */
+#define NO_SKY 0x607080
+/* the see-through copy stands this far from the camera (1/16 yalm) */
+#define GHOST_AWAY 6
 /* GXSTAT: the geometry engine is running commands */
 #define GE_BUSY (1u << 27)
 /*
@@ -92,12 +102,11 @@ struct entry {
 	/* its middle's height, 1/16 yalm */
 	int32_t height;
 	uint32_t at, n, whole;
-	uint8_t kind;
 };
 
-/* a list's group: the turns it shows from, its box and its own list */
+/* a list's group: its triangles, its box and its own list */
 struct group {
-	uint16_t mask;
+	uint16_t triangles;
 	int16_t box[6];
 	const uint32_t *list;
 };
@@ -105,35 +114,27 @@ struct group {
 static char path[96];
 /* mesh.bin, open while its zone is: a list is read with one seek */
 static FILE *file;
-static int samples, tile = 16, flags;
+static int tile = 16;
 /* a place to stand, from mesh.bin */
 static int32_t start[3];
 static struct entry *entries;
 static int nentries;
 static uint32_t lists_at;
-/* the tiles with covered squares, column and row each, and where */
-static uint8_t *cover_index;
-static int ncovered;
-static uint32_t covered_at;
-static int here_col = INT32_MIN, here_row;
-static int16_t here[MAX_TILE * MAX_TILE * 2];
-static bool here_covered;
 static bool on;
-/* the camera's turn and pitch, in degrees, the turn kept across zones */
-static float yaw = 45.0f, pitch = MAP_PITCH;
+/*
+ * the camera: its turn and tilt (degrees), how far it stands (1/16
+ * yalm), all kept across zones; its axes, right, up and forward, as
+ * floats and 4.12, and the place it stands and looks at (1/16 yalm)
+ */
+static float yaw = 45.0f, pitch = PITCH_FIRST;
+static int away = AWAY_FIRST;
+/* how far it stands now, pulled in by what is in the way (1/16 yalm) */
+static int pulled = AWAY_FIRST;
 static float axis[9];
 static int16_t axes12[9];
-/* the turn part of each tile's matrix: a unit of a vertex, 8 yalms */
-static int32_t turn[9];
-/*
- * the player: their depth and place (1/16 yalm), whether under a roof,
- * how far the camera is from them there, and how far it has come down
- */
-static int32_t player_depth, player_y;
-static int player_col, player_row;
+static int32_t eye[3], target[3];
+/* the player's place (1/16 yalm) */
 static int32_t player_at[3];
-static bool indoors;
-static int camera_away = CAMERA_AWAY, ease;
 /* the frame is left out, as the geometry engine is behind; how often */
 static bool behind;
 static uint32_t skipped;
@@ -148,11 +149,6 @@ static struct {
 	struct group groups[GROUPS];
 } cache[CACHE];
 static uint32_t frame, cache_bytes;
-/* the last view's corner and the depth it was drawn about */
-static int at_x, at_y;
-static int32_t at_depth;
-/* the camera's nearest, pixels in front of the player */
-static int near_now = DEPTH_RANGE;
 /* the entry the last view wanted and did not have, or -1 */
 static int wanted = -1;
 
@@ -214,9 +210,6 @@ void map3d_close(void)
 	free(entries);
 	entries = NULL;
 	nentries = 0;
-	free(cover_index);
-	cover_index = NULL;
-	ncovered = 0;
 	REG_DISPCNT &= ~(ENABLE_3D | DISPLAY_BG0_ACTIVE);
 	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
 	vramSetPrimaryBanks(VRAM_A_MAIN_BG_0x06000000,
@@ -274,15 +267,41 @@ static int load_textures(uint32_t bytes)
 	return bad;
 }
 
+/* Sets the fog's colour and the colour behind everything (0xRRGGBB). */
+static void set_fog(unsigned int rgb)
+{
+	int r = rgb >> 19 & 31, g = rgb >> 11 & 31, b = rgb >> 3 & 31;
+
+	glFogColor(r, g, b, 31);
+	glClearColor(r, g, b, 31);
+}
+
+/*
+ * Where the fog starts, as the fog's offset: the 3D engine's depth there
+ * (z over w, from -1 to 1, made 0 to 0xFFFFFF) in 512ths.
+ */
+static int fog_offset(void)
+{
+	float n = NEAR / 16.0f, f = FAR / 16.0f, d = FOG_FROM / 16.0f;
+	float z = (f + n) / (f - n) - 2 * f * n / ((f - n) * d);
+
+	return (int)((z + 1) / 2 * 0xFFFFFF / 512);
+}
+
 static void start_3d(void)
 {
 	static bool done;
+	int i;
 
 	if (!done) {
 		done = true;
 		glInit();
-		glEnable(GL_TEXTURE_2D | GL_BLEND);
-		glClearColor(0, 0, 0, 31);
+		glEnable(GL_TEXTURE_2D | GL_BLEND | GL_FOG);
+		glFogShift(FOG_SHIFT);
+		glFogOffset(fog_offset());
+		for (i = 0; i < 32; i++)
+			glFogDensity(i, i * 127 / 31);
+		set_fog(NO_SKY);
 		glClearPolyID(63);
 		glClearDepth(GL_MAX_DEPTH);
 		glViewport(0, 0, 255, 191);
@@ -292,7 +311,7 @@ static void start_3d(void)
 	vramSetBankF(VRAM_F_TEX_PALETTE);
 }
 
-/* Reads the lists' table and the covered tiles' index. */
+/* Reads the lists' table. */
 static int read_tables(uint32_t at)
 {
 	uint8_t head[TABLE], *table;
@@ -302,15 +321,10 @@ static int read_tables(uint32_t at)
 		return -1;
 	nentries = (int)u32_at(head);
 	lists_at = u32_at(head + 4) + (uint32_t)nentries * ENTRY;
-	ncovered = (int)u32_at(head + 8);
-	covered_at = u32_at(head + 12);
 	table = malloc((size_t)nentries * ENTRY);
 	entries = malloc(sizeof(*entries) * nentries);
-	cover_index = ncovered ? malloc((size_t)ncovered * 4) : NULL;
-	if (!table || !entries || (ncovered && !cover_index) ||
-	    read_at(u32_at(head + 4), (uint32_t)nentries * ENTRY, table) ||
-	    (ncovered &&
-	     read_at(covered_at, (uint32_t)ncovered * 4, cover_index))) {
+	if (!table || !entries ||
+	    read_at(u32_at(head + 4), (uint32_t)nentries * ENTRY, table)) {
 		log_line("%s: no room for its %d lists\n", path, nentries);
 		free(table);
 		return -1;
@@ -324,10 +338,61 @@ static int read_tables(uint32_t at)
 		entries[i].at = u32_at(p + 8);
 		entries[i].n = u32_at(p + 12);
 		entries[i].whole = u32_at(p + 16);
-		entries[i].kind = p[20];
 	}
 	free(table);
 	return 0;
+}
+
+/* Sets the camera's axes from its turn and tilt. */
+static void set_axes(void)
+{
+	float t = yaw * (float)M_PI / 180.0f, p = pitch * (float)M_PI / 180.0f;
+	float sp = sinf(p), cp = cosf(p), st = sinf(t), ct = cosf(t);
+	int i;
+
+	/*
+	 * right, up and forward in the game's space, whose y grows down, as
+	 * tools/sprite_nds.camera_basis(): turned clockwise from north, and
+	 * looking down by the tilt
+	 */
+	axis[0] = ct;
+	axis[1] = 0;
+	axis[2] = -st;
+	axis[3] = sp * st;
+	axis[4] = -cp;
+	axis[5] = sp * ct;
+	axis[6] = st * cp;
+	axis[7] = sp;
+	axis[8] = ct * cp;
+	for (i = 0; i < 9; i++)
+		axes12[i] = (int16_t)lroundf(axis[i] * 4096);
+}
+
+/*
+ * Puts the camera away from the place it looks at, along its forward:
+ * as far as it is set to stand, or nearer when the collision mesh is in
+ * the way, as the game's camera does under a roof.
+ */
+static void place_eye(void)
+{
+	float from[3], to[3], clear = 1.0f;
+	int i, most;
+
+	for (i = 0; i < 3; i++) {
+		from[i] = target[i] / 16.0f;
+		to[i] = (target[i] - axis[6 + i] * away) / 16.0f;
+	}
+	if (col_ready())
+		clear = col_ray(from, to, 1);
+	most = (int)(away * clear) - (clear < 1.0f ? PULL_GAP : 0);
+	if (most < PULL_LEAST)
+		most = PULL_LEAST;
+	if (most < pulled)
+		pulled = most;
+	else
+		pulled = pulled + PULL_STEP < most ? pulled + PULL_STEP : most;
+	for (i = 0; i < 3; i++)
+		eye[i] = target[i] - (int32_t)(axis[6 + i] * pulled);
 }
 
 int map3d_open(const char *dir)
@@ -341,72 +406,65 @@ int map3d_open(const char *dir)
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
 	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 9) {
+	    s16_at(head + 4) != 10) {
 		if (file)
 			fclose(file);
 		file = NULL;
 		return -1;
 	}
-	samples = s16_at(head + 6);
 	tex_bytes = u32_at(head + 12);
 	for (i = 0; i < 3; i++)
 		start[i] = (int32_t)u32_at(head + 16 + 4 * i);
-	flags = s16_at(head + 28);
 	tile = s16_at(head + 30);
-	here_col = INT32_MIN;
-	indoors = false;
-	ease = 0;
-	pitch = MAP_PITCH;
 	wanted = -1;
 	for (i = 0; i < CACHE; i++)
 		cache[i].e = -1;
-	if (samples < 1 || samples > 16 || tile < 1 || tile > MAX_TILE ||
-	    read_tables(HEAD + tex_bytes) || load_textures(tex_bytes)) {
+	if (tile < 1 || tile > MAX_TILE || read_tables(HEAD + tex_bytes) ||
+	    load_textures(tex_bytes)) {
 		log_line("%s: did not open\n", path);
 		fclose(file);
 		file = NULL;
 		free(entries);
 		entries = NULL;
-		free(cover_index);
-		cover_index = NULL;
 		return -1;
 	}
 	on = true;
-	map3d_set_yaw(yaw);
+	set_axes();
 	start_3d();
-	log_line("%s: %d lists, %d tiles covered, %lu KB of textures, %lu ms\n",
-		 path, nentries, ncovered, (unsigned long)(tex_bytes >> 10),
+	log_line("%s: %d lists, %lu KB of textures, %lu ms\n", path, nentries,
+		 (unsigned long)(tex_bytes >> 10),
 		 (unsigned long)(xi_ms() - t));
 	return 0;
 }
 
-/* Sets the camera's axes and the tiles' turn from yaw and pitch. */
-static void set_axes(void)
-{
-	float t, p = pitch * (float)M_PI / 180.0f;
-	float sp = sinf(p), cp = cosf(p), st, ct;
-	int i;
+/*
+ * A weather's folder in a zone's files, by its number (0x00A, 0x057),
+ * as the 3DS client names them
+ */
+static const char *const weathers[] = {
+	"fine", "suny", "clod", "mist", "dryw", "heat", "rain",
+	"squl", "dust", "sand", "wind", "stom", "snow", "bliz",
+	"thdr", "bolt", "aura", "ligt", "fogd", "dark",
+};
 
-	t = yaw * (float)M_PI / 180.0f;
-	st = sinf(t);
-	ct = cosf(t);
-	/* right, up and forward, as tools/sprite_nds.camera_basis() */
-	axis[0] = ct;
-	axis[1] = 0;
-	axis[2] = -st;
-	axis[3] = sp * st;
-	axis[4] = -cp;
-	axis[5] = sp * ct;
-	axis[6] = st * cp;
-	axis[7] = sp;
-	axis[8] = ct * cp;
-	for (i = 0; i < 9; i++)
-		axes12[i] = (int16_t)lroundf(axis[i] * 4096);
-	for (i = 0; i < 3; i++) {
-		turn[i * 3] = (int32_t)(axis[i] * 128 * 4096);
-		turn[i * 3 + 1] = (int32_t)(-axis[3 + i] * 128 * 4096);
-		turn[i * 3 + 2] = (int32_t)(-axis[6 + i] * 128 * 4096);
-	}
+void map3d_sky(int zone)
+{
+	if (!sky_zone(zone))
+		set_fog(NO_SKY);
+}
+
+void map3d_weather(float hour, int weather)
+{
+	struct sky_light light;
+	const char *name = weather >= 0 && weather <
+						   (int)(sizeof(weathers) /
+							 sizeof(weathers[0])) ?
+				   weathers[weather] :
+				   "fine";
+
+	if (sky_lighting(hour, name, &light) ||
+	    sky_lighting(hour, "fine", &light))
+		set_fog(light.fog);
 }
 
 void map3d_set_yaw(float degrees)
@@ -415,21 +473,28 @@ void map3d_set_yaw(float degrees)
 	if (yaw < 0)
 		yaw += 360.0f;
 	set_axes();
-}
-
-int map3d_rise(void)
-{
-	return (int)(256 * tanf(pitch * (float)M_PI / 180.0f));
-}
-
-int map3d_fall(void)
-{
-	return (int)(256 / tanf(pitch * (float)M_PI / 180.0f));
+	place_eye();
 }
 
 float map3d_yaw(void)
 {
 	return yaw;
+}
+
+void map3d_tilt(float degrees, int closer)
+{
+	pitch += degrees;
+	if (pitch < PITCH_MIN)
+		pitch = PITCH_MIN;
+	if (pitch > PITCH_MAX)
+		pitch = PITCH_MAX;
+	away -= closer;
+	if (away < AWAY_MIN)
+		away = AWAY_MIN;
+	if (away > AWAY_MAX)
+		away = AWAY_MAX;
+	set_axes();
+	place_eye();
 }
 
 void map3d_start(int32_t pos[3])
@@ -473,8 +538,8 @@ static int cached(int e)
 }
 
 /*
- * Finds a loaded list's groups: how many, then each one's turns, box
- * and own list. False if they do not fit what was loaded.
+ * Finds a loaded list's groups: how many, then each one's box and own
+ * list. False if they do not fit what was loaded.
  */
 static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 {
@@ -489,7 +554,7 @@ static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 
 		if (at + 5 > words || at + 5 + list[at + 4] > words)
 			return false;
-		g->mask = (uint16_t)list[at];
+		g->triangles = (uint16_t)(list[at] >> 16);
 		memcpy(g->box, box, sizeof(g->box));
 		g->list = &list[at + 4];
 		at += 5 + list[at + 4];
@@ -498,65 +563,44 @@ static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 	return true;
 }
 
-/* p (1/16 yalm) along axis k of the camera, in pixels */
+/* A place p (1/16 yalm) from the camera, along its axis k (1/16 yalm). */
 static int32_t along(const int32_t p[3], int k)
 {
-	return (p[0] * axes12[k] + p[1] * axes12[k + 1] +
-		p[2] * axes12[k + 2]) >>
+	return ((p[0] - eye[0]) * axes12[k] + (p[1] - eye[1]) * axes12[k + 1] +
+		(p[2] - eye[2]) * axes12[k + 2]) >>
 	       12;
 }
 
-/* Whether a tile's list may show on a screen from (x, y). */
-static bool entry_shows(const struct entry *e, int x, int y)
+/* Whether a ball at mid, r across (1/16 yalm), is in the camera's view. */
+static bool in_view(const int32_t mid[3], int32_t r)
 {
-	int32_t mid[3], r = tile * 12 + TILE_REACH;
+	int32_t ahead = along(mid, 6), side = along(mid, 0);
+	int32_t rise = along(mid, 3);
+	int32_t wide = (ahead * TAN_X >> 12) + r * 2;
+	int32_t high = (ahead * TAN_Y >> 12) + r * 2;
 
-	mid[0] = (e->col * tile * 2 + tile) * 8;
-	mid[1] = e->height;
-	mid[2] = (e->row * tile * 2 + tile) * 8;
-	x = along(mid, 0) - x;
-	y = -along(mid, 3) - y;
-	return x > -r && x < SCREEN_WIDTH + r && y > -r &&
-	       y < SCREEN_HEIGHT + r;
+	return ahead > NEAR - r && ahead < FAR + r && side > -wide &&
+	       side < wide && rise > -high && rise < high;
 }
 
-/* Whether a group's box shows on a screen from (x, y). */
-static bool group_shows(const struct entry *e, const struct group *g, int x,
-			int y)
+/* Whether a group's box is in the camera's view. */
+static bool group_shows(const struct entry *e, const struct group *g)
 {
-	int32_t mid[3], r;
+	int32_t mid[3];
 
 	mid[0] = (e->col * tile * 2 + tile) * 8 + (g->box[0] + g->box[3]) / 2;
 	mid[1] = e->height + (g->box[1] + g->box[4]) / 2;
 	mid[2] = (e->row * tile * 2 + tile) * 8 + (g->box[2] + g->box[5]) / 2;
-	r = (g->box[3] - g->box[0] + g->box[4] - g->box[1] + g->box[5] -
-	     g->box[2]) /
-	    2;
-	x = along(mid, 0) - x;
-	y = -along(mid, 3) - y;
-	return x > -r && x < SCREEN_WIDTH + r && y > -r &&
-	       y < SCREEN_HEIGHT + r;
+	return in_view(mid, (g->box[3] - g->box[0] + g->box[4] - g->box[1] +
+			     g->box[5] - g->box[2]) /
+				    2);
 }
 
-/* The bits of the turns sampled either side of the camera's. */
-static unsigned int turn_bits(void)
-{
-	float step = 360.0f / samples, t = yaw - 45.0f;
-	unsigned int bits;
-	int a;
-
-	if (t < 0)
-		t += 360.0f;
-	a = (int)(t / step) % samples;
-	bits = 1u << a | 1u << ((a + 1) % samples);
-	/* coming down, what shows from the lower pitch too */
-	if (flags & FLAG_COVER_ROW && ease)
-		bits |= bits << samples;
-	return bits;
-}
-
-/* Draws a loaded list's groups that show. */
-static void draw(int c, int x, int y, unsigned int bits)
+/*
+ * Draws a loaded list's groups that are in view, while the frame's
+ * triangles, *left, last.
+ */
+static void draw(int c, int *left)
 {
 	const struct entry *e = &entries[cache[c].e];
 	int32_t mid[3];
@@ -566,53 +610,47 @@ static void draw(int c, int x, int y, unsigned int bits)
 	mid[0] = (e->col * tile * 2 + tile) * 8;
 	mid[1] = e->height;
 	mid[2] = (e->row * tile * 2 + tile) * 8;
-	memcpy(m.m, turn, sizeof(turn));
-	m.m[9] = inttof32(along(mid, 0) - x);
-	m.m[10] = inttof32(-along(mid, 3) - y);
-	m.m[11] = inttof32(at_depth - along(mid, 6));
+	/*
+	 * the camera's space in yalms, x right, y up and z toward it: a unit
+	 * of a vertex is 8 yalms
+	 */
+	for (k = 0; k < 3; k++) {
+		m.m[k * 3] = axes12[k] * 8;
+		m.m[k * 3 + 1] = axes12[3 + k] * 8;
+		m.m[k * 3 + 2] = -axes12[6 + k] * 8;
+	}
+	m.m[9] = along(mid, 0) * 256;
+	m.m[10] = along(mid, 3) * 256;
+	m.m[11] = -along(mid, 6) * 256;
 	glLoadMatrix4x3(&m);
 	for (k = 0; k < cache[c].ngroups; k++) {
 		const struct group *g = &cache[c].groups[k];
 
-		/* the geometry engine is slow: only the groups that show */
-		if (g->mask & bits && group_shows(e, g, x, y))
-			glCallList(g->list);
+		/* the geometry engine is slow: only the groups in view */
+		if (g->triangles > *left || !group_shows(e, g))
+			continue;
+		glCallList(g->list);
+		*left -= g->triangles;
 	}
 	cache[c].drawn = frame;
 }
 
-/*
- * Sets the projection: the camera sees near pixels in front of the
- * player, zoom (256 for 1) of the map's pixels a screen pixel. The whole
- * matrix is DEPTH_FINE times glOrthof32()'s: the same picture, with w
- * DEPTH_FINE, so depths keep DEPTH_FINE times the steps and surfaces
- * close together do not fight.
- */
-static void project(int near, int zoom)
+/* Sets the camera's lens: what is NEAR to FAR from it, in yalms. */
+static void project(void)
 {
-	int32_t w = SCREEN_WIDTH * 256 / zoom, h = SCREEN_HEIGHT * 256 / zoom;
-	int32_t depth = DEPTH_RANGE + near;
-	m4x4 m = { { 0 } };
-
-	m.m[0] = inttof32(2 * DEPTH_FINE) / w;
-	m.m[5] = -inttof32(2 * DEPTH_FINE) / h;
-	m.m[10] = -inttof32(2 * DEPTH_FINE) / depth;
-	m.m[12] = -inttof32(DEPTH_FINE);
-	m.m[13] = inttof32(DEPTH_FINE);
-	m.m[14] = -(int32_t)((int64_t)inttof32(DEPTH_FINE) *
-			     (DEPTH_RANGE - near) / depth);
-	m.m[15] = inttof32(DEPTH_FINE);
 	glMatrixMode(GL_PROJECTION);
-	glLoadMatrix4x4(&m);
+	glLoadIdentity();
+	gluPerspectivef32(VIEW_DEGREES * DEGREES_IN_CIRCLE / 360,
+			  inttof32(SCREEN_WIDTH) / SCREEN_HEIGHT,
+			  inttof32(NEAR) / 16, inttof32(FAR) / 16);
 	glMatrixMode(GL_MODELVIEW);
 }
 
-void map3d_view(int x, int y, int zoom)
+void map3d_view(void)
 {
 	static uint8_t shown[CACHE];
-	unsigned int bits;
-	int32_t mid[3];
-	int row, col, i, c, n = 0, best = -1, far = INT32_MAX;
+	static int32_t away_of[CACHE];
+	int row, i, c, n = 0, best = -1, far = INT32_MAX, left = BUDGET;
 	int c0, c1, r0, r1, mx, mz;
 
 	if (!on)
@@ -629,37 +667,43 @@ void map3d_view(int x, int y, int zoom)
 		skipped++;
 		return;
 	}
-	at_x = x;
-	at_y = y;
-	at_depth = player_depth;
-	/* the place at the screen's middle, at the player's depth, 1/16 yalm */
-	for (i = 0; i < 3; i++)
-		mid[i] = (int32_t)((x + SCREEN_WIDTH / 2) * axis[i] -
-				   (y + SCREEN_HEIGHT / 2) * axis[3 + i] +
-				   at_depth * axis[6 + i]);
-	mx = mid[0] / 16;
-	mz = mid[2] / 16;
-	c0 = floor_div(mx - REACH, tile);
-	c1 = floor_div(mx + REACH, tile);
-	r0 = floor_div(mz - REACH, tile);
-	r1 = floor_div(mz + REACH, tile);
+	/* the tiles round the place the camera looks at */
+	mx = floor_div(target[0], 16);
+	mz = floor_div(target[2], 16);
+	c0 = floor_div(mx - FAR / 16, tile);
+	c1 = floor_div(mx + FAR / 16, tile);
+	r0 = floor_div(mz - FAR / 16, tile);
+	r1 = floor_div(mz + FAR / 16, tile);
 	for (row = r0; row <= r1; row++) {
 		for (i = first_at(row, c0);
 		     i < nentries && entries[i].row == row &&
 		     entries[i].col <= c1;
 		     i++) {
+			const struct entry *e = &entries[i];
+			int32_t mid[3] = { (e->col * tile * 2 + tile) * 8,
+					   e->height,
+					   (e->row * tile * 2 + tile) * 8 };
 			int dx, dz;
 
-			if (!entry_shows(&entries[i], x, y))
+			if (!in_view(mid, tile * 16))
 				continue;
+			dx = e->col * tile + tile / 2 - mx;
+			dz = row * tile + tile / 2 - mz;
 			c = cached(i);
 			if (c >= 0) {
-				shown[n++] = (uint8_t)c;
+				int k = n++;
+
+				/* the budget leaves out the far */
+				while (k > 0 &&
+				       away_of[k - 1] > dx * dx + dz * dz) {
+					shown[k] = shown[k - 1];
+					away_of[k] = away_of[k - 1];
+					k--;
+				}
+				shown[k] = (uint8_t)c;
+				away_of[k] = dx * dx + dz * dz;
 				continue;
 			}
-			col = entries[i].col;
-			dx = (col * tile + tile / 2) - mx;
-			dz = (row * tile + tile / 2) - mz;
 			if (dx * dx + dz * dz < far) {
 				far = dx * dx + dz * dz;
 				best = i;
@@ -667,15 +711,11 @@ void map3d_view(int x, int y, int zoom)
 		}
 	}
 	wanted = best;
-	bits = turn_bits();
-	/* under a roof, what is nearer than the camera is behind it */
-	near_now =
-		DEPTH_RANGE - (DEPTH_RANGE - camera_away) * ease / EASE_FRAMES;
 	/* the compressed textures' colour pairs */
 	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
-	project(near_now, zoom);
+	project();
 	for (i = 0; i < n; i++)
-		draw(shown[i], x, y, bits);
+		draw(shown[i], &left);
 	glLoadIdentity();
 }
 
@@ -691,119 +731,42 @@ bool map3d_has(const int32_t pos[3])
 	return i < nentries && entries[i].row == row && entries[i].col == col;
 }
 
-/* Reads the covered squares of the tile at (col, row), if it has any. */
-static void enter(int col, int row)
-{
-	int lo = 0, hi = ncovered;
-
-	here_col = col;
-	here_row = row;
-	here_covered = false;
-	while (lo < hi) {
-		int mid = (lo + hi) / 2;
-		const uint8_t *c = cover_index + mid * 4;
-		int r = s16_at(c + 2), cc = s16_at(c);
-
-		if (r < row || (r == row && cc < col))
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	if (lo == ncovered || s16_at(cover_index + lo * 4) != col ||
-	    s16_at(cover_index + lo * 4 + 2) != row)
-		return;
-	here_covered =
-		!read_at(covered_at + ncovered * 4 + lo * tile * tile * 4,
-			 tile * tile * 4, here);
-}
-
-/*
- * Whether a place (1/256 yalm) is on a covered square, near its floor,
- * and the roof over it (1/16 yalm, NOT_COVERED where it is not known).
- */
-static bool covered(const int32_t pos[3], int *roof)
-{
-	int sx = floor_div(pos[0], 256), sz = floor_div(pos[2], 256);
-	int col = floor_div(sx, tile), row = floor_div(sz, tile), k;
-
-	if (col != here_col || row != here_row)
-		enter(col, row);
-	*roof = NOT_COVERED;
-	if (!here_covered)
-		return false;
-	k = ((sz - row * tile) * tile + (sx - col * tile)) * 2;
-	*roof = here[k + 1];
-	return here[k] != NOT_COVERED &&
-	       abs(pos[1] / 16 - here[k]) <= COVER_HEIGHT;
-}
-
-/*
- * How far the camera stands from the player under a roof (1/16 yalm):
- * where its line to their chest passes MARGIN under the roof.
- */
-static int away_under(int roof)
-{
-	float up = sinf(COVER_PITCH * (float)M_PI / 180.0f);
-	int room = player_y - roof - EYE - MARGIN, away;
-
-	if (roof == NOT_COVERED || room <= 0)
-		return roof == NOT_COVERED ? CAMERA_AWAY : CAMERA_MIN;
-	away = (int)(room / up);
-	return away < CAMERA_MIN ? CAMERA_MIN :
-	       away > CAMERA_MAX ? CAMERA_MAX :
-				   away;
-}
-
 bool map3d_player(const int32_t pos[3])
 {
-	int roof = NOT_COVERED, was = ease;
-	bool under;
+	int i;
 
-	player_y = pos[1] / 16;
-	player_at[0] = pos[0] / 16;
-	player_at[1] = player_y;
-	player_at[2] = pos[2] / 16;
-	if (!on)
-		return false;
-	player_col = floor_div(pos[0] >> 8, tile);
-	player_row = floor_div(pos[2] >> 8, tile);
-	under = covered(pos, &roof);
-	if ((flags & FLAG_INDOOR || under) != indoors) {
-		indoors = !indoors;
-		log_line("3d: %s\n", indoors ? "covered" : "open");
-	}
-	if (indoors)
-		camera_away = away_under(roof);
-	if (indoors && ease < EASE_FRAMES)
-		ease++;
-	else if (!indoors && ease > 0)
-		ease--;
-	if (ease != was) {
-		pitch = MAP_PITCH -
-			(MAP_PITCH - COVER_PITCH) * ease / EASE_FRAMES;
-		set_axes();
-	}
-	player_depth = along(player_at, 6);
-	return ease != was;
+	for (i = 0; i < 3; i++)
+		player_at[i] = pos[i] / 16;
+	target[0] = player_at[0];
+	target[1] = player_at[1] - EYE;
+	target[2] = player_at[2];
+	place_eye();
+	return on;
 }
 
-int map3d_lift(int zoom)
+void map3d_project(const int32_t pos[3], int *x, int *y, int *depth)
 {
-	float slope = tanf(pitch * (float)M_PI / 180.0f);
-	int lift = SCREEN_HEIGHT / 2 * 256 / zoom - (int)(camera_away * slope) -
-		   FOOTING;
+	int32_t p[3] = { pos[0] / 16, pos[1] / 16, pos[2] / 16 };
+	int32_t ahead = along(p, 6);
 
-	return lift > 0 ? lift * ease / EASE_FRAMES : 0;
+	*depth = ahead;
+	if (ahead < NEAR) {
+		/* behind the camera: off the screen */
+		*x = *y = -1024;
+		return;
+	}
+	*x = SCREEN_WIDTH / 2 + along(p, 0) * FOCAL / ahead;
+	*y = SCREEN_HEIGHT / 2 - along(p, 3) * FOCAL / ahead;
 }
 
-bool map3d_covered(void)
+int map3d_scale(int depth)
 {
-	return on && indoors;
+	return depth < NEAR ? 0 : FOCAL * 256 / depth;
 }
 
 int32_t map3d_player_depth(void)
 {
-	return player_depth;
+	return along(player_at, 6);
 }
 
 uint32_t map3d_behind(void)
@@ -812,12 +775,26 @@ uint32_t map3d_behind(void)
 
 	log_line("3d: at most %d polygons, %d vertices a frame\n", most_polys,
 		 most_verts);
-	log_line("3d: at %ld, %ld, %ld (1/16 yalm), yaw %d\n",
-		 (long)player_at[0], (long)player_at[1], (long)player_at[2],
-		 (int)yaw);
+	log_line("3d: at %ld, %ld, %ld (1/16 yalm)\n", (long)player_at[0],
+		 (long)player_at[1], (long)player_at[2]);
+	log_line("3d: yaw %d, tilt %d, %d away, %d now\n", (int)yaw, (int)pitch,
+		 away, pulled);
 	most_polys = most_verts = 0;
 	skipped = 0;
 	return n;
+}
+
+/*
+ * Puts screen pixel (x, y) at depth (1/16 yalm) in the camera's space,
+ * in yalms (f32): where the 3D engine draws it there.
+ */
+static void unproject(int x, int y, int32_t depth, int32_t out[3])
+{
+	out[0] = (int32_t)((int64_t)(x - SCREEN_WIDTH / 2) * depth * 256 /
+			   FOCAL);
+	out[1] = (int32_t)((int64_t)(SCREEN_HEIGHT / 2 - y) * depth * 256 /
+			   FOCAL);
+	out[2] = -depth * 256;
 }
 
 /* A north arrow in the top screen's corner, turned with the camera. */
@@ -827,25 +804,29 @@ static void compass(void)
 	int nx = -axes12[2] * COMPASS_SIZE / 4096;
 	int ny = -axes12[8] * COMPASS_SIZE / 4096;
 	int x = SCREEN_WIDTH - COMPASS_SIZE - 4, y = COMPASS_SIZE + 4;
+	int32_t at[3];
 
-	project(near_now, 256);
-	glPushMatrix();
-	glTranslatef32(0, 0, inttof32(near_now - 1));
-	glScalef32(inttof32(256), inttof32(256), inttof32(-256));
+	/* just past the nearest the camera sees, so in front of everything */
+	unproject(x, y, NEAR + 1, at);
+	glLoadIdentity();
+	glTranslatef32(at[0], at[1], at[2]);
+	/* 16 pixels there, in yalms (f32), as a vertex's unit */
+	glScalef32((NEAR + 1) * 4096 / FOCAL, (NEAR + 1) * 4096 / FOCAL,
+		   inttof32(1));
 	GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(COMPASS_ID);
 	GFX_TEX_FORMAT = 0;
 	glBegin(GL_TRIANGLES);
 	/* the north half red, the south half white */
 	glColor3b(255, 60, 40);
-	glVertex3v16((x + nx) * 16, (y + ny) * 16, 0);
-	glVertex3v16((x - ny / 3) * 16, (y + nx / 3) * 16, 0);
-	glVertex3v16((x + ny / 3) * 16, (y - nx / 3) * 16, 0);
+	glVertex3v16(nx * 256, -ny * 256, 0);
+	glVertex3v16(-ny / 3 * 256, -nx / 3 * 256, 0);
+	glVertex3v16(ny / 3 * 256, nx / 3 * 256, 0);
 	glColor3b(240, 240, 240);
-	glVertex3v16((x - nx) * 16, (y - ny) * 16, 0);
-	glVertex3v16((x - ny / 3) * 16, (y + nx / 3) * 16, 0);
-	glVertex3v16((x + ny / 3) * 16, (y - nx / 3) * 16, 0);
+	glVertex3v16(-nx * 256, ny * 256, 0);
+	glVertex3v16(-ny / 3 * 256, -nx / 3 * 256, 0);
+	glVertex3v16(ny / 3 * 256, nx / 3 * 256, 0);
 	glEnd();
-	glPopMatrix(1);
+	glLoadIdentity();
 }
 
 void map3d_flush(void)
@@ -865,45 +846,38 @@ void map3d_flush(void)
 
 void map3d_sprite(const struct map3d_sprite *s)
 {
-	/* rows from the top, the feet and the bottom, and their depths */
-	int ys[3] = { s->top, s->top + s->feet, s->top + s->h };
-	int32_t ds[3] = { s->depth - s->feet * s->rise / 256,
-			  s->depth,
-			  s->depth - (s->h - s->feet) * s->fall / 256 };
-	int x0 = (s->left - at_x) * 16, x1 = (s->left + s->w - at_x) * 16;
+	int32_t depth = s->ghost ? GHOST_AWAY : s->depth, at[3];
+	/*
+	 * a unit of a vertex is a yalm and a picture's pixel 1/16 of one,
+	 * shrunk with the copy as it comes nearer (f32)
+	 */
+	int32_t px = s->ghost ? inttof32(GHOST_AWAY) / s->depth : inttof32(1);
 	int u0 = s->flip ? s->w : 0, u1 = s->flip ? 0 : s->w;
-	int i;
+	int x0 = s->dx, x1 = s->dx + s->w, y0 = -s->dy, y1 = -s->dy - s->h;
 
-	if (!on || behind)
+	if (!on || behind || s->depth < NEAR)
 		return;
-	glPushMatrix();
-	if (s->front)
-		glTranslatef32(0, 0,
-			       inttof32(near_now - near_now / FRONT_SHARE));
-	glScalef32(inttof32(256), inttof32(256), inttof32(-256));
+	/* the feet, on the line from the camera through them */
+	unproject(s->x, s->y, depth, at);
+	glLoadIdentity();
+	glTranslatef32(at[0], at[1], at[2]);
+	glScalef32(px, px, px);
 	GFX_POLY_FORMAT = POLY_ALPHA(s->alpha) | POLY_CULL_NONE |
 			  POLY_ID(s->alpha == 31 ? SPRITE_ID : GHOST_ID);
 	GFX_TEX_FORMAT = s->texture;
 	GFX_PAL_FORMAT = s->palette;
 	glColor3b(255, 255, 255);
 	glBegin(GL_QUADS);
-	for (i = 0; i < 2; i++) {
-		int y0 = (ys[i] - at_y) * 16, y1 = (ys[i + 1] - at_y) * 16;
-		int z0 = (ds[i] - at_depth) * 16;
-		int z1 = (ds[i + 1] - at_depth) * 16;
-		int t0 = (ys[i] - s->top) << 4, t1 = (ys[i + 1] - s->top) << 4;
-
-		glTexCoord2t16(u0 << 4, t0);
-		glVertex3v16(x0, y0, z0);
-		glTexCoord2t16(u1 << 4, t0);
-		glVertex3v16(x1, y0, z0);
-		glTexCoord2t16(u1 << 4, t1);
-		glVertex3v16(x1, y1, z1);
-		glTexCoord2t16(u0 << 4, t1);
-		glVertex3v16(x0, y1, z1);
-	}
+	glTexCoord2t16(u0 << 4, 0);
+	glVertex3v16(x0 * 256, y0 * 256, 0);
+	glTexCoord2t16(u1 << 4, 0);
+	glVertex3v16(x1 * 256, y0 * 256, 0);
+	glTexCoord2t16(u1 << 4, s->h << 4);
+	glVertex3v16(x1 * 256, y1 * 256, 0);
+	glTexCoord2t16(u0 << 4, s->h << 4);
+	glVertex3v16(x0 * 256, y1 * 256, 0);
 	glEnd();
-	glPopMatrix(1);
+	glLoadIdentity();
 }
 
 bool map3d_work(void)

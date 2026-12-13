@@ -21,6 +21,15 @@ void camera_set_mode(enum camera_mode mode);
 /* The mode's name, as the settings and the menu show it. */
 const char *camera_name(enum camera_mode mode);
 
+/*
+ * Whether a 3D map's camera swings round behind the character as it
+ * walks (settings.txt's follow=on), or stays where it is turned.
+ */
+bool camera_follows(void);
+
+/* Sets whether it follows, and saves it in settings.txt. */
+void camera_set_follows(bool on);
+
 /* Puts the camera on the character at map pixel cx, cy at once. */
 void camera_snap(int cx, int cy);
 

@@ -53,6 +53,17 @@ const char *camera_name(enum camera_mode m)
 	return m < CAMERAS ? names[m] : names[CAMERA_DRIFT];
 }
 
+bool camera_follows(void)
+{
+	return !strcmp(settings_get("follow", "off"), "on");
+}
+
+void camera_set_follows(bool on)
+{
+	settings_set("follow", on ? "on" : "off");
+	log_line("follow %s\n", on ? "on" : "off");
+}
+
 void camera_snap(int cx, int cy)
 {
 	at_x = (float)cx;

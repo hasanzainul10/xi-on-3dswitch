@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * A zone's 3D map (tools/mesh_nds.py): its triangles in world tiles,
- * turned by the DS's 3D engine to the camera's angle and drawn on layer
- * 0 in place of the 2D map's pictures. map.c uses it when the zone's
- * folder has a mesh.bin.
+ * seen by a camera behind the player, with perspective, drawn by the
+ * DS's 3D engine on layer 0 in place of the 2D map's pictures. map.c
+ * uses it when the zone's folder has a mesh.bin.
  */
 #ifndef XINDS_MAP3D_H
 #define XINDS_MAP3D_H
@@ -27,56 +27,63 @@ void map3d_set_yaw(float degrees);
 float map3d_yaw(void);
 
 /*
- * The camera, for map_project(): its right, up and forward (4.12 fixed),
- * pixel (0, 0)'s place and the pixels a yalm (8.8 fixed).
+ * The camera's right, up and forward (4.12 fixed), for walking and
+ * facing (map_ground(), map_facing()); origin and px_scale as the 2D
+ * map's, unused.
  */
 void map3d_camera(int16_t axes[9], int32_t origin[2], int *px_scale);
 
 /* A place to stand in the zone (1/256 yalm), from mesh.bin. */
 void map3d_start(int32_t pos[3]);
 
+/* Reads the zone's skies (tools/sky3ds.py's zones/<zone>.sky). */
+void map3d_sky(int zone);
+
+/*
+ * The fog's and the sky's colour at Vana'diel's hour (0 to 24) in a
+ * weather (its number, as the zone's 0x00A gives it): the zone's sky's,
+ * or fine weather's. Call it now and then; the colours change slowly.
+ */
+void map3d_weather(float hour, int weather);
+
 /* Lets go of the open zone's 3D map, and gives the 2D map its layers. */
 void map3d_close(void);
 
 /*
- * Begins a frame with the tiles in a view from map pixel (x, y), those
- * loaded. map3d_flush() sends it.
+ * Begins a frame with the tiles in the camera's view, those loaded.
+ * map3d_flush() sends it.
  */
-void map3d_view(int x, int y, int zoom);
+void map3d_view(void);
 
 /*
- * Where the player stands (1/256 yalm). Under a roof, in a room or a
- * dungeon, the camera comes down and in under it, and what is nearer
- * than it is left out. True while the camera's pitch changes: then
- * map3d_camera()'s axes have changed.
+ * Where the player stands (1/256 yalm): the camera looks at their chest.
+ * True when the map is 3D.
  */
 bool map3d_player(const int32_t pos[3]);
 
 /*
- * How far up to move the view (map pixels, at zoom 256 for 1) so the
- * player stands low on the screen, with the ground in front of the
- * camera under them: 0 in the open.
+ * Tilts the camera down by degrees (within its limits) and brings it
+ * closer by closer (1/16 yalm), in this zone and the next.
  */
-int map3d_lift(int zoom);
+void map3d_tilt(float degrees, int closer);
 
 /*
- * How much nearer the camera each row of a character's picture is
- * (1/256 of a depth unit): those standing up over the feet, and those
- * lying on the floor under them, at the camera's pitch now.
+ * A place (1/256 yalm) on the screen, in pixels, and its depth: how far
+ * it is in front of the camera (1/16 yalm). Off the screen when it is
+ * behind the camera.
  */
-int map3d_rise(void);
-int map3d_fall(void);
+void map3d_project(const int32_t pos[3], int *x, int *y, int *depth);
+
+/*
+ * Screen pixels for a picture's pixel (1/16 yalm) at depth (1/16 yalm),
+ * 8.8 fixed: 0 behind the camera.
+ */
+int map3d_scale(int depth);
 
 /* Whether the map has a tile at pos (1/256 yalm). */
 bool map3d_has(const int32_t pos[3]);
 
-/*
- * Whether the player is under something, a roof or a room's ceiling, or
- * in a dungeon: the camera then comes in under it.
- */
-bool map3d_covered(void);
-
-/* The player's depth, as map3d_player() last had it. */
+/* The player's depth, as map3d_project() gives it. */
 int32_t map3d_player_depth(void);
 
 /*
@@ -89,21 +96,20 @@ uint32_t map3d_behind(void);
 void map3d_flush(void);
 
 /*
- * A character's picture standing in the 3D map, so what is in front of
- * it hides it. Its rows above the feet stand up, nearer to the camera by
- * rise each (1/256 of a depth unit), and those below lie on the floor,
- * nearer by fall each. Depths are as map_project()'s.
+ * A character's or an effect's picture standing in the 3D map, upright
+ * and facing the camera, so what is in front of it hides it. (x, y) and
+ * depth are its anchor's, as map3d_project() gives them; the picture's
+ * top left is (dx, dy) pixels from it, and a pixel is 1/16 yalm.
  */
 struct map3d_sprite {
-	int left, top, w, h, feet;
+	int x, y, dx, dy, w, h;
 	int32_t depth;
-	int rise, fall;
 	/* TEXIMAGE_PARAM and PLTT_BASE, mirrored, and alpha (31 opaque) */
 	uint32_t texture, palette;
 	bool flip;
 	int alpha;
-	/* drawn in front of everything, as near as the camera sees */
-	bool front;
+	/* the see-through copy: drawn in front of everything */
+	bool ghost;
 };
 
 /* Draws s in the frame map3d_view() began, by its view. */

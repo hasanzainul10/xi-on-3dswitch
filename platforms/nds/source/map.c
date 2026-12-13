@@ -615,7 +615,7 @@ bool map_view(int x, int y, int zoom)
 	int mx = x >> coarse, my = y >> coarse;
 
 	if (three_d) {
-		map3d_view(x, y, zoom);
+		map3d_view();
 		return false;
 	}
 	if (!slots)
@@ -664,42 +664,36 @@ static int64_t along(const int32_t pos[3], const int16_t *axis)
 
 void map_project(const int32_t pos[3], int *x, int *y, int *depth)
 {
+	if (three_d) {
+		map3d_project(pos, x, y, depth);
+		return;
+	}
 	/* along() is in 2^-20 yalm and scale in 2^-8 pixels a yalm. */
 	*x = (int)((along(pos, axes) * scale) >> 28) - origin[0];
 	*y = (int)((-along(pos, axes + 3) * scale) >> 28) - origin[1];
 	*depth = (int)(along(pos, axes + 6) >> 16);
 }
 
-bool map_set_yaw(float degrees, int *x, int *y, int32_t ground)
+bool map_set_yaw(float degrees)
 {
-	float px = scale / 256.0f, a, b, r0, r1, r2, u0, u1, u2, det, gy;
-	int32_t at[3];
-	int depth;
-
 	if (!three_d)
 		return false;
 	map3d_set_yaw(degrees);
-	/* the place at (x, y) on the ground, by the view before */
-	a = (*x + origin[0]) / px;
-	b = -(*y + origin[1]) / px;
-	r0 = axes[0] / 4096.0f;
-	r1 = axes[1] / 4096.0f;
-	r2 = axes[2] / 4096.0f;
-	u0 = axes[3] / 4096.0f;
-	u1 = axes[4] / 4096.0f;
-	u2 = axes[5] / 4096.0f;
-	gy = ground / 256.0f;
-	a -= r1 * gy;
-	b -= u1 * gy;
-	det = r0 * u2 - r2 * u0;
 	map3d_camera(axes, origin, &scale);
-	if (det == 0)
-		return true;
-	at[0] = (int32_t)((a * u2 - b * r2) / det * 256);
-	at[1] = ground;
-	at[2] = (int32_t)((r0 * b - u0 * a) / det * 256);
-	map_project(at, x, y, &depth);
 	return true;
+}
+
+void map_tilt(float degrees, int closer)
+{
+	if (!three_d)
+		return;
+	map3d_tilt(degrees, closer);
+	map3d_camera(axes, origin, &scale);
+}
+
+int map_sprite_scale(int depth)
+{
+	return three_d ? map3d_scale(depth) : 256;
 }
 
 bool map_is_3d(void)
@@ -707,27 +701,15 @@ bool map_is_3d(void)
 	return three_d;
 }
 
-bool map_covered(void)
-{
-	return three_d && map3d_covered();
-}
-
 float map_yaw(void)
 {
 	return map3d_yaw();
 }
 
-bool map_player(const int32_t pos[3])
+void map_player(const int32_t pos[3])
 {
-	if (!three_d || !map3d_player(pos))
-		return false;
-	map3d_camera(axes, origin, &scale);
-	return true;
-}
-
-int map_lift(int zoom)
-{
-	return three_d ? map3d_lift(zoom) : 0;
+	if (three_d)
+		map3d_player(pos);
 }
 
 void map_flush(void)

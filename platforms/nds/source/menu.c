@@ -40,7 +40,7 @@ static const char *const page_name[PAGES] = {
 	"Equipment", "Status", "Options",   "Equipment",
 };
 /* the Options page's rows */
-enum { OPTION_CAMERA, OPTIONS };
+enum { OPTION_CAMERA, OPTION_FOLLOW, OPTIONS };
 static const char *const camera_label[CAMERAS] = { "Drift", "Stay", "Centred" };
 #define PICKS (GEAR_BAGS * XI_BAG_SLOTS + 1)
 static struct pick picks[PICKS];
@@ -198,6 +198,12 @@ static void menu_row(int k, struct row *r)
 		snprintf(r->left, sizeof(r->left), "%s", page_name[k + 1]);
 		return;
 	case PAGE_OPTIONS:
+		if (k == OPTION_FOLLOW) {
+			snprintf(r->left, sizeof(r->left), "3D camera");
+			snprintf(r->right, sizeof(r->right), "%s",
+				 camera_follows() ? "Follow" : "Free");
+			return;
+		}
 		snprintf(r->left, sizeof(r->left), "Camera");
 		snprintf(r->right, sizeof(r->right), "%s",
 			 camera_label[camera_mode()]);
@@ -311,6 +317,8 @@ static void choose(int k, bool on_us)
 	if (page == PAGE_OPTIONS) {
 		if (k == OPTION_CAMERA)
 			camera_set_mode((camera_mode() + 1) % CAMERAS);
+		else if (k == OPTION_FOLLOW)
+			camera_set_follows(!camera_follows());
 		return;
 	}
 	if (choosing_kind()) {

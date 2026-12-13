@@ -377,7 +377,12 @@ def main(argv=None):
     area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0],
                                    corners[:, 2] - corners[:, 0]),
                           axis=1) / 2
-    lit = (col[..., :3].max(axis=(1, 2)) > 0) & (area > LEAST_AREA)
+    # black triangles are the game's backs of walls and floors it does
+    # not draw, unless textured: those are floors in deep shadow, which
+    # lifted() lights
+    textured = (tex >= 0) & (tex < len(raw))
+    lit = ((col[..., :3].max(axis=(1, 2)) > 0) | textured) & \
+        (area > LEAST_AREA)
     corners, uv, col, tex, mat = (a[lit] for a in (corners, uv, col, tex,
                                                    mat))
     floors = map_nds.floors_of(args)

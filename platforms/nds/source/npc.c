@@ -927,7 +927,8 @@ void npc_draw(int x, int y, int zoom, bool remask)
 		}
 		if (three_d) {
 			tex_bytes[k] = FRAME * n->cols;
-			stand(k, n, false);
+			if (n->id != ghost_id || !map3d_close_up())
+				stand(k, n, false);
 			if (n->id == ghost_id)
 				stand(k, n, true);
 			continue;

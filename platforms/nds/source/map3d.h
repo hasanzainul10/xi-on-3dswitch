@@ -83,6 +83,12 @@ int map3d_scale(int depth);
 /* Whether the map has a tile at pos (1/256 yalm). */
 bool map3d_has(const int32_t pos[3]);
 
+/*
+ * Whether the camera is pulled in so near the player that their picture
+ * would fill the screen: then only their see-through copy is drawn.
+ */
+bool map3d_close_up(void);
+
 /* The player's depth, as map3d_project() gives it. */
 int32_t map3d_player_depth(void);
 

@@ -47,7 +47,9 @@
  * frame once the way is clear (1/16 yalm)
  */
 #define PULL_GAP 5
-#define PULL_LEAST 8
+#define PULL_LEAST 16
+/* nearer than this, the player is only their see-through copy */
+#define CLOSE_UP 24
 #define PULL_STEP 3
 /* its tilt down, degrees, and its view from top to bottom */
 #define PITCH_MIN 10.0f
@@ -762,6 +764,11 @@ void map3d_project(const int32_t pos[3], int *x, int *y, int *depth)
 int map3d_scale(int depth)
 {
 	return depth < NEAR ? 0 : FOCAL * 256 / depth;
+}
+
+bool map3d_close_up(void)
+{
+	return on && pulled < CLOSE_UP;
 }
 
 int32_t map3d_player_depth(void)

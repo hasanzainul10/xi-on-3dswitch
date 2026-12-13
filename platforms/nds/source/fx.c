@@ -23,6 +23,7 @@
 #include "fx.h"
 #include "lz11.h"
 #include "map.h"
+#include "map3d.h"
 #include "npc.h"
 #include "page.h"
 #include "pak.h"
@@ -37,6 +38,13 @@
 #define MOST_CELLS 32
 #define GLOW_PALETTE 12
 #define DARK_PALETTE 13
+/*
+ * With a 3D map: the glow's alpha, as the 3D engine blends and cannot
+ * add; the 16-colour texture format; and texture memory's bank D
+ */
+#define GLOW_ALPHA 20
+#define TEX_16 3
+#define TEX_D 0x60000
 /* how many effects play at once: a new one takes the oldest's place */
 #define PLAYS 2
 #define MOST_FRAMES 1024
@@ -46,6 +54,8 @@ struct play {
 	char path[96];
 	uint32_t caster, target;
 	int cx, cy, tx, ty;
+	/* the caster's and target's depths, as map_project()'s */
+	int32_t cd, td;
 	uint64_t start;
 	int fps, frames, shown;
 	uint32_t *starts;
@@ -64,6 +74,14 @@ static struct play plays[PLAYS];
 static int8_t owner[NPC_FX_CELLS] = { -1, -1, -1, -1, -1, -1 };
 static uint8_t packed[CELL_BYTES + CELL_BYTES / 8 + 16];
 static uint8_t pixels[CELL_BYTES];
+/*
+ * With a 3D map, the cells as 16-colour textures and the two palettes,
+ * kept here until the vblank writes them, and which are to be written
+ */
+static uint8_t tex_cells[NPC_FX_CELLS][CELL_BYTES];
+static uint16_t tex_palette[2][16];
+static uint8_t cells_dirty;
+static bool palette_dirty;
 
 static uint32_t u32_at(const uint8_t *p)
 {
@@ -149,6 +167,8 @@ void fx_play(int n, uint32_t caster, uint32_t target, int cx, int cy, int tx,
 	p->cy = cy;
 	p->tx = tx;
 	p->ty = ty;
+	/* the player's depth until the caster's and target's are found */
+	p->cd = p->td = map3d_player_depth();
 	p->start = xi_ms();
 	p->shown = -1;
 	p->ncells = 0;
@@ -180,7 +200,10 @@ static int take_cell(int i)
 	return -1;
 }
 
-/* Unpacks a cell's picture into its VRAM, in 8 x 8 tiles of 4 bits. */
+/*
+ * Unpacks a cell's picture into its VRAM, in 8 x 8 tiles of 4 bits, or
+ * for a 3D map into its texture, as the rows are.
+ */
 static bool put_cell(const char *path, uint32_t at, uint32_t len, int k)
 {
 	uint16_t *vram = npc_fx_cell(k);
@@ -190,6 +213,11 @@ static bool put_cell(const char *path, uint32_t at, uint32_t len, int k)
 	    lz11_size(packed, len) != CELL_BYTES ||
 	    lz11_decode(packed, len, pixels))
 		return false;
+	if (map_is_3d()) {
+		memcpy(tex_cells[k], pixels, CELL_BYTES);
+		cells_dirty |= 1 << k;
+		return true;
+	}
 	for (y = 0; y < CELL; y++) {
 		for (x = 0; x < CELL; x += 4) {
 			const uint8_t *row = pixels + y * (CELL / 2) + x / 2;
@@ -240,16 +268,21 @@ static void load_frame(int i, int f)
 	}
 }
 
-/* Where entity id stands, as a map pixel; false when it is not seen. */
-static bool place_of(const struct xi_zone *z, uint32_t id, int *x, int *y)
+/*
+ * Where entity id stands, as a map pixel, and its depth; false when it
+ * is not seen.
+ */
+static bool place_of(const struct xi_zone *z, uint32_t id, int *x, int *y,
+		     int32_t *depth)
 {
 	int32_t at[3];
-	int i, depth;
+	int i, d;
 
 	if (z && id && id == z->login->character) {
 		for (i = 0; i < 3; i++)
 			at[i] = (int32_t)(z->pos[i] * 256);
-		map_project(at, x, y, &depth);
+		map_project(at, x, y, &d);
+		*depth = d;
 		return true;
 	}
 	for (i = 0; z && id && i < XI_ENTITIES; i++) {
@@ -260,15 +293,74 @@ static bool place_of(const struct xi_zone *z, uint32_t id, int *x, int *y)
 		at[0] = (int32_t)(e->pos[0] * 256);
 		at[1] = (int32_t)(e->pos[1] * 256);
 		at[2] = (int32_t)(e->pos[2] * 256);
-		map_project(at, x, y, &depth);
+		map_project(at, x, y, &d);
+		*depth = d;
 		return true;
 	}
 	return false;
 }
 
+/* Stands a cell in the 3D map, at the depth of its step on the line. */
+static void stand(const struct play *p, const struct cell *cell)
+{
+	bool flip = p->tx < p->cx;
+	int ax = p->cx + (p->tx - p->cx) * cell->step / STEPS;
+	int ay = p->cy + (p->ty - p->cy) * cell->step / STEPS;
+	int feet = -cell->dy < 0 ? 0 : -cell->dy;
+	struct map3d_sprite s = {
+		.left = flip ? ax - cell->dx - CELL : ax + cell->dx,
+		.top = ay + cell->dy,
+		.w = CELL,
+		.h = CELL,
+		.feet = feet > CELL ? CELL : feet,
+		.depth = p->cd + (p->td - p->cd) * cell->step / STEPS,
+		.rise = NPC_ROW_NEARER,
+		.fall = NPC_FLOOR_NEARER,
+		.texture = (NPC_FX_TEX + cell->vram * CELL_BYTES) >> 3 |
+			   3 << 20 | 3 << 23 | TEX_16 << 26 | 1 << 29,
+		.palette = (NPC_FX_PALETTE + cell->layer * 32) / 16,
+		.flip = flip,
+		.alpha = cell->layer ? 31 : GLOW_ALPHA,
+	};
+
+	map3d_sprite(&s);
+}
+
+void fx_vblank(void)
+{
+	int k;
+
+	if (!map_is_3d() || (!cells_dirty && !palette_dirty))
+		return;
+	if (cells_dirty) {
+		vramSetBankD(VRAM_D_LCD);
+		for (k = 0; k < NPC_FX_CELLS; k++) {
+			uint16_t *to = VRAM_D + (NPC_FX_TEX - TEX_D) / 2 +
+				       k * CELL_BYTES / 2;
+
+			if (!(cells_dirty & 1 << k))
+				continue;
+			DC_FlushRange(tex_cells[k], CELL_BYTES);
+			dmaCopyHalfWords(3, tex_cells[k], to, CELL_BYTES);
+		}
+		vramSetBankD(VRAM_D_TEXTURE_SLOT3);
+		cells_dirty = 0;
+	}
+	if (palette_dirty) {
+		const uint16_t *from = &tex_palette[0][0];
+
+		vramSetBankF(VRAM_F_LCD);
+		for (k = 0; k < 32; k++)
+			VRAM_F[NPC_FX_PALETTE / 2 + k] = from[k];
+		vramSetBankF(VRAM_F_TEX_PALETTE);
+		palette_dirty = false;
+	}
+}
+
 void fx_draw(const struct xi_zone *z, int x, int y)
 {
 	int i, c, o = NPC_FX_OAM;
+	bool three_d = map_is_3d();
 
 	for (i = 0; i < PLAYS; i++) {
 		struct play *p = &plays[i];
@@ -281,8 +373,8 @@ void fx_draw(const struct xi_zone *z, int x, int y)
 			stop(i);
 			continue;
 		}
-		place_of(z, p->caster, &p->cx, &p->cy);
-		place_of(z, p->target, &p->tx, &p->ty);
+		place_of(z, p->caster, &p->cx, &p->cy, &p->cd);
+		place_of(z, p->target, &p->tx, &p->ty, &p->td);
 		if (f != p->shown) {
 			p->shown = f;
 			load_frame(i, f);
@@ -292,6 +384,13 @@ void fx_draw(const struct xi_zone *z, int x, int y)
 				SPRITE_PALETTE[DARK_PALETTE * 16 + c] =
 					p->palette[1][c];
 			}
+			memcpy(tex_palette, p->palette, sizeof(tex_palette));
+			palette_dirty = true;
+		}
+		if (three_d) {
+			for (c = 0; c < p->ncells; c++)
+				stand(p, &p->cells[c]);
+			continue;
 		}
 		for (c = 0; c < p->ncells && o < NPC_FX_OAM + NPC_FX_CELLS;
 		     c++) {

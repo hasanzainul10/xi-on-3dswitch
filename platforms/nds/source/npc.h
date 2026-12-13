@@ -104,4 +104,20 @@ uint16_t *npc_fx_cell(int k);
 /* the OAM entries after the characters', for the effects' cells */
 #define NPC_FX_OAM 24
 
+/*
+ * With a 3D map: where the effects' cells start in texture memory, after
+ * the characters', and their two palettes in texture palette memory
+ * (bytes)
+ */
+#define NPC_FX_TEX 0x78000
+#define NPC_FX_PALETTE 0x1800
+
+/*
+ * How much nearer each sprite row above the feet is, in 1/256 of 1/16
+ * yalm: tan(30 degrees), the camera's pitch, over 16 pixels a yalm,
+ * times 16; and how much nearer the floor gets each row below them.
+ */
+#define NPC_ROW_NEARER 148
+#define NPC_FLOOR_NEARER 443
+
 #endif

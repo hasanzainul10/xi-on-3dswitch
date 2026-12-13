@@ -55,6 +55,9 @@ void map3d_player(int x, int y, int32_t depth);
 /* Whether the view has a chunk at map pixel (x, y). */
 bool map3d_drawn_at(int x, int y);
 
+/* The player's depth, as map3d_player() last had it. */
+int32_t map3d_player_depth(void);
+
 /*
  * The frames left out since the last call, as the geometry engine was
  * still behind with the one before.

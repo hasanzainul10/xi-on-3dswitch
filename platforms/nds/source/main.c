@@ -935,6 +935,7 @@ int main(void)
 		cothread_yield_irq(IRQ_VBLANK);
 		step_to(12);
 		npc_vblank();
+		fx_vblank();
 		map_vblank();
 		hud_vblank();
 		shade_vblank();

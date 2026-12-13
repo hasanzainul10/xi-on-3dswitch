@@ -585,6 +585,11 @@ void map3d_player(int x, int y, int32_t depth)
 	}
 }
 
+int32_t map3d_player_depth(void)
+{
+	return player_depth;
+}
+
 uint32_t map3d_behind(void)
 {
 	uint32_t n = skipped;

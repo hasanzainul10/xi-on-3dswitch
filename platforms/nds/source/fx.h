@@ -29,4 +29,7 @@ void fx_draw(const struct xi_zone *z, int x, int y);
 /* Whether an effect is playing. */
 bool fx_playing(void);
 
+/* Writes the effects' cells and palettes for a 3D map, in the vblank. */
+void fx_vblank(void);
+
 #endif

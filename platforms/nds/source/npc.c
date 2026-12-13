@@ -91,14 +91,14 @@
 #define TEX_SLOT (SIZE * SIZE * WIDEST)
 #define TEX_256 4
 #define GHOST_ALPHA 10
-/*
- * How much nearer each sprite row above the feet is, in 1/256 of 1/16
- * yalm: tan(30 degrees), the camera's pitch, over 16 pixels a yalm,
- * times 16.
- */
-#define ROW_NEARER 148
-/* how much nearer the floor gets each row below the feet, likewise */
-#define FLOOR_NEARER 443
+/* frames until a slot whose picture was not there is drawn again */
+#define RETRY 16
+#define ROW_NEARER NPC_ROW_NEARER
+#define FLOOR_NEARER NPC_FLOOR_NEARER
+_Static_assert(TEX_BASE + SHOWN * TEX_SLOT <= NPC_FX_TEX,
+	       "the characters' textures run into the effects'");
+_Static_assert(SHOWN * 256 * 2 <= NPC_FX_PALETTE,
+	       "the characters' palettes run into the effects'");
 
 struct npc {
 	uint32_t id;
@@ -120,6 +120,8 @@ struct slot {
 	int x, y, sprite, facing, motion, frame;
 	bool dressed;
 	struct gear_look look;
+	/* with a 3D map, frames until a picture not yet there is tried again */
+	int retry;
 };
 
 /*
@@ -600,9 +602,10 @@ static bool draw_dressed(int slot, const struct npc *n, int frame, int facing)
 
 /*
  * Draws a character into a slot's texture and palette, for a 3D map: as
- * a picture is, row by row, a byte a pixel.
+ * a picture is, row by row, a byte a pixel. False when its picture is
+ * not there yet, and the slot is left clear.
  */
-static void draw_texture(int slot, const struct npc *n, int frame)
+static bool draw_texture(int slot, const struct npc *n, int frame)
 {
 	static const uint8_t drawn[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
 	static uint8_t pix[PICTURE * WIDEST];
@@ -616,15 +619,16 @@ static void draw_texture(int slot, const struct npc *n, int frame)
 	if (n->dressed && frame >= 0 &&
 	    gear_draw(&n->look, n->motion, frame, drawn[n->facing & 7], tex,
 		      ext_pal[slot]))
-		return;
+		return true;
 	c = sprite_file(n->sprite);
 	if (!c || frame < 0 || c->cols != n->cols ||
 	    !picture(c, n->motion, frame, drawn[n->facing & 7], pix))
-		return;
+		return false;
 	for (i = 0; i < 16; i++)
 		ext_pal[slot][i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
 	for (i = 0; i < SIZE * SIZE * n->cols; i++)
 		tex[i] = (pix[i / 2] >> ((i & 1) * 4)) & 15;
+	return true;
 }
 
 /* Stands a character in the 3D map, from its slot's texture. */
@@ -875,17 +879,19 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			slots[k].used = true;
 			slots[k].id = n->id;
 			slots[k].sprite = -1;
+			slots[k].retry = 0;
 		}
 		s = &slots[k];
 		if ((!three_d && (remask || s->x != n->x || s->y != n->y)) ||
-		    s->sprite != n->sprite || s->facing != n->facing ||
-		    s->motion != n->motion || s->frame != frame ||
-		    s->dressed != n->dressed ||
+		    (s->retry && !--s->retry) || s->sprite != n->sprite ||
+		    s->facing != n->facing || s->motion != n->motion ||
+		    s->frame != frame || s->dressed != n->dressed ||
 		    (n->dressed &&
 		     memcmp(&s->look, &n->look, sizeof(n->look)))) {
-			if (three_d)
-				draw_texture(k, n, frame);
-			else
+			s->retry = 0;
+			if (three_d && !draw_texture(k, n, frame))
+				s->retry = RETRY;
+			else if (!three_d)
 				draw_slot(k, n, frame);
 			s->x = n->x;
 			s->y = n->y;

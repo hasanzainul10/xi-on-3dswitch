@@ -27,6 +27,11 @@
 #define COMPASS_ID 5
 /* the compass's half length, pixels */
 #define COMPASS_SIZE 10
+/* a cell's side (yalms), and the lists it sees at most */
+#define CELL_YALMS 8
+#define SIGHT_MOST 256
+#define CELL_BYTES 20
+#define SIGHT_BYTES 8
 /* lists loaded at once, and a list's groups at most */
 #define CACHE 64
 #define CACHE_BYTES (512 * 1024)
@@ -62,13 +67,18 @@
  */
 #define TAN_Y 2365
 #define TAN_X (TAN_Y * SCREEN_WIDTH / SCREEN_HEIGHT)
+/* the sides' secants, 4.12: a ball's reach across each side */
+#define SEC_Y 4730
+#define SEC_X 5169
 /* pixels from the screen's middle to its top for a tangent of 1 */
 #define FOCAL (SCREEN_HEIGHT / 2 * 4096 / TAN_Y)
 /*
- * the triangles a frame draws at most: the 3D engine keeps 2048, and the
- * characters and effects need some
+ * the triangles a frame sends at most: the 3D engine keeps 2048, but
+ * those off the screen are not kept, and a group's box takes in some
  */
-#define BUDGET 1800
+#define BUDGET 3500
+/* the groups a frame draws at most */
+#define FRAME_GROUPS 512
 /*
  * the fog starts FOG_FROM (1/16 yalm) from the camera and is whole by
  * FAR. Its 32 steps are FOG_STEP of the 3D engine's 24-bit depths each,
@@ -123,6 +133,24 @@ static struct entry *entries;
 static int nentries;
 static uint32_t lists_at;
 static bool on;
+/*
+ * the walkable cells, by row, column and level, and what each sees: its
+ * lists with a bit for each of their groups (tools/pvs_nds.py)
+ */
+struct cell {
+	int16_t col, row, level;
+	uint32_t at, n, whole;
+};
+static struct cell *cells;
+static int ncells;
+static uint32_t sights_at;
+/* the cell the player is in, and what it sees, or -1 for none */
+static int here = -1;
+static struct sight {
+	uint16_t list;
+	uint32_t groups;
+} sight[SIGHT_MOST];
+static int nsight;
 /*
  * the camera: its turn and tilt (degrees), how far it stands (1/16
  * yalm), all kept across zones; its axes, right, up and forward, as
@@ -212,6 +240,9 @@ void map3d_close(void)
 	free(entries);
 	entries = NULL;
 	nentries = 0;
+	free(cells);
+	cells = NULL;
+	ncells = 0;
 	REG_DISPCNT &= ~(ENABLE_3D | DISPLAY_BG0_ACTIVE);
 	vramSetBankF(VRAM_F_SPRITE_EXT_PALETTE);
 	vramSetPrimaryBanks(VRAM_A_MAIN_BG_0x06000000,
@@ -313,6 +344,36 @@ static void start_3d(void)
 	vramSetBankF(VRAM_F_TEX_PALETTE);
 }
 
+/* Reads the walkable cells' table: n cells, from byte at. */
+static int read_cells(int n, uint32_t at)
+{
+	uint8_t *table = malloc((size_t)n * CELL_BYTES + 1);
+	int i;
+
+	cells = malloc(sizeof(*cells) * n + 1);
+	if (!table || !cells || read_at(at, (uint32_t)n * CELL_BYTES, table)) {
+		log_line("%s: no room for its %d cells\n", path, n);
+		free(table);
+		return -1;
+	}
+	for (i = 0; i < n; i++) {
+		const uint8_t *p = table + i * CELL_BYTES;
+
+		cells[i].col = s16_at(p);
+		cells[i].row = s16_at(p + 2);
+		cells[i].level = s16_at(p + 4);
+		cells[i].at = u32_at(p + 8);
+		cells[i].n = u32_at(p + 12);
+		cells[i].whole = u32_at(p + 16);
+	}
+	ncells = n;
+	sights_at = at + (uint32_t)n * CELL_BYTES;
+	here = -1;
+	nsight = 0;
+	free(table);
+	return 0;
+}
+
 /* Reads the lists' table. */
 static int read_tables(uint32_t at)
 {
@@ -323,6 +384,8 @@ static int read_tables(uint32_t at)
 		return -1;
 	nentries = (int)u32_at(head);
 	lists_at = u32_at(head + 4) + (uint32_t)nentries * ENTRY;
+	if (read_cells((int)u32_at(head + 8), u32_at(head + 12)))
+		return -1;
 	table = malloc((size_t)nentries * ENTRY);
 	entries = malloc(sizeof(*entries) * nentries);
 	if (!table || !entries ||
@@ -408,7 +471,7 @@ int map3d_open(const char *dir)
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
 	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 10) {
+	    s16_at(head + 4) != 11) {
 		if (file)
 			fclose(file);
 		file = NULL;
@@ -573,45 +636,52 @@ static int32_t along(const int32_t p[3], int k)
 	       12;
 }
 
-/* Whether a ball at mid, r across (1/16 yalm), is in the camera's view. */
+/*
+ * Whether a ball at mid, r from its middle (1/16 yalm), is in the
+ * camera's view: in front of each of its four sides by less than r,
+ * across that side (r over the side's cosine).
+ */
 static bool in_view(const int32_t mid[3], int32_t r)
 {
 	int32_t ahead = along(mid, 6), side = along(mid, 0);
 	int32_t rise = along(mid, 3);
-	int32_t wide = (ahead * TAN_X >> 12) + r * 2;
-	int32_t high = (ahead * TAN_Y >> 12) + r * 2;
+	int32_t wide = (ahead * TAN_X >> 12) + (r * SEC_X >> 12);
+	int32_t high = (ahead * TAN_Y >> 12) + (r * SEC_Y >> 12);
 
 	return ahead > NEAR - r && ahead < FAR + r && side > -wide &&
 	       side < wide && rise > -high && rise < high;
 }
 
-/* Whether a group's box is in the camera's view. */
-static bool group_shows(const struct entry *e, const struct group *g)
+/* Half a box's diagonal (1/16 yalm), a little over: its ball's radius. */
+static int32_t half_diagonal(const int16_t box[6])
 {
-	int32_t mid[3];
+	int32_t x = box[3] - box[0], y = box[4] - box[1], z = box[5] - box[2];
+	int32_t most = x > y ? x : y, rest;
 
+	most = most > z ? most : z;
+	rest = x + y + z - most;
+	/* the longest side and half the rest: within 12% of the diagonal */
+	return (most + rest / 2) / 2 + 2;
+}
+
+/* A group's box's middle (1/16 yalm). */
+static void group_mid(const struct entry *e, const struct group *g,
+		      int32_t mid[3])
+{
 	mid[0] = (e->col * tile * 2 + tile) * 8 + (g->box[0] + g->box[3]) / 2;
 	mid[1] = e->height + (g->box[1] + g->box[4]) / 2;
 	mid[2] = (e->row * tile * 2 + tile) * 8 + (g->box[2] + g->box[5]) / 2;
-	return in_view(mid, (g->box[3] - g->box[0] + g->box[4] - g->box[1] +
-			     g->box[5] - g->box[2]) /
-				    2);
 }
 
-/*
- * Draws a loaded list's groups that are in view, while the frame's
- * triangles, *left, last.
- */
-static void draw(int c, int *left)
+/* Sets the matrix for a loaded list's tile, in the camera's space. */
+static void tile_matrix(int c)
 {
 	const struct entry *e = &entries[cache[c].e];
-	int32_t mid[3];
+	int32_t mid[3] = { (e->col * tile * 2 + tile) * 8, e->height,
+			   (e->row * tile * 2 + tile) * 8 };
 	m4x3 m;
 	int k;
 
-	mid[0] = (e->col * tile * 2 + tile) * 8;
-	mid[1] = e->height;
-	mid[2] = (e->row * tile * 2 + tile) * 8;
 	/*
 	 * the camera's space in yalms, x right, y up and z toward it: a unit
 	 * of a vertex is 8 yalms
@@ -625,16 +695,44 @@ static void draw(int c, int *left)
 	m.m[10] = along(mid, 3) * 256;
 	m.m[11] = -along(mid, 6) * 256;
 	glLoadMatrix4x3(&m);
+}
+
+/* the groups a frame draws, nearest first */
+static struct {
+	int n;
+	uint8_t c[FRAME_GROUPS], k[FRAME_GROUPS];
+	int32_t away[FRAME_GROUPS];
+} near;
+
+/* Puts a loaded list's groups in mask that are in view in near. */
+static void gather(int c, uint32_t mask)
+{
+	const struct entry *e = &entries[cache[c].e];
+	int k, j;
+
+	cache[c].drawn = frame;
 	for (k = 0; k < cache[c].ngroups; k++) {
 		const struct group *g = &cache[c].groups[k];
+		int32_t mid[3], away;
 
-		/* the geometry engine is slow: only the groups in view */
-		if (g->triangles > *left || !group_shows(e, g))
+		if (!(mask >> k & 1))
 			continue;
-		glCallList(g->list);
-		*left -= g->triangles;
+		group_mid(e, g, mid);
+		/* the geometry engine is slow: only the groups in view */
+		if (!in_view(mid, half_diagonal(g->box)) ||
+		    near.n == FRAME_GROUPS)
+			continue;
+		away = abs(mid[0] - eye[0]) + abs(mid[1] - eye[1]) +
+		       abs(mid[2] - eye[2]);
+		for (j = near.n++; j > 0 && near.away[j - 1] > away; j--) {
+			near.c[j] = near.c[j - 1];
+			near.k[j] = near.k[j - 1];
+			near.away[j] = near.away[j - 1];
+		}
+		near.c[j] = (uint8_t)c;
+		near.k[j] = (uint8_t)k;
+		near.away[j] = away;
 	}
-	cache[c].drawn = frame;
 }
 
 /* Sets the camera's lens: what is NEAR to FAR from it, in yalms. */
@@ -648,12 +746,68 @@ static void project(void)
 	glMatrixMode(GL_MODELVIEW);
 }
 
+/* the lists a frame draws, nearest first, and the one it wants loaded */
+static struct {
+	int n, best, far;
+	uint8_t shown[CACHE];
+	int32_t away[CACHE];
+	uint32_t mask[CACHE];
+} pick;
+
+/* Puts list i, its groups in mask, in the frame if it is in view. */
+static void consider(int i, uint32_t mask)
+{
+	const struct entry *e = &entries[i];
+	int32_t mid[3] = { (e->col * tile * 2 + tile) * 8, e->height,
+			   (e->row * tile * 2 + tile) * 8 };
+	int dx = e->col * tile + tile / 2 - floor_div(target[0], 16);
+	int dz = e->row * tile + tile / 2 - floor_div(target[2], 16);
+	int c, k;
+
+	if (!in_view(mid, tile * 16))
+		return;
+	c = cached(i);
+	if (c < 0) {
+		if (dx * dx + dz * dz < pick.far) {
+			pick.far = dx * dx + dz * dz;
+			pick.best = i;
+		}
+		return;
+	}
+	if (pick.n == CACHE)
+		return;
+	/* the budget leaves out the far */
+	for (k = pick.n++; k > 0 && pick.away[k - 1] > dx * dx + dz * dz; k--) {
+		pick.shown[k] = pick.shown[k - 1];
+		pick.away[k] = pick.away[k - 1];
+		pick.mask[k] = pick.mask[k - 1];
+	}
+	pick.shown[k] = (uint8_t)c;
+	pick.away[k] = dx * dx + dz * dz;
+	pick.mask[k] = mask;
+}
+
+/* Puts the tiles round the place the camera looks at in the frame. */
+static void consider_round(void)
+{
+	int mx = floor_div(target[0], 16), mz = floor_div(target[2], 16);
+	int c0 = floor_div(mx - FAR / 16, tile);
+	int c1 = floor_div(mx + FAR / 16, tile);
+	int row, i;
+
+	for (row = floor_div(mz - FAR / 16, tile);
+	     row <= floor_div(mz + FAR / 16, tile); row++) {
+		for (i = first_at(row, c0);
+		     i < nentries && entries[i].row == row &&
+		     entries[i].col <= c1;
+		     i++)
+			consider(i, UINT32_MAX);
+	}
+}
+
 void map3d_view(void)
 {
-	static uint8_t shown[CACHE];
-	static int32_t away_of[CACHE];
-	int row, i, c, n = 0, best = -1, far = INT32_MAX, left = BUDGET;
-	int c0, c1, r0, r1, mx, mz;
+	int i, last, left = BUDGET;
 
 	if (!on)
 		return;
@@ -669,56 +823,98 @@ void map3d_view(void)
 		skipped++;
 		return;
 	}
-	/* the tiles round the place the camera looks at */
-	mx = floor_div(target[0], 16);
-	mz = floor_div(target[2], 16);
-	c0 = floor_div(mx - FAR / 16, tile);
-	c1 = floor_div(mx + FAR / 16, tile);
-	r0 = floor_div(mz - FAR / 16, tile);
-	r1 = floor_div(mz + FAR / 16, tile);
-	for (row = r0; row <= r1; row++) {
-		for (i = first_at(row, c0);
-		     i < nentries && entries[i].row == row &&
-		     entries[i].col <= c1;
-		     i++) {
-			const struct entry *e = &entries[i];
-			int32_t mid[3] = { (e->col * tile * 2 + tile) * 8,
-					   e->height,
-					   (e->row * tile * 2 + tile) * 8 };
-			int dx, dz;
-
-			if (!in_view(mid, tile * 16))
-				continue;
-			dx = e->col * tile + tile / 2 - mx;
-			dz = row * tile + tile / 2 - mz;
-			c = cached(i);
-			if (c >= 0) {
-				int k = n++;
-
-				/* the budget leaves out the far */
-				while (k > 0 &&
-				       away_of[k - 1] > dx * dx + dz * dz) {
-					shown[k] = shown[k - 1];
-					away_of[k] = away_of[k - 1];
-					k--;
-				}
-				shown[k] = (uint8_t)c;
-				away_of[k] = dx * dx + dz * dz;
-				continue;
-			}
-			if (dx * dx + dz * dz < far) {
-				far = dx * dx + dz * dz;
-				best = i;
-			}
-		}
+	pick.n = 0;
+	pick.best = -1;
+	pick.far = INT32_MAX;
+	/* what the player's cell sees, or without one, all round */
+	if (here >= 0) {
+		for (i = 0; i < nsight; i++)
+			if (sight[i].list < nentries)
+				consider(sight[i].list, sight[i].groups);
+	} else {
+		consider_round();
 	}
-	wanted = best;
+	wanted = pick.best;
 	/* the compressed textures' colour pairs */
 	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
 	project();
-	for (i = 0; i < n; i++)
-		draw(shown[i], &left);
+	near.n = 0;
+	for (i = 0; i < pick.n; i++)
+		gather(pick.shown[i], pick.mask[i]);
+	/* the nearest groups first, till the budget is spent */
+	for (i = 0, last = -1; i < near.n; i++) {
+		const struct group *g = &cache[near.c[i]].groups[near.k[i]];
+
+		if (g->triangles > left)
+			continue;
+		if (near.c[i] != last) {
+			last = near.c[i];
+			tile_matrix(last);
+		}
+		glCallList(g->list);
+		left -= g->triangles;
+	}
 	glLoadIdentity();
+}
+
+/* The cell (an index in cells) under a place (1/16 yalm), or -1. */
+static int cell_at(const int32_t p[3])
+{
+	int col = floor_div(p[0], CELL_YALMS * 16);
+	int row = floor_div(p[2], CELL_YALMS * 16);
+	int lo = 0, hi = ncells, best = -1, gap = INT32_MAX;
+
+	while (lo < hi) {
+		int mid = (lo + hi) / 2;
+
+		if (cells[mid].row < row ||
+		    (cells[mid].row == row && cells[mid].col < col))
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	/* the cell's level nearest the feet */
+	for (; lo < ncells && cells[lo].row == row && cells[lo].col == col;
+	     lo++) {
+		if (abs(cells[lo].level - p[1]) < gap) {
+			gap = abs(cells[lo].level - p[1]);
+			best = lo;
+		}
+	}
+	return best;
+}
+
+/* Reads what cell k sees. False, keeping what was seen, if it cannot. */
+static bool read_sight(int k)
+{
+	const struct cell *c = &cells[k];
+	uint8_t *packed;
+	bool ok;
+
+	if (c->whole > sizeof(sight) || c->whole % SIGHT_BYTES)
+		return false;
+	if (!c->whole) {
+		nsight = 0;
+		return true;
+	}
+	packed = malloc(c->n);
+	ok = packed && !read_at(sights_at + c->at, c->n, packed) &&
+	     lz11_size(packed, c->n) == c->whole;
+	if (ok) {
+		static uint8_t raw[sizeof(sight)];
+		int i;
+
+		ok = !lz11_decode(packed, c->n, raw);
+		for (i = 0; ok && i < (int)(c->whole / SIGHT_BYTES); i++) {
+			sight[i].list =
+				(uint16_t)(raw[i * 8] | raw[i * 8 + 1] << 8);
+			sight[i].groups = u32_at(raw + i * 8 + 4);
+		}
+		if (ok)
+			nsight = (int)(c->whole / SIGHT_BYTES);
+	}
+	free(packed);
+	return ok;
 }
 
 bool map3d_has(const int32_t pos[3])
@@ -743,6 +939,15 @@ bool map3d_player(const int32_t pos[3])
 	target[1] = player_at[1] - EYE;
 	target[2] = player_at[2];
 	place_eye();
+	if (on && ncells) {
+		int k = cell_at(player_at);
+
+		/* off the cells: all round; a cell not read: the last one's */
+		if (k < 0)
+			here = -1;
+		else if (k != here && read_sight(k))
+			here = k;
+	}
 	return on;
 }
 

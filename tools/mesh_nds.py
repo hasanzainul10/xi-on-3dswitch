@@ -11,8 +11,13 @@ cube its triangles' middles are in, each with its box, so the client
 sends only those in view. Triangles of no size are left out; the rest
 show both sides, and fade into the fog (POLYGON_ATTR).
 
+Most of a town's triangles in the camera's view are hidden behind
+walls and houses, and the DS cannot tell which. So for each walkable
+cell the groups it can see are worked out on the GPU (tools/pvs_nds.py),
+and the client sends only those.
+
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 10), 0 (u16), how many textures (u16), the
+  "XN3D", version (u16, 11), 0 (u16), how many textures (u16), the
   scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes (u32), a
   place to stand (3 x s32, 1/256 yalm: the walkable square nearest the
   middle of them), 0 (u16), TILE_YALMS (u16), then the textures: the
@@ -20,16 +25,22 @@ show both sides, and fade into the fog (POLYGON_ATTR).
   pairs (4 x u32), then each slot's from its start and the pairs
   (tools/tex4x4_nds.py), then
     how many lists (u32), where they start (u32, from the file's
-    start), 0 (u32), 0 (u32)
+    start), how many cells (u32), where they start (u32)
   then for each list, by tile row (z) then column (x):
     the tile's column and row (s16 each), its middle's height (s32,
     1/16 yalm, the game's y), where its list starts past the lists'
     table (u32), its bytes packed (u32) and unpacked (u32), 0 (u32)
   then the lists, LZ11 (tools/lz11.py). Unpacked, a list is how many
   groups it has (u32), then each group: 0xFFFF (u16), its triangles
-  (u16), its box
-  (6 x s16: least x, y, z then most, 1/16 yalm from the tile's middle),
-  then its own list: its length in words (u32) then the words.
+  (u16), its box (6 x s16: least x, y, z then most, 1/16 yalm from the
+  tile's middle), then its own list: its length in words (u32) then the
+  words. Then for each walkable cell, by row (z), column (x) and floor:
+    its column and row (s16 each, pvs_nds.CELL_YALMS yalms), its floor
+    (s16, 1/16 yalm, the game's y), 0 (u16), where what it sees starts
+    past the cells' table (u32), its bytes packed (u32) and unpacked
+    (u32)
+  then what each sees, LZ11: the lists it sees groups of, each its
+  number (u16), 0 (u16) and a bit for each of its groups (u32).
 
 A list's vertices are in yalms from its tile's middle, VERTEX_UNIT to a
 yalm (VTX_16).
@@ -38,11 +49,13 @@ import argparse
 import os
 import struct
 import sys
+import time
 
 import numpy as np
 
 import lz11
 import map_nds
+import pvs_nds
 import tex4x4_nds
 
 # the sizes textures had as direct colour in banks A to C, which none
@@ -61,6 +74,10 @@ ENTRY = 24
 TILE_YALMS = 16
 BAND_YALMS = 32
 CELL_YALMS = 8
+# a list's groups at most: a tile's cubes in a band
+GROUPS_MOST = 32
+assert (TILE_YALMS // CELL_YALMS) ** 2 * (BAND_YALMS // CELL_YALMS + 1) <= \
+    GROUPS_MOST
 # VTX_16: 4.12 fixed, 8 yalms a unit: 512 a yalm
 VERTEX_UNIT = 512
 # the darkest a vertex is lit, a share of as the texture is
@@ -284,7 +301,8 @@ def lifted(rgb):
 
 def tile_lists(kept, params, sizes):
     """The lists: (column, row, height, packed list, its unpacked size)
-    each."""
+    each, and each triangle's list and group in it, as list * 32 + group
+    (-1 for one too far from its tile to be kept)."""
     corners, uv, colours, tex, alpha31 = kept
     mid = corners.mean(axis=1)
     col = np.floor(mid[:, 0] / TILE_YALMS).astype(int)
@@ -295,6 +313,7 @@ def tile_lists(kept, params, sizes):
     for i, key in enumerate(zip(row, col, band)):
         cells.setdefault(key, []).append(i)
     out, dropped = [], 0
+    where = np.full(len(corners), -1, np.int64)
     for (r, c, _), tris in sorted(cells.items()):
         tris = np.array(tris)
         height = float(np.median(mid[tris, 1]))
@@ -309,6 +328,7 @@ def tile_lists(kept, params, sizes):
         for key in sorted(set(keys)):
             mine = np.array([k == key for k in keys])
             t, pl = tris[mine], place[mine]
+            where[t] = len(out) * GROUPS_MOST + len(groups)
             rel = corners[t] - centre
             lo = np.floor(rel.min(axis=(0, 1)) * 16) - 1
             hi = np.ceil(rel.max(axis=(0, 1)) * 16) + 1
@@ -320,7 +340,31 @@ def tile_lists(kept, params, sizes):
         data = struct.pack('<I', len(groups)) + b''.join(groups)
         out.append((c, r, int(round(height * 16)), lz11.compress(data),
                     len(data)))
-    return out, dropped
+    return out, dropped, where
+
+
+def cell_sights(corners, mat, where, floors):
+    """Each walkable cell's (column, row, level) and what it sees: its
+    lists' numbers with a bit for each of their groups it sees, as
+    pvs_nds.seen_groups() finds them."""
+    started = time.time()
+    see = (mat & (map_nds.BLENDED | map_nds.ALPHA_TEST)) != 0
+    ok = where >= 0
+    cells = pvs_nds.cells_of(floors)
+    seen = pvs_nds.seen_groups(
+        corners[ok], where[ok], see[ok], cells,
+        lambda n, of: print(f'cell {n} of {of}', flush=True))
+    out = []
+    for cell, groups in zip(cells, seen):
+        masks = {}
+        for g in groups:
+            masks[int(g) // GROUPS_MOST] = masks.get(
+                int(g) // GROUPS_MOST, 0) | 1 << int(g) % GROUPS_MOST
+        out.append((cell, sorted(masks.items())))
+    sent = [len(m) for _, m in out]
+    print(f'{len(cells)} cells, {np.mean(sent) if sent else 0:.0f} lists '
+          f'each, {time.time() - started:.0f} s', flush=True)
+    return out
 
 
 def main(argv=None):
@@ -362,19 +406,20 @@ def main(argv=None):
     rgb = np.where(textured, lifted(col[..., :3]), col[..., :3])
     col5 = np.clip(np.rint(rgb / 128 * 31), 0, 31).astype(int)
     colours = col5[..., 0] | col5[..., 1] << 5 | col5[..., 2] << 10
-    lists, dropped = tile_lists(
+    lists, dropped, where = tile_lists(
         (corners[keep], uv[keep], colours[keep], tex[keep], alpha31[keep]),
         params, sizes)
     packed = sum(len(item[3]) for item in lists)
     print(f'{len(lists)} lists, {packed >> 10} KB, '
           f'{dropped} too far from their tile', flush=True)
+    cells = cell_sights(corners[keep], mat[keep], where, floors)
     write_mesh(args.out, (SCALE, len(sizes), blob, start_place(floors)),
-               lists)
+               lists, cells)
 
 
-def write_mesh(out, head_parts, lists):
+def write_mesh(out, head_parts, lists, cells):
     scale, ntex, blob, start = head_parts
-    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 10, 0, ntex,
+    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 11, 0, ntex,
                        fixed8(scale), len(blob), *start, 0, TILE_YALMS)
     rows, bodies, at = [], [], 0
     for c, r, height, packed, whole in lists:
@@ -382,14 +427,26 @@ def write_mesh(out, head_parts, lists):
                                 whole, 0))
         bodies.append(packed)
         at += len(packed)
+    # the cells by row, column and level, and what each sees
+    cells = sorted(cells, key=lambda cs: (cs[0][1], cs[0][0], cs[0][2]))
+    sights, places, sat = [], [], 0
+    for (x, z, level), masks in cells:
+        data = b''.join(struct.pack('<HHI', k, 0, m) for k, m in masks)
+        packed = lz11.compress(data) if data else b''
+        places.append(struct.pack('<3hHIII', x, z, int(round(level * 16)),
+                                  0, sat, len(packed), len(data)))
+        sights.append(packed)
+        sat += len(packed)
     lists_at = len(head) + len(blob) + 16
-    table = struct.pack('<4I', len(lists), lists_at, 0, 0)
+    cells_at = lists_at + len(rows) * ENTRY + at
+    table = struct.pack('<4I', len(lists), lists_at, len(cells), cells_at)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, 'mesh.bin'), 'wb') as f:
-        f.write(head + blob + table + b''.join(rows) + b''.join(bodies))
+        f.write(head + blob + table + b''.join(rows) + b''.join(bodies) +
+                b''.join(places) + b''.join(sights))
     size = os.path.getsize(os.path.join(out, 'mesh.bin'))
-    print(f'{out}/mesh.bin: textures {len(blob) >> 10} KB, '
-          f'{size >> 10} KB in all', flush=True)
+    print(f'{out}/mesh.bin: textures {len(blob) >> 10} KB, sights '
+          f'{sat >> 10} KB, {size >> 10} KB in all', flush=True)
 
 
 def fixed8(v):

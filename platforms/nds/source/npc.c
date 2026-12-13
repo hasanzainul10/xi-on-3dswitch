@@ -157,7 +157,8 @@ static unsigned int ticks;
 static struct slot slots[SHOWN];
 /* the slots' extended palettes, copied to VRAM F when they change */
 static uint16_t ext_pal[SHOWN][256];
-static bool ext_dirty;
+/* the slots whose palette VRAM is to take */
+static uint16_t pal_dirty;
 static uint32_t ghost_id;
 /* the ghost's tiles, as the player's slot was last drawn */
 static uint16_t ghost[FRAME / 2];
@@ -165,6 +166,8 @@ static bool ghost_any;
 /* with a 3D map: the slots' textures, and which ones VRAM is to take */
 static uint8_t tex3d[SHOWN][TEX_SLOT];
 static uint16_t tex_dirty;
+/* how much of each slot's texture its picture takes */
+static int tex_bytes[SHOWN] = { [0 ... SHOWN - 1] = FRAME };
 
 static int u16_at(const uint8_t *p)
 {
@@ -591,7 +594,7 @@ static bool draw_dressed(int slot, const struct npc *n, int frame, int facing)
 
 	if (!gear_draw(&n->look, n->motion, frame, facing, pix, ext_pal[slot]))
 		return false;
-	ext_dirty = true;
+	pal_dirty |= 1 << slot;
 	memset(tiles, 0, sizeof(tiles));
 	mask8((uint8_t *)tiles, n->id == ghost_id ? (uint8_t *)ghost : NULL, n,
 	      pix, n->facing >= DRAWN);
@@ -613,9 +616,9 @@ static bool draw_texture(int slot, const struct npc *n, int frame)
 	const struct cached *c;
 	int i;
 
-	memset(tex, 0, TEX_SLOT);
+	memset(tex, 0, FRAME * WIDEST);
 	tex_dirty |= 1 << slot;
-	ext_dirty = true;
+	pal_dirty |= 1 << slot;
 	if (n->dressed && frame >= 0 &&
 	    gear_draw(&n->look, n->motion, frame, drawn[n->facing & 7], tex,
 		      ext_pal[slot]))
@@ -903,6 +906,7 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			s->look = n->look;
 		}
 		if (three_d) {
+			tex_bytes[k] = FRAME * n->cols;
 			stand(k, n, false);
 			if (n->id == ghost_id)
 				stand(k, n, true);
@@ -929,7 +933,6 @@ void npc_draw(int x, int y, int zoom, bool remask)
 
 void npc_vblank(void)
 {
-	const uint16_t *from = &ext_pal[0][0];
 	bool three_d = map_is_3d();
 	int i;
 
@@ -939,21 +942,25 @@ void npc_vblank(void)
 		for (i = 0; i < SHOWN; i++) {
 			if (!(tex_dirty & 1 << i))
 				continue;
-			DC_FlushRange(tex3d[i], TEX_SLOT);
-			dmaCopyHalfWords(3, tex3d[i],
-					 VRAM_D + i * TEX_SLOT / 2, TEX_SLOT);
+			DC_FlushRange(tex3d[i], tex_bytes[i]);
+			dmaCopyHalfWords(3, tex3d[i], VRAM_D + i * TEX_SLOT / 2,
+					 tex_bytes[i]);
 		}
 		vramSetBankD(VRAM_D_TEXTURE_SLOT3);
 	}
 	tex_dirty = 0;
-	if (!ext_dirty)
+	if (!pal_dirty)
 		return;
-	/* VRAM takes no single bytes, so not memcpy() */
 	vramSetBankF(VRAM_F_LCD);
-	for (i = 0; i < SHOWN * 256; i++)
-		VRAM_F[i] = from[i];
+	for (i = 0; i < SHOWN; i++) {
+		if (!(pal_dirty & 1 << i))
+			continue;
+		DC_FlushRange(ext_pal[i], sizeof(ext_pal[i]));
+		dmaCopyHalfWords(3, ext_pal[i], VRAM_F + i * 256,
+				 sizeof(ext_pal[i]));
+	}
 	vramSetBankF(three_d ? VRAM_F_TEX_PALETTE : VRAM_F_SPRITE_EXT_PALETTE);
-	ext_dirty = false;
+	pal_dirty = 0;
 }
 
 int npc_cycle_ms(int sprite, int motion)

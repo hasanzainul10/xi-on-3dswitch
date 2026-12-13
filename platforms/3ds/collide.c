@@ -33,11 +33,20 @@ static unsigned int g_across, g_down;
 /* where each cell's triangles are, and how many */
 static unsigned int *g_index;
 
+/*
+ * A cell's triangles are also listed by SUB x SUB squares of it, each in
+ * every square its box reaches, so a query tests only those near it.
+ */
+#define SUB 8
+
 static struct cell {
 	int k; /* its number, -1 for none */
 	unsigned int count, used;
 	float base;
 	short *tris;
+	/* the squares' lists, one after another, and where each starts */
+	unsigned int *order;
+	unsigned int starts[SUB * SUB + 1];
 } g_cache[CACHED];
 static unsigned int g_tick;
 static int g_reads; /* cells read since col_reads() */
@@ -51,7 +60,9 @@ static void forget(void)
 {
 	for (int i = 0; i < CACHED; ++i) {
 		free(g_cache[i].tris);
+		free(g_cache[i].order);
 		g_cache[i].tris = NULL;
+		g_cache[i].order = NULL;
 		g_cache[i].k = -1;
 	}
 	free(g_index);
@@ -107,6 +118,130 @@ int col_ready(void)
 	return g_index != NULL;
 }
 
+/*
+ * A box in cell k's own units (1/32 from its corner and height). It lets
+ * most triangles be passed over with whole numbers, before corners()
+ * and its floats: the DS has no FPU.
+ */
+struct box {
+	int lo[3], hi[3];
+};
+
+/* The squares a span of a cell's units reaches along one axis. */
+static void squares(int lo, int hi, int *first, int *last)
+{
+	int size = (int)(g_cell / UNIT) / SUB;
+
+	*first = size > 0 ? lo / size : 0;
+	*last = size > 0 ? hi / size : SUB - 1;
+	*first = *first < 0 ? 0 : *first > SUB - 1 ? SUB - 1 : *first;
+	*last = *last < 0 ? 0 : *last > SUB - 1 ? SUB - 1 : *last;
+}
+
+/* A triangle's span of a cell's units along axis j: x 0 or z 2. */
+static void span(const short *t, int j, int *lo, int *hi)
+{
+	*lo = *hi = t[j];
+	for (int n = 1; n < 3; ++n) {
+		if (t[3 * n + j] < *lo)
+			*lo = t[3 * n + j];
+		if (t[3 * n + j] > *hi)
+			*hi = t[3 * n + j];
+	}
+}
+
+/*
+ * Lists cell c's triangles by square: counted, then placed. Without the
+ * memory, order stays NULL and queries test every triangle.
+ */
+static void list_squares(struct cell *c)
+{
+	unsigned int fill[SUB * SUB], total = 0;
+
+	memset(c->starts, 0, sizeof(c->starts));
+	for (int pass = 0; pass < 2; ++pass) {
+		for (unsigned int i = 0; i < c->count; ++i) {
+			const short *t = c->tris + i * (RECORD / 2);
+			int lo, hi, x0, x1, z0, z1;
+
+			span(t, 0, &lo, &hi);
+			squares(lo, hi, &x0, &x1);
+			span(t, 2, &lo, &hi);
+			squares(lo, hi, &z0, &z1);
+			for (int z = z0; z <= z1; ++z)
+				for (int x = x0; x <= x1; ++x) {
+					int q = z * SUB + x;
+
+					if (pass)
+						c->order[fill[q]++] = i;
+					else
+						c->starts[q + 1]++;
+				}
+		}
+		if (pass)
+			break;
+		for (int q = 0; q < SUB * SUB; ++q)
+			c->starts[q + 1] += c->starts[q];
+		total = c->starts[SUB * SUB];
+		c->order = malloc(sizeof(*c->order) * (total ? total : 1));
+		if (!c->order)
+			return;
+		memcpy(fill, c->starts, sizeof(fill));
+	}
+}
+
+/*
+ * The triangles of a cell whose square a box reaches, in turn: start
+ * with near_start(), then each near_next() gives one, until it is 0.
+ * A triangle in two of the squares comes twice.
+ */
+struct near {
+	const struct cell *c;
+	int x0, x1, z0, z1, x, z;
+	unsigned int at, end;
+};
+
+static void near_start(struct near *it, const struct cell *c,
+		       const struct box *b)
+{
+	memset(it, 0, sizeof(*it));
+	it->c = c;
+	if (!c)
+		return;
+	if (!c->order) {
+		it->end = c->count;
+		return;
+	}
+	squares(b->lo[0], b->hi[0], &it->x0, &it->x1);
+	squares(b->lo[2], b->hi[2], &it->z0, &it->z1);
+	it->z = it->z0;
+	it->x = it->x0 - 1;
+}
+
+static int near_next(struct near *it, unsigned int *i)
+{
+	const struct cell *c = it->c;
+
+	if (!c)
+		return 0;
+	if (!c->order) {
+		if (it->at >= it->end)
+			return 0;
+		*i = it->at++;
+		return 1;
+	}
+	while (it->x < it->x0 || it->at >= c->starts[it->z * SUB + it->x + 1]) {
+		if (++it->x > it->x1) {
+			it->x = it->x0;
+			if (++it->z > it->z1)
+				return 0;
+		}
+		it->at = c->starts[it->z * SUB + it->x];
+	}
+	*i = c->order[it->at++];
+	return 1;
+}
+
 /* cell k's triangles, read when they are not kept; NULL when it has none */
 static struct cell *cell(int k)
 {
@@ -122,7 +257,9 @@ static struct cell *cell(int k)
 			old = &g_cache[i];
 	}
 	free(old->tris);
+	free(old->order);
 	old->tris = NULL;
+	old->order = NULL;
 	old->k = k;
 	old->used = ++g_tick;
 	old->count = g_index[2 * k + 1];
@@ -139,6 +276,7 @@ static struct cell *cell(int k)
 		return NULL;
 	}
 	memcpy(&old->base, b, 4);
+	list_squares(old);
 	return old;
 }
 
@@ -157,15 +295,6 @@ static void corners(const struct cell *c, int k, unsigned int i, float p[3][3],
 	}
 	*flags = (unsigned short)t[9];
 }
-
-/*
- * A box in cell k's own units (1/32 from its corner and height). It lets
- * most triangles be passed over with whole numbers, before corners()
- * and its floats: the DS has no FPU.
- */
-struct box {
-	int lo[3], hi[3];
-};
 
 /* The box around a and b in cell c's units. With height 0, any height. */
 static void box_of(const struct cell *c, int k, const float a[3],
@@ -261,11 +390,13 @@ int col_floor(float x, float y, float z, float step, int steep, float *h)
 	struct cell *c = k >= 0 ? cell(k) : NULL;
 	float best = 0.0f, pt[3] = { x, 0.0f, z };
 	struct box bx;
+	struct near it;
+	unsigned int i;
 	int found = 0;
 
 	if (c)
 		box_of(c, k, pt, pt, 0, &bx);
-	for (unsigned int i = 0; c && i < c->count; ++i) {
+	for (near_start(&it, c, &bx); near_next(&it, &i);) {
 		float p[3][3], at, rise;
 		unsigned int flags;
 
@@ -290,13 +421,15 @@ int col_surface(float x, float y, float z)
 	struct cell *c = k >= 0 ? cell(k) : NULL;
 	float best = 0.0f, pt[3] = { x, 0.0f, z };
 	struct box bx;
+	struct near it;
+	unsigned int i;
 	int kind = -1;
 
 	if (g_version < 2)
 		return -2;
 	if (c)
 		box_of(c, k, pt, pt, 0, &bx);
-	for (unsigned int i = 0; c && i < c->count; ++i) {
+	for (near_start(&it, c, &bx); near_next(&it, &i);) {
 		float p[3][3], at, rise;
 		unsigned int flags;
 
@@ -320,11 +453,13 @@ int col_map(float x, float y, float z)
 	struct cell *c = k >= 0 ? cell(k) : NULL;
 	float best = 0.0f, pt[3] = { x, 0.0f, z };
 	struct box bx;
+	struct near it;
+	unsigned int i;
 	int map = -1;
 
 	if (c)
 		box_of(c, k, pt, pt, 0, &bx);
-	for (unsigned int i = 0; c && i < c->count; ++i) {
+	for (near_start(&it, c, &bx); near_next(&it, &i);) {
 		float p[3][3], at, rise;
 		unsigned int flags;
 
@@ -390,10 +525,12 @@ float col_ray(const float a[3], const float b[3], int camera)
 			int k = cz * g_across + cx;
 			struct cell *c = cell(k);
 			struct box bx;
+			struct near it;
+			unsigned int i;
 
 			if (c)
 				box_of(c, k, a, b, 1, &bx);
-			for (unsigned int i = 0; c && i < c->count; ++i) {
+			for (near_start(&it, c, &bx); near_next(&it, &i);) {
 				float p[3][3], at;
 				unsigned int flags;
 

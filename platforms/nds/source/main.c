@@ -20,6 +20,7 @@
 
 #include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
+#include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "../../3ds/walk.h"
 #include "camera.h"
@@ -43,6 +44,7 @@
 #include "menu.h"
 #include "music.h"
 #include "sound.h"
+#include "nametag.h"
 #include "npc.h"
 #include "page.h"
 #include "party.h"
@@ -204,23 +206,27 @@ static float walk_at(float pos[3], float *yaw, int speed, uint32_t held,
 
 /*
  * Y held turns a 3D map's camera with the D-pad's left and right, tilts
- * it with up and down, and brings it closer with L or further with R. A
- * tap of Y on its own is chat's, given back on its release; Y pressed
+ * it with up and down, and brings it closer with L or further with R.
+ * B held brings it closer with up and further with down. A tap of B on
+ * its own lets the target go, given back on its release. Y or B pressed
  * while L or R is held is the cross bar's. Takes the keys the camera
  * used out of held and down. True when the camera moved.
  */
 static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt)
 {
 	const uint32_t pad = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
-	static bool used, ours;
+	const uint32_t lr = KEY_L | KEY_R;
+	static bool y_ours, b_ours, b_used;
 	float yaw = map_yaw(), tilt = 0;
 	int closer = 0;
 
+	if (!map_is_3d())
+		return false;
 	if (*down & KEY_Y)
-		ours = !(*held & (KEY_L | KEY_R));
-	if (*held & KEY_Y && (*held & (pad | KEY_L | KEY_R)))
-		used = true;
-	if (*held & KEY_Y && ours && map_is_3d()) {
+		y_ours = !(*held & lr);
+	if (*down & KEY_B)
+		b_ours = !(*held & lr);
+	if (*held & KEY_Y && y_ours) {
 		if (*held & KEY_LEFT)
 			yaw -= TURN_RATE * dt;
 		if (*held & KEY_RIGHT)
@@ -233,14 +239,24 @@ static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt)
 			closer += (int)(ZOOM_RATE * dt);
 		if (*held & KEY_R)
 			closer -= (int)(ZOOM_RATE * dt);
-		*held &= ~(pad | KEY_L | KEY_R);
-		*down &= ~(pad | KEY_L | KEY_R);
+		*held &= ~(pad | lr);
+		*down &= ~(pad | lr | KEY_Y);
+	} else if (*held & KEY_B && b_ours) {
+		if (*held & (KEY_UP | KEY_DOWN))
+			b_used = true;
+		if (*held & KEY_UP)
+			closer += (int)(ZOOM_RATE * dt);
+		if (*held & KEY_DOWN)
+			closer -= (int)(ZOOM_RATE * dt);
+		*held &= ~(KEY_UP | KEY_DOWN);
+		*down &= ~(KEY_UP | KEY_DOWN);
 	}
-	*down &= ~KEY_Y;
-	if (up & KEY_Y) {
-		if (!used)
-			*down |= KEY_Y;
-		used = false;
+	if (b_ours)
+		*down &= ~KEY_B;
+	if (up & KEY_B && b_ours) {
+		if (!b_used)
+			*down |= KEY_B;
+		b_ours = b_used = false;
 	}
 	if (tilt != 0 || closer)
 		map_tilt(tilt, closer);
@@ -717,7 +733,7 @@ static void no_row(int k, struct row *r)
 static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		     int walk_ms, int cx, int cy, int room, const char *near)
 {
-	const char *hint = "A fight or talk  L/R target  Y chat  X menu";
+	const char *hint = "A fight or talk  L/R target  X menu";
 
 	mapview_show(tab_shown() == TAB_MAP && !chat_typing() &&
 		     !dialog_open() && !death_open());
@@ -758,24 +774,71 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		tabs_draw(hint);
 }
 
+/* the name over entity i's head, NULL for none */
+static const char *tag_name(const struct xi_zone *z, int i)
+{
+	const struct xi_entity *e = &z->entity[i];
+	const char *npc = e->is_player ? NULL : npc_name(e->id);
+
+	if (i == z->self_index)
+		return name_of(e->id);
+	if (npc && npc[0])
+		return npc;
+	return e->name[0] ? e->name : NULL;
+}
+
+struct tag {
+	int i, x, y;
+	float far;
+};
+
 /*
- * The HUD from the zone: the target's name and HP over its head, and
- * the cross bar's layer (1 L, 2 R, 0 none) while L or R is held
+ * The HUD from the zone: names over heads, the target's first with its
+ * HP, then the nearest others' that Options show; and the cross bar's
+ * layer (1 L, 2 R, 0 none) while L or R is held
  */
 static void hud_online(const struct xi_zone *z, int layer)
 {
-	const struct xi_entity *e = g_target >= 0 ? &z->entity[g_target] : NULL;
+	static const float nowhere[3];
+	const float *me = z->self_index < XI_ENTITIES ?
+				  z->entity[z->self_index].pos :
+				  nowhere;
+	struct tag tag[HUD_LABELS];
+	int first = 0, n, i, k, x, y, hpp;
 	int32_t at[3];
-	int x, y;
 
-	if (e)
-		to_fixed(e->pos, at);
-	if (e && (npc_head(e->id, &x, &y) || npc_at(at, &x, &y)))
-		hud_label(e->is_player ? e->name : name_of(e->id),
-			  e->monster || e->is_player ? e->hpp : -1,
-			  target_colour(z, e), x, y);
-	else
-		hud_label(NULL, 0, 0, 0, 0);
+	if (g_target >= 0 && nametag_shown(z, g_target, g_target) &&
+	    tag_name(z, g_target)) {
+		to_fixed(z->entity[g_target].pos, at);
+		if (npc_head(z->entity[g_target].id, &x, &y) ||
+		    npc_at(at, &x, &y))
+			tag[first++] = (struct tag){ g_target, x, y, 0 };
+	}
+	/* the nearest others, in tag[first] to tag[n - 1] */
+	for (i = 0, n = first; i < XI_ENTITIES; i++) {
+		const struct xi_entity *e = &z->entity[i];
+		float dx = e->pos[0] - me[0], dz = e->pos[2] - me[2];
+		float far = dx * dx + dz * dz;
+
+		if (!e->seen || e->hidden || i == g_target ||
+		    (n == HUD_LABELS && far >= tag[n - 1].far) ||
+		    !nametag_shown(z, i, g_target) || !tag_name(z, i) ||
+		    !npc_head(e->id, &x, &y))
+			continue;
+		if (n < HUD_LABELS)
+			n++;
+		for (k = n - 1; k > first && tag[k - 1].far > far; k--)
+			tag[k] = tag[k - 1];
+		tag[k] = (struct tag){ i, x, y, far };
+	}
+	for (k = n; k < HUD_LABELS; k++)
+		hud_label(k, NULL, 0, 0, 0);
+	for (k = 0; k < n; k++) {
+		const struct xi_entity *e = &z->entity[tag[k].i];
+
+		hpp = k < first && (e->monster || e->is_player) ? e->hpp : -1;
+		hud_label(k, tag_name(z, tag[k].i), hpp, tag[k].x, tag[k].y);
+	}
 	crossbar_draw(z, layer);
 }
 
@@ -793,7 +856,7 @@ static void hud_sample(uint32_t held, int frames)
 	static const u8 kinds[] = { 0, 4, 5 };
 
 	hud_cast("Cure II", frames % 120 * 100 / 120);
-	hud_label("Brunhilde", 100, TAG_MONSTER, SCREEN_WIDTH / 2, 70);
+	hud_label(0, "Brunhilde", 100, SCREEN_WIDTH / 2, 70);
 	hud_slots(held & (KEY_L | KEY_R) ? slots : NULL, ready,
 		  held & KEY_R);
 	if (frames % 180 == 1)
@@ -923,21 +986,18 @@ int main(void)
 		if (!chat_typing() && !dialog_open() && !death_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.py);
+		if (menu_open() || dialog_open() || death_open()) {
+			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
+			down &= ~KEY_TOUCH;
+		} else if (!chat_typing() &&
+			   camera_keys(&held, &down, keysUp(), dt)) {
+			turned = true;
+		}
 		layer = 0;
 		if (!chat_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
-		if (menu_open() || dialog_open() || death_open()) {
-			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
-			chat_input(z, down);
-		} else {
-			uint32_t keys = down;
-
-			if (!chat_typing() &&
-			    camera_keys(&held, &keys, keysUp(), dt))
-				turned = true;
-			chat_input(z, chat_typing() ? down : keys);
-		}
+		chat_input(z, down, touch.py);
 		if (z) {
 			if (down & KEY_START && !chat_typing())
 				xi_zone_logout(z);

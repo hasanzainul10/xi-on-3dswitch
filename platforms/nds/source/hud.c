@@ -74,8 +74,16 @@ static const u16 palette[16] = {
 	RGB15(2, 3, 6),
 };
 
-enum box_id { CAST, LOG, SLOT_UP, SLOT_LEFT, SLOT_RIGHT,
-	      SLOT_DOWN, LABEL, BOXES };
+enum box_id {
+	CAST,
+	LOG,
+	SLOT_UP,
+	SLOT_LEFT,
+	SLOT_RIGHT,
+	SLOT_DOWN,
+	LABEL,
+	BOXES = LABEL + HUD_LABELS
+};
 
 #define LOGS 4
 
@@ -87,7 +95,7 @@ struct box {
 	uint16_t used; /* how far from the left anything is drawn */
 	bool shown, dirty;
 	u16 *gfx;
-	u16 tiles[256 * 32 / 4];
+	u16 *tiles;
 };
 
 static struct box boxes[BOXES];
@@ -103,8 +111,10 @@ static const struct {
 	[SLOT_LEFT] = { 2, 147, 64, 8 },
 	[SLOT_RIGHT] = { 70, 147, 64, 8 },
 	[SLOT_DOWN] = { 36, 156, 64, 8 },
-	[LABEL] = { 0, 0, 128, 16 },
+	[LABEL... BOXES - 1] = { 0, 0, 128, 16 },
 };
+/* every box's tiles, as many as its places[] size takes */
+static u16 tiles[(128 * 8 + 256 * 32 + 4 * 64 * 8 + HUD_LABELS * 128 * 16) / 4];
 
 static char log_text[LOGS][PAGE_COLS + 1];
 static u8 log_colour[LOGS];
@@ -136,7 +146,7 @@ void hud_init(void)
 	 * display's blending is the effects' (fx.c)
 	 */
 	u16 even = PANEL | PANEL << 8, odd = PANEL << 4 | PANEL << 12;
-	u16 *gfx = BOXES_GFX;
+	u16 *gfx = BOXES_GFX, *t = tiles;
 	int i;
 
 	vramSetBankG(VRAM_G_MAIN_SPRITE_0x06410000);
@@ -155,7 +165,9 @@ void hud_init(void)
 		b->sw = b->h > 16 ? 64 : 32;
 		b->sh = b->h > 16 ? 32 : b->h > 8 ? 16 : 8;
 		b->gfx = gfx;
+		b->tiles = t;
 		gfx += b->w * b->sh / 4;
+		t += b->w * b->sh / 4;
 	}
 }
 
@@ -300,10 +312,10 @@ void hud_slots(const char *const names[4], const bool ready[4], bool right)
 	}
 }
 
-void hud_label(const char *name, int hpp, uint32_t colour, int x, int y)
+void hud_label(int k, const char *name, int hpp, int x, int y)
 {
-	static char was[40];
-	struct box *b = &boxes[LABEL];
+	static char was[HUD_LABELS][40];
+	struct box *b = &boxes[LABEL + k];
 	char now[40];
 	int n, w, tx;
 
@@ -316,11 +328,10 @@ void hud_label(const char *name, int hpp, uint32_t colour, int x, int y)
 	w = n * 8 + 2 > LABEL_BAR ? n * 8 + 2 : LABEL_BAR;
 	b->x = x - w / 2;
 	b->y = y - 16 - LABEL_GAP;
-	snprintf(now, sizeof(now), "%s %d %lx", name, hpp,
-		 (unsigned long)colour);
-	if (!strcmp(was, now))
+	snprintf(now, sizeof(now), "%s %d", name, hpp);
+	if (!strcmp(was[k], now))
 		return;
-	strcpy(was, now);
+	strcpy(was[k], now);
 	box_clear(b);
 	/* no panel behind it: a dark edge keeps it readable on the map */
 	tx = (w - n * 8) / 2;
@@ -328,7 +339,7 @@ void hud_label(const char *name, int hpp, uint32_t colour, int x, int y)
 	box_text(b, tx + 1, 1, name, BAR_BACK);
 	box_text(b, tx, 0, name, BAR_BACK);
 	box_text(b, tx, 2, name, BAR_BACK);
-	box_text(b, tx, 1, name, nearest(colour));
+	box_text(b, tx, 1, name, WHITE);
 	if (hpp >= 0)
 		box_bar(b, (w - LABEL_BAR) / 2, 10, LABEL_BAR, hpp,
 			hpp > 25 ? GREEN : RED);
@@ -361,7 +372,7 @@ void hud_draw(void)
 			struct box *b = &boxes[i];
 			int n = (b->used + b->sw - 1) / b->sw;
 
-			if (!b->shown || (pass && i == LABEL))
+			if (!b->shown || (pass && i >= LABEL))
 				continue;
 			for (k = 0; k < n; k++)
 				j = put(j, b->x + b->sw * k, b->y, shape(b),

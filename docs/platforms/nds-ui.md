@@ -10,16 +10,16 @@ the game's own art as the 3DS client has, would need.
 |---|---|
 | D-pad | walks, the way the camera looks; moves a list's cursor while a list is open |
 | A | talks to the NPC targeted, attacks the monster targeted, or stops |
-| B | lets the target go; goes back in a list |
+| B | lets the target go, when let go of; goes back in a list |
 | X | opens the menu, or shuts it |
-| Y tapped | opens the keyboard to chat |
 | Y held, and the D-pad | turns the camera (left, right) and tilts it (up, down) |
 | Y held, and L or R | brings the camera closer (L) or further (R) |
+| B held, and up or down | brings the camera closer (up) or further (down) |
 | L or R tapped | the next target, the nearest first |
 | L or R held, and A, B, X or Y | uses a cross bar slot |
 | SELECT | the next bottom-screen tab |
 | START | logs out |
-| touch | picks a list's row; a second touch uses it |
+| touch | picks a list's row, and a second touch uses it; on the Log tab, opens the keyboard to chat |
 
 ## What there is
 
@@ -36,7 +36,11 @@ compass in the top right corner points north. A zone with no 3D map
 shows its 2D map instead, under the Camera option's Drift, Stay or
 Centred.
 
-- the target's name and HP bar over its head, in the colour of its claim
+- names over heads, in white as the game draws them, the target's with
+  its HP bar. Options' "Names" rows choose, for players, party, NPCs,
+  monsters and our own, whether a name is Shown, shown only for the
+  Target, or Hidden (settings.txt's names_players and so on). Up to 8
+  show, the target's and the nearest others'.
 - the cast bar
 - the newest three log lines, which fade after 8 seconds
 - the cross bar's four slots under the cast bar while L or R is held:
@@ -45,7 +49,7 @@ Centred.
 The HUD is text drawn by the CPU into 4-bit sprites in VRAM bank G
 (16 KB, mapped after bank E as more sprite memory). Each piece is a box
 of sprites, with a half see-through panel behind each sprite, but for
-the name over a head, which has a dark edge instead. The HUD
+the names over heads, which have a dark edge instead. The HUD
 takes OBJ palette 15 and OAM entries 32 to 125. Characters are at
 sprite priority 1 and the HUD at 0. Its text comes from a copy of the
 console's font in RAM, as the Map tab takes the font's VRAM.

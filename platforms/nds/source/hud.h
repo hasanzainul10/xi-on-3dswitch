@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The top screen's HUD, drawn as sprites over the map: the target's
- * name and HP over its head, the cast bar, the newest log lines and
+ * The top screen's HUD, drawn as sprites over the map: names and the
+ * target's HP over heads, the cast bar, the newest log lines and
  * the cross bar's four slots. Our own HP, MP and TP are the bottom
  * screen's (party.c). Colours are 0xRRGGBBAA, shown as the nearest of
  * the HUD's palette.
@@ -24,11 +24,13 @@ void hud_log(const char *line, uint32_t colour);
  * hides them. A slot not ready is grey.
  */
 void hud_slots(const char *const names[4], const bool ready[4], bool right);
+/* how many names show over heads at once */
+#define HUD_LABELS 8
 /*
- * a name in colour with its HP bar (hpp -1 for none) under it, over
- * screen pixel x, y; name NULL hides it
+ * name tag k: a name in white with its HP bar (hpp -1 for none) under
+ * it, over screen pixel x, y; name NULL hides it
  */
-void hud_label(const char *name, int hpp, uint32_t colour, int x, int y);
+void hud_label(int k, const char *name, int hpp, int x, int y);
 /* the HUD's OAM entries, once a frame after npc_draw() */
 void hud_draw(void);
 /* the lines changed since the last vertical blank, into VRAM */

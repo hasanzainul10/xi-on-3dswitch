@@ -11,6 +11,7 @@
 #include "crossbar.h"
 #include "menu.h"
 #include "camera.h"
+#include "nametag.h"
 #include "page.h"
 #include "sound.h"
 #include "ui_tabs.h"
@@ -40,7 +41,12 @@ static const char *const page_name[PAGES] = {
 	"Equipment", "Status", "Options",   "Equipment",
 };
 /* the Options page's rows */
-enum { OPTION_CAMERA, OPTION_FOLLOW, OPTIONS };
+enum {
+	OPTION_CAMERA,
+	OPTION_FOLLOW,
+	OPTION_NAMES,
+	OPTIONS = OPTION_NAMES + NAMETAG_GROUPS
+};
 static const char *const camera_label[CAMERAS] = { "Drift", "Stay", "Centred" };
 #define PICKS (GEAR_BAGS * XI_BAG_SLOTS + 1)
 static struct pick picks[PICKS];
@@ -198,6 +204,14 @@ static void menu_row(int k, struct row *r)
 		snprintf(r->left, sizeof(r->left), "%s", page_name[k + 1]);
 		return;
 	case PAGE_OPTIONS:
+		if (k >= OPTION_NAMES) {
+			snprintf(r->left, sizeof(r->left), "Names: %s",
+				 nametag_group_name(k - OPTION_NAMES));
+			snprintf(r->right, sizeof(r->right), "%s",
+				 nametag_show_name(
+					 nametag_show(k - OPTION_NAMES)));
+			return;
+		}
 		if (k == OPTION_FOLLOW) {
 			snprintf(r->left, sizeof(r->left), "3D camera");
 			snprintf(r->right, sizeof(r->right), "%s",
@@ -319,6 +333,10 @@ static void choose(int k, bool on_us)
 			camera_set_mode((camera_mode() + 1) % CAMERAS);
 		else if (k == OPTION_FOLLOW)
 			camera_set_follows(!camera_follows());
+		else
+			nametag_set(k - OPTION_NAMES,
+				    (nametag_show(k - OPTION_NAMES) + 1) %
+					    NAMETAG_SHOWS);
 		return;
 	}
 	if (choosing_kind()) {

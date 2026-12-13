@@ -141,12 +141,13 @@ static void close_keyboard(void)
 	g_tab_dirty = 1;
 }
 
-void chat_input(struct xi_zone *z, uint32_t down)
+void chat_input(struct xi_zone *z, uint32_t down, int touch_y)
 {
 	int key;
 
 	if (!typing) {
-		if (down & KEY_Y) {
+		if (down & KEY_TOUCH && tab_shown() == TAB_LOG &&
+		    touch_y / 8 >= TAB_Y && touch_y / 8 < TAB_Y + TAB_ROWS) {
 			typing = true;
 			tab_show(TAB_LOG);
 			length = 0;
@@ -224,8 +225,8 @@ void chat_draw(void)
 
 	if (!typing) {
 		if (!g_nhist[0])
-			page_text(TAB_Y, 1, "No messages yet.", 0x9090A0FFu,
-				  false);
+			page_text(TAB_Y, 1, "No messages yet. Touch to chat.",
+				  0x9090A0FFu, false);
 		draw_log(TAB_Y, TAB_ROWS);
 		return;
 	}

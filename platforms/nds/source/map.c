@@ -670,14 +670,15 @@ void map_project(const int32_t pos[3], int *x, int *y, int *depth)
 	*depth = (int)(along(pos, axes + 6) >> 16);
 }
 
-bool map_turn(int step, int *x, int *y, int32_t ground)
+bool map_set_yaw(float degrees, int *x, int *y, int32_t ground)
 {
 	float px = scale / 256.0f, a, b, r0, r1, r2, u0, u1, u2, det, gy;
 	int32_t at[3];
 	int depth;
 
-	if (!three_d || map3d_turn(step))
+	if (!three_d)
 		return false;
+	map3d_set_yaw(degrees);
 	/* the place at (x, y) on the ground, by the view before */
 	a = (*x + origin[0]) / px;
 	b = -(*y + origin[1]) / px;
@@ -706,10 +707,15 @@ bool map_is_3d(void)
 	return three_d;
 }
 
-void map_player(int x, int y, int32_t depth)
+float map_yaw(void)
+{
+	return map3d_yaw();
+}
+
+void map_player(const int32_t pos[3], int32_t depth)
 {
 	if (three_d)
-		map3d_player(x, y, depth);
+		map3d_player(pos, depth);
 }
 
 void map_flush(void)
@@ -730,13 +736,10 @@ bool map_drawn_at(const int32_t pos[3])
 {
 	int x, y, depth;
 
+	if (three_d)
+		return map3d_has(pos);
 	map_project(pos, &x, &y, &depth);
-	return three_d ? map3d_drawn_at(x, y) : there(x >> 8, y >> 8);
-}
-
-int map_turns(void)
-{
-	return three_d ? map3d_shown() : 0;
+	return there(x >> 8, y >> 8);
 }
 
 void map_ground(float right[2], float ahead[2])

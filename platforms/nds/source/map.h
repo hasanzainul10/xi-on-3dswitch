@@ -42,16 +42,15 @@ void map_loads(int *begun, int *dropped, int *behind);
 void map_vblank(void);
 
 /*
- * The facing, as tools/sprite_nds.py's DIRECTIONS (0 s, 1 se ... 7 sw),
- * nearest a yaw (radians, the game's: 0 east) on this map's screen.
- */
-/*
- * Turns a 3D map's camera by step quarter turns, clockwise. (x, y), a
+ * Turns a 3D map's camera to degrees clockwise from north. (x, y), a
  * map pixel on the ground at height ground (1/256 yalm, the game's y),
  * becomes where that place is in the new view. False when the map does
  * not turn.
  */
-bool map_turn(int step, int *x, int *y, int32_t ground);
+bool map_set_yaw(float degrees, int *x, int *y, int32_t ground);
+
+/* A 3D map's camera turn, degrees clockwise from north. */
+float map_yaw(void);
 
 /*
  * The camera's right and ahead along the ground, as (x, z) of length 1:
@@ -63,10 +62,10 @@ void map_ground(float right[2], float ahead[2]);
 bool map_is_3d(void);
 
 /*
- * Where the player stands, a map pixel, and their depth: a 3D map hides
- * roofs nearer than them over it.
+ * Where the player stands (1/256 yalm) and their depth: indoors, a 3D
+ * map cuts away what is in front of them and the roofs over them.
  */
-void map_player(int x, int y, int32_t depth);
+void map_player(const int32_t pos[3], int32_t depth);
 
 /* Sends a 3D map's frame, with the characters npc_draw() stood in it. */
 void map_flush(void);
@@ -77,9 +76,10 @@ bool map_start(int32_t pos[3]);
 /* Whether the map draws anything at a place (1/256 yalm). */
 bool map_drawn_at(const int32_t pos[3]);
 
-/* How many quarter turns the camera is from the first view. */
-int map_turns(void);
-
+/*
+ * The facing, as tools/sprite_nds.py's DIRECTIONS (0 s, 1 se ... 7 sw),
+ * nearest a yaw (radians, the game's: 0 east) on this map's screen.
+ */
 int map_facing(float yaw);
 
 /* A place (1/256 yalm) as a map pixel and a depth (1/16 yalm). */

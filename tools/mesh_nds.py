@@ -1,58 +1,59 @@
-"""Makes a zone's 3D map for the DS: the triangles the map's camera sees,
-as ready display lists, and its textures shrunk to fit the DS.
+"""Makes a zone's 3D map for the DS: the triangles the map's camera may
+see from any turn, as ready display lists, and its textures shrunk to
+fit the DS.
 
   py -3.12 tools/mesh_nds.py <zone dump .xizd> <navmesh .nav> <map.json>
-      --out <dir> [--npcs <npc_list.sql> --places <places.tsv> --zone N]
+      --out <dir> [--rooms <rooms.json>] [--indoor]
+      [--npcs <npc_list.sql> --places <places.tsv> --zone N]
+
+The camera looks down at the map's pitch and turns freely. The zone is
+drawn on the GPU from SAMPLES turns, 45 degrees apart, and a triangle
+is kept with a bit for each turn it covers a pixel from. The client
+draws, for its turn, the triangles of the two turns either side of it.
 
 As the 2D map, it splits the zone at the map's cut above the floor, a
 triangle across that height clipped at it: what is over it is roofs.
-Each chunk has a list for its ground, what shows once the roofs are
-gone, and one for its roofs, so the client can leave them out where the
-player is under one.
+Under a roof, the client leaves out the roofs over the player, and the
+ground under them shows: a triangle is kept for a turn when it shows
+from it with or without the roofs.
 
-The map's camera (tools/map_nds.py) is orthographic, and turns only by
-whole views: --turns gives each view's turn. Within a view, whether a
-triangle shows does not change as the camera pans. The zone is drawn
-once from each view, a tile at a time on the GPU, and only the
-triangles that cover a pixel are kept for it. That leaves a few hundred
-in a screen where the zone has thousands.
+The triangles go into world tiles of TILE_YALMS square by their middle,
+and by height in bands of BAND_YALMS, ground and roofs apart. A tile's
+list is a group for each set of turns its triangles show from, each
+with its box, so the client sends only those that show.
 
-A view's triangles go into 256 x 256 pixel chunks of its map by their
-middle, each chunk a list of the DS geometry engine's packed commands
-that the client sends with glCallList(). Its map's pixel (0, 0) is the
-corner of what it shows, as the 2D map's origin is.
+The covered squares say where the player is under something: a floor
+height for each yalm square of a room (tools/rooms_nds.py) or with a
+roof at most COVER_YALMS over it. --indoor marks a zone covered all
+over, a dungeon.
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 6), how many views (u16), how many textures
-  (u16), the scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes
-  (u32), a place to stand (3 x s32, 1/256 yalm: the walkable square
-  nearest the middle of them), 0 (u32), then the textures, each a DS direct colour picture (BGR555
-  with the top bit set where the texel shows) one after another from
-  texture memory's start, then for each view, VIEW_HEAD bytes:
-    its turn (u16, degrees), 0 (u16), the camera's right, up and forward
-    (9 x s16, 4.12 fixed), pixel (0, 0)'s place (2 x s32, as the 2D
-    map's, whole chunks), how many chunks (u32), where its chunks start
-    (u32, from the file's start), how many chunks with roofs (u32),
-    where they start (u32), 0 (u16)
-  then each view's chunks: for each, by row then column,
-    column, row (s16 each), its middle's depth (s32, pixels along the
-    camera's forward), where its list starts past the view's chunks
-    (u32), its bytes packed (u32) and unpacked (u32), its kind (u32:
-    GROUND or ROOF)
-  then that view's lists, LZ11 (tools/lz11.py). Unpacked, a list is
-  how many pieces it has (u32), then each piece (segments()): its box
-  and its own list, its length in words (u32) then the words. Then its
-  chunks with roofs, by row then column: first each one's column and
-  row (s16 each), then
-  each one's least roof depth (s32, pixels), then for each ROOF_CELL
-  square cell, row by row, how much deeper than that the nearest roof
-  in it is (u16), NO_ROOF where none shows.
+  "XN3D", version (u16, 7), the turns sampled (u16), how many textures
+  (u16), the scale (u16, pixels a yalm, 8.8 fixed), the textures'
+  bytes (u32), a place to stand (3 x s32, 1/256 yalm: the walkable
+  square nearest the middle of them), flags (u16: 1 indoors all over),
+  TILE_YALMS (u16), then the textures, each a DS direct colour picture
+  (BGR555 with the top bit set where the texel shows) one after another
+  from texture memory's start, then
+    how many lists (u32), where they start (u32, from the file's
+    start), how many tiles with rooms (u32), where they start (u32)
+  then for each list, by tile row (z) then column (x):
+    the tile's column and row (s16 each), its middle's height (s32,
+    1/16 yalm, the game's y), where its list starts past the lists'
+    table (u32), its bytes packed (u32) and unpacked (u32), its kind
+    (u32: GROUND or ROOF)
+  then the lists, LZ11 (tools/lz11.py). Unpacked, a list is how many
+  groups it has (u32), then each group: the turns it shows from (u16,
+  a bit each), FLAT if its triangles are floors (u16), its box (6 x s16:
+  least x, y, z then most, 1/16 yalm from the tile's middle), then its
+  own list: its length in words (u32) then the words. Then the tiles
+  with covered squares, by row then column: first each one's column and
+  row (s16 each), then for each, its yalm squares row by row (z then
+  x), each the covered floor there (s16, 1/16 yalm, the game's y),
+  NO_ROOM where none is.
 
-A list's vertices are in pixels from its chunk's middle, 16 a pixel
-(VTX_16), with depth along the camera's forward. The client places a
-chunk with a translation and a scale of 256. A chunk deep enough to
-need it has a list for each DEPTH_BAND of depth, one after another in
-the table.
+A list's vertices are in yalms from its tile's middle, VERTEX_UNIT to a
+yalm (VTX_16).
 """
 import argparse
 import json
@@ -78,26 +79,33 @@ TEXTURE_SMALLEST, TEXTURE_LARGEST = 8, 256
 # a texture shrinks by this much first, then the largest halve until
 # they all fit
 TEXTURE_SHRINK = 2
-CHUNK = 256
-# a chunk's list is pieces this many pixels square, sent on their own
-SEGMENT = 64
-# where roofs show is kept a cell of this many pixels a side, with the
-# nearest one's depth
-ROOF_CELL = 16
-CELLS = CHUNK // ROOF_CELL
-NO_ROOF = 0xFFFF
 # a list's kind: the ground, or what is over the cut
 GROUND, ROOF = 0, 1
 # pixels a yalm, as the sprites are drawn
 SCALE = 16
-# a view's head in mesh.bin, and a chunk's entry
-VIEW_HEAD = 48
+# a list's entry in mesh.bin
 ENTRY = 24
-# a chunk's triangles are split by depth into bands this deep (pixels),
-# each with its own middle, so all fit VTX_16
-DEPTH_BAND = 1024
-# VTX_16: 4.12 fixed, the client scales by 256, so 16 a pixel
-VERTEX_UNIT = 16
+# the camera's turns sampled for what shows, from the first
+SAMPLES = 8
+FIRST_TURN = 45.0
+# world tiles, and the height bands they are split into (yalms)
+TILE_YALMS = 16
+BAND_YALMS = 32
+# a room square with no room
+NO_ROOM = 0x7FFF
+# how far over the floor a roof still covers it, yalms
+COVER_YALMS = 24
+# VTX_16: 4.12 fixed, 8 yalms a unit: 512 a yalm
+VERTEX_UNIT = 512
+# a list's groups at most, flat and upright: the DS keeps each one's box
+GROUPS = 8
+# a group's flag: its triangles are floors, which the DS does not cut away
+# indoors
+FLAT = 1
+# how far a floor's normal is from straight up, cosine; the game's
+# triangles turn one way, so a floor's normal has y > 0 and a ceiling's
+# y < 0
+FLAT_COS = 0.7
 VERTEX_MOST = 32767
 # TEXCOORD: 12.4 fixed texels
 TEXEL_UNIT = 16
@@ -148,14 +156,14 @@ def parse_args(argv=None):
     ap.add_argument('nav')
     ap.add_argument('map', help="the zone's map.json, from tools/map_nds.py")
     ap.add_argument('--out', required=True)
+    ap.add_argument('--rooms', help="the zone's rooms.json, from "
+                    'tools/rooms_nds.py')
+    ap.add_argument('--indoor', action='store_true',
+                    help='the zone is indoors all over: a dungeon')
     ap.add_argument('--npcs', help='as tools/map_nds.py')
     ap.add_argument('--places', help='as tools/map_nds.py')
     ap.add_argument('--zone', type=int)
-    ap.add_argument('--turns', default='45,135,225,315',
-                    help="the camera's turns (degrees clockwise from north), "
-                    'a view each')
     return ap.parse_args(argv)
-
 
 def clip_side(points, heights, cut, low):
     """The polygon of a triangle's corners points (3, k), each a place
@@ -201,18 +209,14 @@ def split_triangles(zone, floors, cut):
     return keep, np.concatenate(high)
 
 
-def seen_triangles(corners, blended, basis, scale, roof=None):
+def seen_triangles(corners, blended, basis, scale):
     """Which triangles cover a pixel, SUPERSAMPLE times as fine. The
     blended ones are looked for over the opaque ones, which they do not
-    hide. With roof, which triangles are roofs, also where opaque roofs
-    show: ROOF_CELL map pixel cells (column, row, from the map's 0, 0
-    without an origin) and the nearest roof's depth in each (pixels
-    along the camera's forward)."""
+    hide."""
     ctx, _ = gpu_raster.context()
     prog = ctx.program(vertex_shader=VISIBLE_VS, fragment_shader=VISIBLE_FS)
     right, up, forward = basis
     px = scale * SUPERSAMPLE
-    step = ROOF_CELL * SUPERSAMPLE
     sx = corners @ right * px
     sy = -(corners @ up) * px
     z = corners @ forward
@@ -227,22 +231,19 @@ def seen_triangles(corners, blended, basis, scale, roof=None):
     depth = ctx.depth_texture((TILE, TILE))
     fbo = ctx.framebuffer([ids], depth)
     groups = [np.flatnonzero(~blended), np.flatnonzero(blended)]
-    arrays = []
+    arrays, made = [], [prog, ids, depth, fbo]
     for order in groups:
         if not len(order):
             arrays.append(None)
             continue
         vbo = ctx.buffer(corners[order].astype('f4').tobytes())
         arrays.append(ctx.vertex_array(prog, [(vbo, '3f', 'place')]))
+        made += [vbo, arrays[-1]]
     seen = np.zeros(len(corners), bool)
-    cover = []
     zero = np.zeros(TILE * TILE, np.uint32).tobytes()
     ctx.enable(moderngl.DEPTH_TEST)
-    # tiles start on a cell's edge, so cells never cross them
-    x0 = np.floor(sx.min() / step) * step
-    y0 = np.floor(sy.min() / step) * step
-    for ty in np.arange(y0, sy.max(), TILE):
-        for tx in np.arange(x0, sx.max(), TILE):
+    for ty in np.arange(sy.min(), sy.max(), TILE):
+        for tx in np.arange(sx.min(), sx.max(), TILE):
             prog['start'].value = (float(tx), float(ty))
             fbo.use()
             fbo.clear(depth=1.0)
@@ -256,37 +257,11 @@ def seen_triangles(corners, blended, basis, scale, roof=None):
                 hit = np.zeros(len(order) + 1, bool)
                 hit[got] = True
                 seen[order[hit[1:]]] = True
-                if roof is not None and k == 0:
-                    d = np.frombuffer(depth.read(), np.float32)
-                    cover.append(roof_depths(got, d, order, roof, (tx, ty),
-                                             (near, far, scale)))
             fbo.depth_mask = True
-    if roof is None:
-        return seen
-    if cover:
-        cover = tuple(np.concatenate(a) for a in zip(*cover))
-    else:
-        cover = (np.zeros(0, np.int64),) * 2 + (np.zeros(0),)
-    return seen, cover
-
-
-def roof_depths(got, depth, order, roof, at, depths):
-    """The cells of a tile drawn from at where an opaque roof shows, and
-    the nearest roof's depth in each, in pixels."""
-    near, far, scale = depths
-    img = got.reshape(TILE, TILE)[::-1]
-    d = depth.reshape(TILE, TILE)[::-1]
-    is_roof = np.zeros(img.shape, bool)
-    shown = img > 0
-    is_roof[shown] = roof[order[img[shown] - 1]]
-    step = ROOF_CELL * SUPERSAMPLE
-    n = TILE // step
-    where = np.where(is_roof, (near + d * (far - near)) * scale, np.inf)
-    least = where.reshape(n, step, n, step).min(axis=(1, 3))
-    rows, cols = np.nonzero(np.isfinite(least))
-    return (cols + int(round(at[0] / step)), rows + int(round(at[1] / step)),
-            least[rows, cols])
-
+    # a zone is drawn from many turns: each pass gives back its memory
+    for thing in made:
+        thing.release()
+    return seen
 
 def ds_sizes(raw, areas=None):
     """Each texture's DS width and height, shrunk until they all fit:
@@ -435,85 +410,6 @@ def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
     return struct.pack('<I', len(out)) + out.astype('<u4').tobytes()
 
 
-def segments(tris, place, attrs, params, sizes):
-    """A chunk's list as SEGMENT square pieces, by each triangle's middle,
-    so the client sends the geometry engine only those on screen: how
-    many (u32), then each one's box (4 x s16: left, top, right, bottom,
-    pixels from the chunk's middle) and its list."""
-    uv, colours, alpha31, tex = attrs
-    mid = place[..., :2].mean(axis=1) / VERTEX_UNIT + CHUNK // 2
-    piece = (np.clip(mid[:, 1] // SEGMENT, 0, CHUNK // SEGMENT - 1) *
-             (CHUNK // SEGMENT) +
-             np.clip(mid[:, 0] // SEGMENT, 0, CHUNK // SEGMENT - 1))
-    out = []
-    for k in np.unique(piece):
-        mine = piece == k
-        t, pl = tris[mine], place[mine]
-        lo = np.floor(pl[..., :2].min(axis=(0, 1)) / VERTEX_UNIT) - 1
-        hi = np.ceil(pl[..., :2].max(axis=(0, 1)) / VERTEX_UNIT) + 1
-        out.append(struct.pack('<4h', int(lo[0]), int(lo[1]), int(hi[0]),
-                               int(hi[1])) +
-                   chunk_list(t, pl, uv[t], colours[t], alpha31[t], tex[t],
-                              params, sizes))
-    return struct.pack('<I', len(out)) + b''.join(out)
-
-
-def view_lists(kept, cover, turn, pitch, scale, params, sizes):
-    """One view's axes, origin, chunks (column, row, depth, kind, packed
-    list, its unpacked size each) and roof cover ({(column, row): bits})."""
-    corners, uv, colours, tex, alpha31, kinds = kept
-    right, up, forward = sprite_nds.camera_basis(pitch, turn)
-    sx = corners @ right * scale
-    sy = -(corners @ up) * scale
-    origin = (int(np.floor(sx.min() / CHUNK)) * CHUNK,
-              int(np.floor(sy.min() / CHUNK)) * CHUNK)
-    sx -= origin[0]
-    sy -= origin[1]
-    sz = corners @ forward * scale
-    cell_col = np.floor(sx.mean(axis=1) / CHUNK).astype(int)
-    cell_row = np.floor(sy.mean(axis=1) / CHUNK).astype(int)
-    band = np.floor(sz.mean(axis=1) / DEPTH_BAND).astype(int)
-    cells = {}
-    for i, key in enumerate(zip(cell_row, cell_col, band, kinds)):
-        cells.setdefault(key, []).append(i)
-    chunks, dropped = [], 0
-    for (row, column, _, kind), tris in sorted(cells.items()):
-        tris = np.array(tris)
-        depth = int(np.median(sz[tris]))
-        place = np.stack([(sx[tris] - column * CHUNK - CHUNK // 2),
-                          (sy[tris] - row * CHUNK - CHUNK // 2),
-                          (sz[tris] - depth)], axis=-1) * VERTEX_UNIT
-        place = np.rint(place).astype(int)
-        fits = np.abs(place).max(axis=(1, 2)) <= VERTEX_MOST
-        dropped += int((~fits).sum())
-        tris, place = tris[fits], place[fits]
-        data = segments(tris, place, (uv, colours, alpha31, tex), params,
-                        sizes)
-        chunks.append((column, row, depth, int(kind), lz11.compress(data),
-                       len(data)))
-    roofs = {}
-    cx, cy, cd = cover
-    rx, ry = cx - origin[0] // ROOF_CELL, cy - origin[1] // ROOF_CELL
-    chunk = list(zip((rx // CELLS).tolist(), (ry // CELLS).tolist()))
-    for key in set(chunk):
-        roofs[key] = []
-    for i, key in enumerate(chunk):
-        roofs[key].append(i)
-    for key, idx in roofs.items():
-        idx = np.array(idx)
-        base = int(np.floor(cd[idx].min()))
-        cells = np.full(CELLS * CELLS, NO_ROOF, np.uint16)
-        k = (ry[idx] % CELLS) * CELLS + rx[idx] % CELLS
-        cells[k] = np.clip(np.rint(cd[idx] - base), 0, NO_ROOF - 1)
-        roofs[key] = (base, cells)
-    axes = [fixed12(v) for v in (*right, *up, *forward)]
-    return axes, origin, chunks, roofs, dropped
-
-
-def fixed12(v):
-    return max(-32768, min(32767, int(round(v * 4096))))
-
-
 def start_place(floors):
     """A place to stand: the walkable square nearest the middle of all
     of them, on its lowest floor, in 1/256 yalm."""
@@ -529,28 +425,155 @@ def start_place(floors):
             int((row + floors.z0 + 0.5) * 256))
 
 
-def views_seen(zone, high, alpha31, turns, pitch, scale):
-    """For each view, the triangles it keeps and where roofs show. The
-    ground is what shows once the roofs are gone, with what shows over
-    it; the roofs, what shows of them."""
+def turn_masks(zone, high, alpha31, pitch, scale):
+    """For each triangle, a bit for each sampled turn it is kept for:
+    the ground when it shows with or without the roofs, the roofs when
+    they show."""
     corners, _, _, _, mat = zone
     blended = (mat & map_nds.BLENDED) != 0
     low = np.flatnonzero(~high)
-    keeps, covers = [], []
-    for turn in turns:
-        basis = sprite_nds.camera_basis(pitch, turn)
-        seen, cover = seen_triangles(corners, blended, basis, scale,
-                                     roof=high & ~blended)
+    masks = np.zeros(len(corners), np.int64)
+    for k in range(SAMPLES):
+        basis = sprite_nds.camera_basis(pitch, FIRST_TURN + k * 360 / SAMPLES)
+        seen = seen_triangles(corners, blended, basis, scale)
         under = np.zeros(len(corners), bool)
         under[low] = seen_triangles(corners[low], blended[low], basis, scale)
-        keep = (seen | under) & (alpha31 > 0)
-        keep &= ~high | seen
-        keeps.append(keep)
-        covers.append(cover)
-        print(f'turn {turn:g}: {int((keep & ~high).sum())} ground and '
-              f'{int((keep & high).sum())} roof triangles, {len(cover[0])} '
-              'roof cells', flush=True)
-    return keeps, covers
+        keep = (seen | under) & (~high | seen) & (alpha31 > 0)
+        masks[keep] |= 1 << k
+        print(f'turn {k}: {int(keep.sum())} triangles', flush=True)
+    return masks
+
+
+def merge_masks(masks):
+    """The masks with the fewest kinds merged into their unions, at most
+    GROUPS of them: a triangle drawn from more turns than it shows from
+    costs a little time, one left out a hole."""
+    kinds, counts = np.unique(masks, return_counts=True)
+    groups = {int(m): int(n) for m, n in zip(kinds, counts)}
+    into = {m: m for m in groups}
+
+    def extra(a, b):
+        u = a | b
+        return (groups[a] * bin(u ^ a).count('1') +
+                groups[b] * bin(u ^ b).count('1'))
+    while len(groups) > GROUPS:
+        small = min(groups, key=groups.get)
+        other = min((m for m in groups if m != small),
+                    key=lambda m, s=small: extra(s, m))
+        union = small | other
+        n = groups.pop(small) + groups.pop(other)
+        groups[union] = groups.get(union, 0) + n
+        for m, to in into.items():
+            if to in (small, other):
+                into[m] = union
+    return np.array([into[int(m)] for m in masks], masks.dtype)
+
+
+def tile_lists(kept, params, sizes):
+    """The lists: (column, row, height, kind, packed list, its unpacked
+    size) each."""
+    corners, uv, colours, tex, alpha31, kinds, masks = kept
+    mid = corners.mean(axis=1)
+    col = np.floor(mid[:, 0] / TILE_YALMS).astype(int)
+    row = np.floor(mid[:, 2] / TILE_YALMS).astype(int)
+    band = np.floor(mid[:, 1] / BAND_YALMS).astype(int)
+    cells = {}
+    for i, key in enumerate(zip(row, col, band, kinds)):
+        cells.setdefault(key, []).append(i)
+    out, dropped = [], 0
+    for (r, c, _, kind), tris in sorted(cells.items()):
+        tris = np.array(tris)
+        height = float(np.median(mid[tris, 1]))
+        centre = np.array([(c + 0.5) * TILE_YALMS, height,
+                           (r + 0.5) * TILE_YALMS])
+        place = np.rint((corners[tris] - centre) * VERTEX_UNIT).astype(int)
+        fits = np.abs(place).max(axis=(1, 2)) <= VERTEX_MOST
+        dropped += int((~fits).sum())
+        tris, place = tris[fits], place[fits]
+        groups = []
+        c3 = corners[tris]
+        normal = np.cross(c3[:, 1] - c3[:, 0], c3[:, 2] - c3[:, 0])
+        length = np.linalg.norm(normal, axis=1)
+        flat = normal[:, 1] > FLAT_COS * np.maximum(length, 1e-9)
+        merged = masks[tris].copy()
+        for side in (False, True):
+            merged[flat == side] = merge_masks(masks[tris][flat == side])
+        for f, m in sorted({(bool(a), int(b)) for a, b in
+                            zip(flat, merged)}):
+            mine = (merged == m) & (flat == f)
+            t, pl = tris[mine], place[mine]
+            rel = corners[t] - centre
+            lo = np.floor(rel.min(axis=(0, 1)) * 16) - 1
+            hi = np.ceil(rel.max(axis=(0, 1)) * 16) + 1
+            groups.append(struct.pack('<HH6h', m, FLAT if f else 0,
+                                      *(int(v) for v in lo),
+                                      *(int(v) for v in hi)) +
+                          chunk_list(t, pl, uv[t], colours[t], alpha31[t],
+                                     tex[t], params, sizes))
+        data = struct.pack('<I', len(groups)) + b''.join(groups)
+        out.append((c, r, int(round(height * 16)), int(kind),
+                    lz11.compress(data), len(data)))
+    return out, dropped
+
+
+def cover_floors(tiles, corners, floors):
+    """Adds to tiles (as room_floors()) the squares with a roof triangle
+    over their floor: corners are the roofs' (n, 3, 3)."""
+    lowest = np.where(np.isnan(floors.levels), -np.inf,
+                      floors.levels).max(axis=-1)
+    rows, cols = lowest.shape
+    added = 0
+    for tri in corners:
+        x0, z0 = np.floor(tri[:, [0, 2]].min(axis=0)).astype(int)
+        x1, z1 = np.floor(tri[:, [0, 2]].max(axis=0)).astype(int)
+        xs, zs = np.meshgrid(np.arange(x0, x1 + 1) + 0.5,
+                             np.arange(z0, z1 + 1) + 0.5)
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = tri
+        det = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz)
+        if abs(det) < 1e-9:
+            continue
+        u = ((bz - cz) * (xs - cx) + (cx - bx) * (zs - cz)) / det
+        v = ((cz - az) * (xs - cx) + (ax - cx) * (zs - cz)) / det
+        w = 1 - u - v
+        inside = (u >= 0) & (v >= 0) & (w >= 0)
+        y = u * ay + v * by + w * cy
+        col = (xs - 0.5).astype(int) - int(floors.x0)
+        row = (zs - 0.5).astype(int) - int(floors.z0)
+        inside &= (col >= 0) & (col < cols) & (row >= 0) & (row < rows)
+        for x, z, yy, c, r in zip(xs[inside], zs[inside], y[inside],
+                                  col[inside], row[inside]):
+            floor = lowest[r, c]
+            if not np.isfinite(floor) or not 0 < floor - yy <= COVER_YALMS:
+                continue
+            x, z = int(np.floor(x)), int(np.floor(z))
+            key = (x // TILE_YALMS, z // TILE_YALMS)
+            grid = tiles.setdefault(
+                key, np.full(TILE_YALMS * TILE_YALMS, NO_ROOM, np.int16))
+            k = (z % TILE_YALMS) * TILE_YALMS + x % TILE_YALMS
+            if grid[k] == NO_ROOM:
+                grid[k] = int(round(floor * 16))
+                added += 1
+    return added
+
+
+def room_floors(path):
+    """The rooms' floors by tile: {(column, row): s16 array of the yalm
+    squares, row by row}."""
+    tiles = {}
+    if not path or not os.path.exists(path):
+        return tiles
+    with open(path, encoding='utf-8') as f:
+        rooms = json.load(f)
+    for room in rooms:
+        level = int(round(room['level'] * 16))
+        for x, z in room['squares']:
+            key = (x // TILE_YALMS, z // TILE_YALMS)
+            grid = tiles.setdefault(
+                key, np.full(TILE_YALMS * TILE_YALMS, NO_ROOM, np.int16))
+            k = (z % TILE_YALMS) * TILE_YALMS + x % TILE_YALMS
+            if grid[k] == NO_ROOM:
+                grid[k] = level
+    return tiles
 
 
 def main(argv=None):
@@ -559,7 +582,6 @@ def main(argv=None):
         info = json.load(f)
     # the sprites' scale, whatever the 2D map was drawn at
     scale, pitch = SCALE, info['pitch']
-    turns = [float(t) for t in args.turns.split(',')]
     corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump)
     lit = col[..., :3].max(axis=(1, 2)) > 0
     floors = map_nds.floors_of(args)
@@ -575,74 +597,65 @@ def main(argv=None):
     alpha31 = np.rint(alpha * 31).astype(int)
     print(f'{int(lit.sum())} triangles, {len(corners)} split at the cut',
           flush=True)
-    keeps, covers = views_seen(zone, high, alpha31, turns, pitch, scale)
-    any_view = np.any(keeps, axis=0)
+    masks = turn_masks(zone, high, alpha31, pitch, scale)
+    keep = masks != 0
     mats_of = {}
-    for t, m in zip(tex[any_view], mat[any_view]):
+    for t, m in zip(tex[keep], mat[keep]):
         mats_of[int(t)] = mats_of.get(int(t), 0) | int(m)
-    # the screen each texture covers, over all the views
+    # the screen each texture covers from the first turn
+    right, up, _ = sprite_nds.camera_basis(pitch, FIRST_TURN)
+    sx = corners[keep] @ right * scale
+    sy = -(corners[keep] @ up) * scale
+    area = np.abs((sx[:, 1] - sx[:, 0]) * (sy[:, 2] - sy[:, 0]) -
+                  (sx[:, 2] - sx[:, 0]) * (sy[:, 1] - sy[:, 0])) / 2
     areas = np.zeros(len(raw))
-    for turn, keep in zip(turns, keeps):
-        right, up, _ = sprite_nds.camera_basis(pitch, turn)
-        sx = corners[keep] @ right * scale
-        sy = -(corners[keep] @ up) * scale
-        area = np.abs((sx[:, 1] - sx[:, 0]) * (sy[:, 2] - sy[:, 0]) -
-                      (sx[:, 2] - sx[:, 0]) * (sy[:, 1] - sy[:, 0])) / 2
-        t = tex[keep]
-        ok = (t >= 0) & (t < len(raw))
-        np.add.at(areas, t[ok], area[ok])
+    t = tex[keep]
+    ok = (t >= 0) & (t < len(raw))
+    np.add.at(areas, t[ok], area[ok])
     blob, params, sizes = pack_textures(raw, mats_of, list(areas))
-    print(f'textures: {", ".join(f"{w}x{h}" for w, h in sizes)}', flush=True)
     # vertex colours light textures up to twice over, 128 for as they are;
     # the DS's 31 leaves them as they are
     col5 = np.clip(np.rint(col[..., :3] / 128 * 31), 0, 31).astype(int)
     colours = col5[..., 0] | col5[..., 1] << 5 | col5[..., 2] << 10
     kinds = np.where(high, ROOF, GROUND)
-    views = []
-    for turn, keep, cover in zip(turns, keeps, covers):
-        kept = (corners[keep], uv[keep], colours[keep], tex[keep],
-                alpha31[keep], kinds[keep])
-        axes, origin, chunks, roofs, dropped = view_lists(
-            kept, cover, turn, pitch, scale, params, sizes)
-        packed = sum(len(c[4]) for c in chunks)
-        print(f'turn {turn:g}: {len(chunks)} chunks, {packed >> 10} KB, '
-              f'{len(roofs)} with roofs, {dropped} too far from their '
-              'chunk', flush=True)
-        views.append((turn, axes, origin, chunks, roofs))
-    write_mesh(args.out, scale, blob, len(sizes), views,
-               start_place(floors))
+    lists, dropped = tile_lists(
+        (corners[keep], uv[keep], colours[keep], tex[keep], alpha31[keep],
+         kinds[keep], masks[keep]), params, sizes)
+    rooms = room_floors(args.rooms)
+    covered = cover_floors(rooms, corners[keep][kinds[keep] == ROOF],
+                           floors)
+    packed = sum(len(c[4]) for c in lists)
+    print(f'{int(keep.sum())} kept, {len(lists)} lists, {packed >> 10} KB, '
+          f'{len(rooms)} tiles covered, {covered} squares under roofs, '
+          f'{dropped} too far from their tile',
+          flush=True)
+    write_mesh(args.out, (scale, len(sizes), blob, start_place(floors),
+                          1 if args.indoor else 0), lists, rooms)
 
 
-def write_mesh(out, scale, blob, ntex, views, start):
-    head = struct.pack('<4sHHHHI3i4x', b'XN3D', 6, len(views), ntex,
-                       fixed8(scale), len(blob), *start)
-    at = len(head) + len(blob) + VIEW_HEAD * len(views)
-    view_heads, bodies = [], []
-    for turn, axes, origin, chunks, roofs in views:
-        rows, lists, offset = [], [], 0
-        for column, row, depth, kind, packed, whole in chunks:
-            rows.append(struct.pack('<2hiIIII', column, row, depth, offset,
-                                    len(packed), whole, kind))
-            lists.append(packed)
-            offset += len(packed)
-        keys = sorted(roofs, key=lambda cr: (cr[1], cr[0]))
-        cover = b''.join(struct.pack('<2h', c, r) for c, r in keys)
-        cover += b''.join(struct.pack('<i', roofs[k][0]) for k in keys)
-        cover += b''.join(roofs[k][1].astype('<u2').tobytes() for k in keys)
-        body = b''.join(rows) + b''.join(lists)
-        view_heads.append(struct.pack('<HH9h2iIIII', int(round(turn)) % 360,
-                                      0, *axes, *origin, len(chunks), at,
-                                      len(roofs), at + len(body)) +
-                          bytes(2))
-        bodies.append(body + cover)
-        at += len(body) + len(cover)
+def write_mesh(out, head_parts, lists, rooms):
+    scale, ntex, blob, start, flags = head_parts
+    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 7, SAMPLES, ntex,
+                       fixed8(scale), len(blob), *start, flags, TILE_YALMS)
+    rows, bodies, at = [], [], 0
+    for c, r, height, kind, packed, whole in lists:
+        rows.append(struct.pack('<2hiIIII', c, r, height, at, len(packed),
+                                whole, kind))
+        bodies.append(packed)
+        at += len(packed)
+    keys = sorted(rooms, key=lambda cr: (cr[1], cr[0]))
+    room_index = b''.join(struct.pack('<2h', c, r) for c, r in keys)
+    room_grids = b''.join(rooms[k].astype('<i2').tobytes() for k in keys)
+    lists_at = len(head) + len(blob) + 16
+    rooms_at = lists_at + len(rows) * ENTRY + at
+    table = struct.pack('<4I', len(lists), lists_at, len(keys), rooms_at)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, 'mesh.bin'), 'wb') as f:
-        f.write(head + blob + b''.join(view_heads) + b''.join(bodies))
+        f.write(head + blob + table + b''.join(rows) + b''.join(bodies) +
+                room_index + room_grids)
     size = os.path.getsize(os.path.join(out, 'mesh.bin'))
-    print(f'{out}/mesh.bin: {len(views)} views, textures '
-          f'{len(blob) >> 10} KB, {size >> 10} KB in all', flush=True)
-
+    print(f'{out}/mesh.bin: textures {len(blob) >> 10} KB, '
+          f'{size >> 10} KB in all', flush=True)
 
 def fixed8(v):
     return int(round(v * 256))

@@ -57,6 +57,9 @@
 #define OFFLINE_ASIDE 2.0f
 #define OFFLINE_SELF 0x7FFFFFF0u
 #define OFFLINE_MUSIC 152
+/* how fast Y and the D-pad turn the camera, and its first turn, degrees */
+#define TURN_RATE 120.0f
+#define FIRST_YAW 45.0f
 /* the zoom (256 for 1) in a room: 512 is twice as close */
 #define INDOOR_ZOOM 256
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
@@ -189,6 +192,42 @@ static float walk_at(float pos[3], float *yaw, int speed, uint32_t held,
 	move_step(pos, mx, mz);
 	*yaw = atan2f(-mz, mx);
 	return hypotf(pos[0] - x, pos[2] - w);
+}
+
+/*
+ * Y held with the D-pad turns a 3D map's camera: left and right turn it,
+ * up puts it back. A tap of Y on its own is chat's, given back on its
+ * release. Takes the keys the camera used out of held and down. True
+ * when the camera turned.
+ */
+static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt,
+			int *cx, int *cy, int32_t ground)
+{
+	const uint32_t pad = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
+	static bool used;
+	float yaw = map_yaw();
+	bool turn = false;
+
+	if (*held & KEY_Y && (*held & (pad | KEY_L | KEY_R)))
+		used = true;
+	if (*held & KEY_Y && !(*held & (KEY_L | KEY_R)) && map_is_3d()) {
+		if (*held & KEY_LEFT)
+			yaw -= TURN_RATE * dt;
+		if (*held & KEY_RIGHT)
+			yaw += TURN_RATE * dt;
+		if (*down & KEY_UP)
+			yaw = FIRST_YAW;
+		turn = yaw != map_yaw();
+		*held &= ~pad;
+		*down &= ~pad;
+	}
+	*down &= ~KEY_Y;
+	if (up & KEY_Y) {
+		if (!used)
+			*down |= KEY_Y;
+		used = false;
+	}
+	return turn && map_set_yaw(yaw, cx, cy, ground);
 }
 
 static float walk(struct xi_zone *z, uint32_t held, float dt)
@@ -625,15 +664,15 @@ static void no_row(int k, struct row *r)
 }
 
 /* the tab shown on the bottom screen, and the tab row under it */
-static void draw_tab(struct xi_zone *z, int zone, int fps, int walk_ms, int cx,
-		     int cy, int room, const char *near)
+static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
+		     int walk_ms, int cx, int cy, int room, const char *near)
 {
 	const char *hint = "A fight or talk  L/R target  Y chat  X menu";
 
 	mapview_show(tab_shown() == TAB_MAP && !chat_typing() &&
 		     !dialog_open() && !death_open());
 	if (mapview_shown()) {
-		mapview_draw(zone, z ? z->pos : NULL, z);
+		mapview_draw(zone, z ? z->pos : me, z);
 		return;
 	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
@@ -777,6 +816,9 @@ int main(void)
 			me[0] += OFFLINE_ASIDE;
 			break;
 		}
+		/* settings.txt's pos=x,y,z, in yalms, to try a place */
+		sscanf(settings_get("pos", ""), "%f,%f,%f", &me[0], &me[1],
+		       &me[2]);
 	}
 	map_project(start, &cx, &cy, &depth);
 	irqSet(IRQ_VBLANK, watch);
@@ -788,6 +830,7 @@ int main(void)
 		touchPosition touch = { 0 };
 		bool changed;
 		const char *near;
+		int32_t at[3];
 
 		loops++;
 		step_to(1);
@@ -829,24 +872,26 @@ int main(void)
 		if (!chat_typing() && !dialog_open() && !death_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.py);
-		chat_input(z, down);
 		layer = 0;
 		if (!chat_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
-		if (menu_open() || dialog_open() || death_open())
+		if (menu_open() || dialog_open() || death_open()) {
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
-		/* SELECT turns a 3D map's camera a quarter turn */
-		else if (down & KEY_SELECT && !chat_typing() &&
-			 map_turn(1, &cx, &cy,
-				  (int32_t)((z ? z->pos[1] : me[1]) * 256))) {
-			sound_play(SOUND_MOVE);
-			npc_turned(1);
-			turned = true;
+			chat_input(z, down);
+		} else {
+			uint32_t keys = down;
+
+			if (!chat_typing() &&
+			    camera_keys(
+				    &held, &keys, keysUp(), dt, &cx, &cy,
+				    (int32_t)((z ? z->pos[1] : me[1]) * 256))) {
+				npc_turned();
+				turned = true;
+			}
+			chat_input(z, chat_typing() ? down : keys);
 		}
 		if (z) {
-			int32_t at[3];
-
 			if (down & KEY_START && !chat_typing())
 				xi_zone_logout(z);
 			step_to(2);
@@ -883,8 +928,6 @@ int main(void)
 			turned = false;
 			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		} else {
-			int32_t at[3];
-
 			went = walk_at(me, &me_yaw, OFFLINE_SPEED, held, dt);
 			to_fixed(me, at);
 			map_project(at, &cx, &cy, &depth);
@@ -904,7 +947,7 @@ int main(void)
 			dark++;
 		else if (!room && dark > 0)
 			dark--;
-		map_player(cx, cy, depth);
+		map_player(at, depth);
 		x = vx - (SCREEN_WIDTH << 7) / zoom;
 		y = vy - (SCREEN_HEIGHT << 7) / zoom;
 		changed |= map_view(x, y, zoom);
@@ -926,7 +969,7 @@ int main(void)
 			g_tab_dirty = 0;
 			step_to(10);
 			near = npc_near(cx, cy, 24);
-			draw_tab(z, zone, fps, (int)walk_ms, cx, cy, room,
+			draw_tab(z, me, zone, fps, (int)walk_ms, cx, cy, room,
 				 near);
 		}
 		step_to(7);

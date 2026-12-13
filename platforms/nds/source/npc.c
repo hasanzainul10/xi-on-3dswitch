@@ -17,6 +17,7 @@
  * feet are. A model too long for 64 x 64 (a dragon) is 128 x 64: two
  * sprites side by side, from the two halves of its slot.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -106,6 +107,8 @@ struct npc {
 	/* cols: how many 64 x 64 sprites wide its picture is */
 	uint8_t facing, motion, feet, cols;
 	uint16_t phase;
+	/* a listed NPC's yaw, the game's, which its facing follows */
+	float yaw;
 	int sprite;
 	bool dressed;
 	struct gear_look look;
@@ -198,6 +201,21 @@ static void close_npcs(void)
 		slots[i].used = false;
 }
 
+/*
+ * The yaw (the game's: 0 east, radians) of a facing in npcs.bin, which
+ * is the screen's from tools/npcpack_nds.py's camera, turned 45 degrees.
+ */
+static float listed_yaw(int facing)
+{
+	/* the screen's angle, anticlockwise from its right, as map_facing() */
+	float a = (float)((facing + 6) & 7) * (float)(M_PI / 4);
+	float t = (float)(M_PI / 4), sx = cosf(a), sy = sinf(a);
+	float vx = sx * cosf(t) + sy * sinf(t);
+	float vz = -sx * sinf(t) + sy * cosf(t);
+
+	return atan2f(-vz, vx);
+}
+
 int npc_open(const char *dir)
 {
 	char path[96];
@@ -237,8 +255,8 @@ int npc_open(const char *dir)
 
 		n->id = LISTED | i;
 		memcpy(n->pos, rec, 12);
-		/* the file's facing is the first view's */
-		n->facing = (rec[12] + 2 * map_turns()) & 7;
+		n->yaw = listed_yaw(rec[12]);
+		n->facing = map_facing(n->yaw);
 		n->sprite = u16_at(rec + 14);
 		n->feet = FEET_Y;
 		n->cols = 1;
@@ -259,14 +277,14 @@ bool npc_listed_place(int i, int32_t pos[3])
 	return true;
 }
 
-void npc_turned(int step)
+void npc_turned(void)
 {
 	int i;
 
 	for (i = 0; i < nlisted; i++) {
 		struct npc *n = &listed[i];
 
-		n->facing = (n->facing + 2 * step) & 7;
+		n->facing = map_facing(n->yaw);
 		map_project(n->pos, &n->x, &n->y, &n->depth);
 	}
 }

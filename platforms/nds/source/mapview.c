@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 #include "chat.h"
 #include "data.h"
 #include "lz11.h"
+#include "map.h"
 #include "mapview.h"
 #include "page.h"
 #include "reserve.h"
@@ -22,7 +24,10 @@
 #define HEAD (8 + 256 * 2)
 /* marks: a dot this many pixels each way from its middle */
 #define DOT 2
-#define MARKS 8
+#define MARKS 16
+/* the camera's look, a line of pixels this far from our dot */
+#define LOOK_FROM 3
+#define LOOK_TO 7
 
 static bool shown;
 static int bg;
@@ -190,28 +195,59 @@ static void unmark(void)
 	nmarks = 0;
 }
 
-/* a dot of colour c ringed in black at the map's texel (512 square) */
-static void mark(const struct game_map *m, const float p[3], u8 c)
+/*
+ * Colour c at pixel (sx, sy): a dot ringed in black when ring, else the
+ * one pixel.
+ */
+static void mark_at(int sx, int sy, u8 c, bool ring)
 {
-	float tx, ty;
-	int k = nmarks, i = 0, x, y, sx, sy;
+	int k = nmarks, i = 0, x, y;
 
-	if (k == MARKS)
-		return;
-	gmap_texel(m, p, &tx, &ty);
-	sx = (int)tx / 2;
-	sy = (int)ty / 2 - top;
-	if (sx < DOT || sx >= SIDE - DOT || sy < DOT || sy >= ROWS - DOT)
+	if (k == MARKS || sx < DOT || sx >= SIDE - DOT || sy < DOT ||
+	    sy >= ROWS - DOT)
 		return;
 	marks[k].x = sx;
 	marks[k].y = sy;
 	for (y = -DOT; y <= DOT; y++)
 		for (x = -DOT; x <= DOT; x++, i++) {
 			marks[k].under[i] = get(sx + x, sy + y);
+			if (!ring && (x || y))
+				continue;
 			set(sx + x, sy + y,
 			    abs(x) == DOT || abs(y) == DOT ? black : c);
 		}
 	nmarks++;
+}
+
+/* a dot of colour c ringed in black at the map's texel (512 square) */
+static void mark(const struct game_map *m, const float p[3], u8 c)
+{
+	float tx, ty;
+
+	gmap_texel(m, p, &tx, &ty);
+	mark_at((int)tx / 2, (int)ty / 2 - top, c, true);
+}
+
+/* A line from our dot the way the camera looks. */
+static void mark_look(const struct game_map *m, const float p[3])
+{
+	float right[2], ahead[2], q[3], x0, y0, x1, y1, len;
+	int d;
+
+	map_ground(right, ahead);
+	q[0] = p[0] + ahead[0] * 16;
+	q[1] = p[1];
+	q[2] = p[2] + ahead[1] * 16;
+	gmap_texel(m, p, &x0, &y0);
+	gmap_texel(m, q, &x1, &y1);
+	x1 -= x0;
+	y1 -= y0;
+	len = sqrtf(x1 * x1 + y1 * y1);
+	if (len < 0.01f)
+		return;
+	for (d = LOOK_FROM; d <= LOOK_TO; d++)
+		mark_at((int)(x0 / 2 + x1 / len * d),
+			(int)(y0 / 2 + y1 / len * d) - top, black, false);
 }
 
 /* text in the console's font, white on black, at pixel x, y */
@@ -275,6 +311,8 @@ void mapview_draw(int zone, const float *me, const struct xi_zone *z)
 	}
 	if (z && g_target >= 0)
 		mark(m, z->entity[g_target].pos, red);
+	if (me && map_is_3d())
+		mark_look(m, me);
 	if (me)
 		mark(m, me, white);
 	line[0] = 0;

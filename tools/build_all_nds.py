@@ -45,6 +45,7 @@ import argparse
 import concurrent.futures
 import html
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -75,6 +76,8 @@ TEXT = (('items3ds', 'equip.bin'), ('skills3ds', 'spells.bin'),
 # LandSandBoat's zone types drawn coarser, as they are large: fields
 # and dungeons
 COARSE = (2, 4)
+# the type indoors all over
+DUNGEON = 4
 # map pixels a yalm, and for COARSE zones, which the DS scales up
 MAP_SCALE, COARSE_SCALE = 16, 8
 
@@ -91,6 +94,7 @@ def steps_of(args, zone, nav, work, pack):
     mapped = os.path.join(work, 'map')
     rooms = os.path.join(work, 'rooms')
     scale = COARSE_SCALE if args.types.get(zone) in COARSE else MAP_SCALE
+    indoor = ['--indoor'] if args.types.get(zone) == DUNGEON else []
     return [
         ('map', tool('map_nds.py', dump, nav, '--out', mapped, *where,
                      '--scale', scale, '--jobs', args.inner),
@@ -108,9 +112,22 @@ def steps_of(args, zone, nav, work, pack):
          os.path.join(pack, 'npcs.bin')),
         ('mesh', tool('mesh_nds.py', dump, nav,
                       os.path.join(mapped, 'map.json'), '--out', pack,
+                      '--rooms', os.path.join(rooms, 'rooms.json'), *indoor,
                       *where),
          os.path.join(pack, 'mesh.bin')),
     ]
+
+
+def current(step, made):
+    """Whether a step's file is there, a mesh.bin of mesh_nds.py's
+    version."""
+    if not os.path.exists(made):
+        return False
+    if step != 'mesh':
+        return True
+    with open(made, 'rb') as f:
+        head = f.read(6)
+    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] == 7
 
 
 def build_zone(args, zone, name):
@@ -131,7 +148,7 @@ def build_zone(args, zone, name):
         for step, argv, made in steps_of(args, zone, nav, work, pack):
             if args.only and step not in args.only:
                 continue
-            if os.path.exists(made) and not again:
+            if current(step, made) and not again:
                 continue
             log.write(f'== {step}: {" ".join(argv)}\n')
             log.flush()

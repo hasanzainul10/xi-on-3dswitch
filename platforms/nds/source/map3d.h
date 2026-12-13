@@ -40,7 +40,7 @@ void map3d_start(int32_t pos[3]);
 void map3d_sky(int zone);
 
 /*
- * The fog's and the sky's colour at Vana'diel's hour (0 to 24) in a
+ * The fog's and the sky's colours at Vana'diel's hour (0 to 24) in a
  * weather (its number, as the zone's 0x00A gives it): the zone's sky's,
  * or fine weather's. Call it now and then; the colours change slowly.
  */

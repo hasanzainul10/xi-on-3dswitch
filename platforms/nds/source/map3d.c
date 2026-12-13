@@ -25,6 +25,7 @@
 #define SPRITE_ID 3
 #define GHOST_ID 4
 #define COMPASS_ID 5
+#define SKY_ID 6
 /* the compass's half length, pixels */
 #define COMPASS_SIZE 10
 /* a cell's side (yalms), and the lists it sees at most */
@@ -95,6 +96,10 @@
 #define NO_SKY 0x607080
 /* the see-through copy stands this far from the camera (1/16 yalm) */
 #define GHOST_AWAY 6
+/* how far the sky stands (1/16 yalm): behind all the map */
+#define SKY_AWAY (FAR - 4)
+/* the sky's rows: three from its colours, then the fog's */
+#define SKY_ROWS 4
 /* GXSTAT: the geometry engine is running commands */
 #define GE_BUSY (1u << 27)
 /*
@@ -332,11 +337,24 @@ static int load_textures(uint32_t bytes)
 	return bad;
 }
 
+/*
+ * The sky's rows from the top of the screen down: each one's screen row
+ * and, but for the last, how far up its colour is taken from (0 the
+ * horizon, 1 overhead). They do not move with the camera's tilt: tilted
+ * down as it is played, a true sky would show the horizon's colour only.
+ */
+static const int sky_y[SKY_ROWS] = { 0, 24, 48, 80 };
+static const float sky_up[SKY_ROWS - 1] = { 0.36f, 0.1f, 0.0f };
+static unsigned int sky_rgb[SKY_ROWS];
+static bool sky_on;
+static unsigned int fog_rgb = NO_SKY;
+
 /* Sets the fog's colour and the colour behind everything (0xRRGGBB). */
 static void set_fog(unsigned int rgb)
 {
 	int r = rgb >> 19 & 31, g = rgb >> 11 & 31, b = rgb >> 3 & 31;
 
+	fog_rgb = rgb;
 	glFogColor(r, g, b, 31);
 	glClearColor(r, g, b, 31);
 }
@@ -572,8 +590,29 @@ static const char *const weathers[] = {
 	"thdr", "bolt", "aura", "ligt", "fogd", "dark",
 };
 
+/* The sky's colour up from the horizon, between the two round it. */
+static unsigned int sky_colour(const unsigned int c[SKY_COLOURS],
+			       const float h[SKY_COLOURS], float up)
+{
+	unsigned int rgb = 0;
+	float k;
+	int i = 0, shift;
+
+	while (i < SKY_COLOURS - 2 && up > h[i + 1])
+		i++;
+	k = h[i + 1] > h[i] ? (up - h[i]) / (h[i + 1] - h[i]) : 1.0f;
+	k = k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
+	for (shift = 16; shift >= 0; shift -= 8) {
+		int a = c[i] >> shift & 255, b = c[i + 1] >> shift & 255;
+
+		rgb |= (unsigned int)(a + (int)((b - a) * k)) << shift;
+	}
+	return rgb;
+}
+
 void map3d_sky(int zone)
 {
+	sky_on = false;
 	if (!sky_zone(zone))
 		set_fog(NO_SKY);
 }
@@ -581,6 +620,9 @@ void map3d_sky(int zone)
 void map3d_weather(float hour, int weather)
 {
 	struct sky_light light;
+	unsigned int c[SKY_COLOURS];
+	float h[SKY_COLOURS];
+	int i;
 	const char *name = weather >= 0 && weather <
 						   (int)(sizeof(weathers) /
 							 sizeof(weathers[0])) ?
@@ -590,6 +632,13 @@ void map3d_weather(float hour, int weather)
 	if (sky_lighting(hour, name, &light) ||
 	    sky_lighting(hour, "fine", &light))
 		set_fog(light.fog);
+	sky_on = sky_at(hour, name, c, h) || sky_at(hour, "fine", c, h);
+	if (!sky_on)
+		return;
+	for (i = 0; i < SKY_ROWS - 1; i++)
+		sky_rgb[i] = sky_colour(c, h, sky_up[i]);
+	/* the far map fades to the fog's colour, so the sky ends in it */
+	sky_rgb[SKY_ROWS - 1] = fog_rgb;
 }
 
 void map3d_set_yaw(float degrees)
@@ -1192,12 +1241,48 @@ static void compass(void)
 	glLoadIdentity();
 }
 
+/* A corner of the sky at screen pixel (x, y), a vertex's unit 32 pixels. */
+static void sky_corner(int x, int y, unsigned int rgb)
+{
+	glColor3b(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255);
+	glVertex3v16((x - SCREEN_WIDTH / 2) * 128,
+		     (SCREEN_HEIGHT / 2 - y) * 128, 0);
+}
+
+/* The sky behind the map, in bands across the screen. */
+static void draw_sky(void)
+{
+	const int32_t px = SKY_AWAY * 8192 / FOCAL;
+	int32_t at[3];
+	int i;
+
+	if (!sky_on)
+		return;
+	unproject(SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2, SKY_AWAY, at);
+	glLoadIdentity();
+	glTranslatef32(at[0], at[1], at[2]);
+	glScalef32(px, px, inttof32(1));
+	/* no POLY_FOG: the fog would paint it one colour */
+	GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(SKY_ID);
+	GFX_TEX_FORMAT = 0;
+	glBegin(GL_QUADS);
+	for (i = 0; i + 1 < SKY_ROWS; i++) {
+		sky_corner(0, sky_y[i], sky_rgb[i]);
+		sky_corner(SCREEN_WIDTH, sky_y[i], sky_rgb[i]);
+		sky_corner(SCREEN_WIDTH, sky_y[i + 1], sky_rgb[i + 1]);
+		sky_corner(0, sky_y[i + 1], sky_rgb[i + 1]);
+	}
+	glEnd();
+	glLoadIdentity();
+}
+
 void map3d_flush(void)
 {
 	if (on && !behind) {
 		int polys, verts;
 
 		compass();
+		draw_sky();
 		draw_map();
 		polys = GFX_POLYGON_RAM_USAGE;
 		verts = GFX_VERTEX_RAM_USAGE;

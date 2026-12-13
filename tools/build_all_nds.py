@@ -121,7 +121,7 @@ def current(step, made):
         return True
     with open(made, 'rb') as f:
         head = f.read(6)
-    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] == 11
+    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] == 12
 
 
 def build_zone(args, zone, name):

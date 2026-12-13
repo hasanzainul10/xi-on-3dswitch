@@ -31,11 +31,13 @@
 #define CELL_YALMS 8
 #define SIGHT_MOST 256
 #define CELL_BYTES 20
-#define SIGHT_BYTES 8
+#define SIGHT_BYTES 20
+/* how near a cell's edge the next is read ahead (1/16 yalm) */
+#define AHEAD_EDGE 32
 /* lists loaded at once, and a list's groups at most */
 #define CACHE 64
 #define CACHE_BYTES (512 * 1024)
-#define GROUPS 32
+#define GROUPS 128
 /*
  * the camera (1/16 yalm): what it sees, from NEAR to FAR, the place it
  * looks at over the player's feet, and how far it stands from it
@@ -53,9 +55,11 @@
  */
 #define PULL_GAP 5
 #define PULL_LEAST 16
-/* nearer than this, the player is only their see-through copy */
+/* nearer than this, the player is not drawn */
 #define CLOSE_UP 24
 #define PULL_STEP 3
+/* how far the player moves before the camera's ray is cast again */
+#define RAY_AGAIN 4
 /* its tilt down, degrees, and its view from top to bottom */
 #define PITCH_MIN 10.0f
 #define PITCH_MAX 60.0f
@@ -78,15 +82,15 @@
  */
 #define BUDGET 3500
 /* the groups a frame draws at most */
-#define FRAME_GROUPS 512
+#define FRAME_GROUPS 1024
 /*
  * the fog starts FOG_FROM (1/16 yalm) from the camera and is whole by
- * FAR. Its 32 steps are FOG_STEP of the 3D engine's 24-bit depths each,
- * the widest they can be: near the far plane, depths grow slowly, so
- * they cover the last few yalms.
+ * FAR. The 3D engine fogs by depths of 15 bits, z over w from -1 to 1
+ * made 0 to 0x7FFF, from its fog's offset over 32 steps of 0x400 >> its
+ * shift each: near the far plane, depths grow slowly, so those few
+ * yalms are only a few dozen of them.
  */
 #define FOG_FROM (24 * 16)
-#define FOG_SHIFT 0
 /* the colour the camera sees where nothing is, before a zone's sky */
 #define NO_SKY 0x607080
 /* the see-through copy stands this far from the camera (1/16 yalm) */
@@ -146,11 +150,21 @@ static int ncells;
 static uint32_t sights_at;
 /* the cell the player is in, and what it sees, or -1 for none */
 static int here = -1;
-static struct sight {
+struct sight {
 	uint16_t list;
-	uint32_t groups;
-} sight[SIGHT_MOST];
+	/* a bit for each group, 0 to 63 then 64 to 127 */
+	uint64_t groups[2];
+};
+static struct sight sight[SIGHT_MOST];
 static int nsight;
+/*
+ * the cell the player is walking toward, read ahead near an edge, and
+ * what it sees, or -1; and how often a cell had to be read on crossing
+ */
+static int ahead_cell = -1;
+static struct sight ahead[SIGHT_MOST];
+static int nahead;
+static uint32_t late;
 /*
  * the camera: its turn and tilt (degrees), how far it stands (1/16
  * yalm), all kept across zones; its axes, right, up and forward, as
@@ -163,6 +177,11 @@ static int pulled = AWAY_FIRST;
 static float axis[9];
 static int16_t axes12[9];
 static int32_t eye[3], target[3];
+/*
+ * the same in 1/256 yalm, as the game's places: the map and characters
+ * are put by these, so the view moves smoothly and not in 1/16 steps
+ */
+static int32_t fine_eye[3], fine_target[3];
 /* the player's place (1/16 yalm) */
 static int32_t player_at[3];
 /* the frame is left out, as the geometry engine is behind; how often */
@@ -176,11 +195,15 @@ static struct {
 	uint32_t *list;
 	uint32_t drawn;
 	int ngroups;
-	struct group groups[GROUPS];
+	struct group *groups;
 } cache[CACHE];
 static uint32_t frame, cache_bytes;
-/* the entry the last view wanted and did not have, or -1 */
+/*
+ * the entry the last view wanted and did not have, or -1, and whether
+ * it is for the cell ahead, which takes only free room
+ */
 static int wanted = -1;
+static bool wanted_ahead;
 
 static int16_t s16_at(const uint8_t *p)
 {
@@ -190,6 +213,11 @@ static int16_t s16_at(const uint8_t *p)
 static uint32_t u32_at(const uint8_t *p)
 {
 	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static uint64_t u64_at(const uint8_t *p)
+{
+	return u32_at(p) | (uint64_t)u32_at(p + 4) << 32;
 }
 
 /* x over d, rounded down, for negative x too */
@@ -213,6 +241,8 @@ static void free_cache(void)
 
 	for (i = 0; i < CACHE; i++) {
 		free(cache[i].list);
+		free(cache[i].groups);
+		cache[i].groups = NULL;
 		cache[i].list = NULL;
 		cache[i].e = -1;
 	}
@@ -224,6 +254,8 @@ static void drop(int c)
 	if (cache[c].list)
 		cache_bytes -= entries[cache[c].e].whole;
 	free(cache[c].list);
+	free(cache[c].groups);
+	cache[c].groups = NULL;
 	cache[c].list = NULL;
 	cache[c].e = -1;
 }
@@ -309,31 +341,42 @@ static void set_fog(unsigned int rgb)
 	glClearColor(r, g, b, 31);
 }
 
-/*
- * Where the fog starts, as the fog's offset: the 3D engine's depth there
- * (z over w, from -1 to 1, made 0 to 0xFFFFFF) in 512ths.
- */
-static int fog_offset(void)
+/* The 3D engine's fog depth (15 bits) at d (1/16 yalm) from the camera. */
+static int fog_depth(int d)
 {
-	float n = NEAR / 16.0f, f = FAR / 16.0f, d = FOG_FROM / 16.0f;
-	float z = (f + n) / (f - n) - 2 * f * n / ((f - n) * d);
+	float n = NEAR / 16.0f, f = FAR / 16.0f;
+	float z = (f + n) / (f - n) - 2 * f * n / ((f - n) * (d / 16.0f));
 
-	return (int)((z + 1) / 2 * 0xFFFFFF / 512);
+	return (int)((z + 1) / 2 * 0x7FFF);
+}
+
+/* The fog's shift: its 32 steps the fewest depths that reach FAR. */
+static int fog_shift(void)
+{
+	int span = fog_depth(FAR) - fog_depth(FOG_FROM), shift = 10;
+
+	while (shift > 0 && (0x400 >> shift) * 32 < span)
+		shift--;
+	return shift;
 }
 
 static void start_3d(void)
 {
 	static bool done;
-	int i;
+	int i, steps;
 
 	if (!done) {
 		done = true;
 		glInit();
 		glEnable(GL_TEXTURE_2D | GL_BLEND | GL_FOG);
-		glFogShift(FOG_SHIFT);
-		glFogOffset(fog_offset());
+		glFogShift(fog_shift());
+		glFogOffset(fog_depth(FOG_FROM));
+		/* whole at the step the far plane is in */
+		steps = (fog_depth(FAR) - fog_depth(FOG_FROM)) /
+				(0x400 >> fog_shift()) +
+			1;
 		for (i = 0; i < 32; i++)
-			glFogDensity(i, i * 127 / 31);
+			glFogDensity(i, i >= steps ? 127 : i * 127 / steps);
 		set_fog(NO_SKY);
 		glClearPolyID(63);
 		glClearDepth(GL_MAX_DEPTH);
@@ -369,6 +412,7 @@ static int read_cells(int n, uint32_t at)
 	ncells = n;
 	sights_at = at + (uint32_t)n * CELL_BYTES;
 	here = -1;
+	ahead_cell = -1;
 	nsight = 0;
 	free(table);
 	return 0;
@@ -440,15 +484,28 @@ static void set_axes(void)
  */
 static void place_eye(void)
 {
-	float from[3], to[3], clear = 1.0f;
+	/* the last ray's place, turn, tilt and distance, and how clear */
+	static int32_t was[3];
+	static float was_yaw = -1, was_pitch, clear = 1.0f;
+	static int was_away;
+	float from[3], to[3];
 	int i, most;
 
-	for (i = 0; i < 3; i++) {
-		from[i] = target[i] / 16.0f;
-		to[i] = (target[i] - axis[6 + i] * away) / 16.0f;
+	/* the ray is slow: once the camera has moved enough to change it */
+	if (yaw != was_yaw || pitch != was_pitch || away != was_away ||
+	    abs(target[0] - was[0]) + abs(target[1] - was[1]) +
+			    abs(target[2] - was[2]) >=
+		    RAY_AGAIN) {
+		for (i = 0; i < 3; i++) {
+			from[i] = target[i] / 16.0f;
+			to[i] = (target[i] - axis[6 + i] * away) / 16.0f;
+			was[i] = target[i];
+		}
+		was_yaw = yaw;
+		was_pitch = pitch;
+		was_away = away;
+		clear = col_ready() ? col_ray(from, to, 1) : 1.0f;
 	}
-	if (col_ready())
-		clear = col_ray(from, to, 1);
 	most = (int)(away * clear) - (clear < 1.0f ? PULL_GAP : 0);
 	if (most < PULL_LEAST)
 		most = PULL_LEAST;
@@ -458,6 +515,9 @@ static void place_eye(void)
 		pulled = pulled + PULL_STEP < most ? pulled + PULL_STEP : most;
 	for (i = 0; i < 3; i++)
 		eye[i] = target[i] - (int32_t)(axis[6 + i] * pulled);
+	for (i = 0; i < 3; i++)
+		fine_eye[i] =
+			fine_target[i] - (int32_t)(axis[6 + i] * pulled * 16);
 }
 
 int map3d_open(const char *dir)
@@ -471,7 +531,7 @@ int map3d_open(const char *dir)
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
 	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 11) {
+	    s16_at(head + 4) != 12) {
 		if (file)
 			fclose(file);
 		file = NULL;
@@ -613,6 +673,9 @@ static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 
 	if (n > GROUPS)
 		return false;
+	cache[c].groups = malloc(sizeof(struct group) * (n + 1));
+	if (!cache[c].groups)
+		return false;
 	for (k = 0; k < n; k++) {
 		struct group *g = &cache[c].groups[k];
 		const int16_t *box = (const int16_t *)&list[at + 1];
@@ -634,6 +697,23 @@ static int32_t along(const int32_t p[3], int k)
 	return ((p[0] - eye[0]) * axes12[k] + (p[1] - eye[1]) * axes12[k + 1] +
 		(p[2] - eye[2]) * axes12[k + 2]) >>
 	       12;
+}
+
+/*
+ * A place p (1/256 yalm) from the camera's fine place, along its axis
+ * k, in 4096ths of a yalm (f32).
+ */
+static int32_t along_fine(const int32_t p[3], int k)
+{
+	/* in 64 bits: a place across the zone is far from the camera */
+	int64_t d = (int64_t)(p[0] - fine_eye[0]) * axes12[k] +
+		    (int64_t)(p[1] - fine_eye[1]) * axes12[k + 1] +
+		    (int64_t)(p[2] - fine_eye[2]) * axes12[k + 2];
+
+	d >>= 8;
+	return d > INT32_MAX ? INT32_MAX :
+	       d < INT32_MIN ? INT32_MIN :
+			       (int32_t)d;
 }
 
 /*
@@ -691,9 +771,13 @@ static void tile_matrix(int c)
 		m.m[k * 3 + 1] = axes12[3 + k] * 8;
 		m.m[k * 3 + 2] = -axes12[6 + k] * 8;
 	}
-	m.m[9] = along(mid, 0) * 256;
-	m.m[10] = along(mid, 3) * 256;
-	m.m[11] = -along(mid, 6) * 256;
+	/* to 1/4096 yalm: rounded less, tiles meet without cracks */
+	mid[0] *= 16;
+	mid[1] *= 16;
+	mid[2] *= 16;
+	m.m[9] = along_fine(mid, 0);
+	m.m[10] = along_fine(mid, 3);
+	m.m[11] = -along_fine(mid, 6);
 	glLoadMatrix4x3(&m);
 }
 
@@ -705,7 +789,7 @@ static struct {
 } near;
 
 /* Puts a loaded list's groups in mask that are in view in near. */
-static void gather(int c, uint32_t mask)
+static void gather(int c, const uint64_t mask[2])
 {
 	const struct entry *e = &entries[cache[c].e];
 	int k, j;
@@ -715,7 +799,7 @@ static void gather(int c, uint32_t mask)
 		const struct group *g = &cache[c].groups[k];
 		int32_t mid[3], away;
 
-		if (!(mask >> k & 1))
+		if (!(mask[k >> 6] >> (k & 63) & 1))
 			continue;
 		group_mid(e, g, mid);
 		/* the geometry engine is slow: only the groups in view */
@@ -751,11 +835,11 @@ static struct {
 	int n, best, far;
 	uint8_t shown[CACHE];
 	int32_t away[CACHE];
-	uint32_t mask[CACHE];
+	uint64_t mask[CACHE][2];
 } pick;
 
 /* Puts list i, its groups in mask, in the frame if it is in view. */
-static void consider(int i, uint32_t mask)
+static void consider(int i, const uint64_t mask[2])
 {
 	const struct entry *e = &entries[i];
 	int32_t mid[3] = { (e->col * tile * 2 + tile) * 8, e->height,
@@ -780,16 +864,19 @@ static void consider(int i, uint32_t mask)
 	for (k = pick.n++; k > 0 && pick.away[k - 1] > dx * dx + dz * dz; k--) {
 		pick.shown[k] = pick.shown[k - 1];
 		pick.away[k] = pick.away[k - 1];
-		pick.mask[k] = pick.mask[k - 1];
+		pick.mask[k][0] = pick.mask[k - 1][0];
+		pick.mask[k][1] = pick.mask[k - 1][1];
 	}
 	pick.shown[k] = (uint8_t)c;
 	pick.away[k] = dx * dx + dz * dz;
-	pick.mask[k] = mask;
+	pick.mask[k][0] = mask[0];
+	pick.mask[k][1] = mask[1];
 }
 
 /* Puts the tiles round the place the camera looks at in the frame. */
 static void consider_round(void)
 {
+	static const uint64_t every[2] = { UINT64_MAX, UINT64_MAX };
 	int mx = floor_div(target[0], 16), mz = floor_div(target[2], 16);
 	int c0 = floor_div(mx - FAR / 16, tile);
 	int c1 = floor_div(mx + FAR / 16, tile);
@@ -801,13 +888,13 @@ static void consider_round(void)
 		     i < nentries && entries[i].row == row &&
 		     entries[i].col <= c1;
 		     i++)
-			consider(i, UINT32_MAX);
+			consider(i, every);
 	}
 }
 
 void map3d_view(void)
 {
-	int i, last, left = BUDGET;
+	int i;
 
 	if (!on)
 		return;
@@ -835,14 +922,32 @@ void map3d_view(void)
 		consider_round();
 	}
 	wanted = pick.best;
-	/* the compressed textures' colour pairs */
-	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
+	/*
+	 * nothing in view to load: what the cell ahead sees, one a frame, in
+	 * room the cache has free
+	 */
+	wanted_ahead = wanted < 0;
+	for (i = 0; wanted < 0 && ahead_cell >= 0 && i < nahead; i++)
+		if (ahead[i].list < nentries && cached(ahead[i].list) < 0)
+			wanted = ahead[i].list;
 	project();
 	near.n = 0;
 	for (i = 0; i < pick.n; i++)
 		gather(pick.shown[i], pick.mask[i]);
-	/* the nearest groups first, till the budget is spent */
-	for (i = 0, last = -1; i < near.n; i++) {
+}
+
+/*
+ * Sends the map's groups gathered, the nearest first, till the budget is
+ * spent. It is last in the frame: what the 3D engine has no room for is
+ * then the map's furthest, not a character.
+ */
+static void draw_map(void)
+{
+	int i, last = -1, left = BUDGET;
+
+	/* the compressed textures' colour pairs */
+	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
+	for (i = 0; i < near.n; i++) {
 		const struct group *g = &cache[near.c[i]].groups[near.k[i]];
 
 		if (g->triangles > left)
@@ -884,37 +989,69 @@ static int cell_at(const int32_t p[3])
 	return best;
 }
 
-/* Reads what cell k sees. False, keeping what was seen, if it cannot. */
-static bool read_sight(int k)
+/*
+ * Reads what cell k sees into out, *n of them. False, leaving them be,
+ * if it cannot.
+ */
+static bool read_sight(int k, struct sight *out, int *n)
 {
+	static uint8_t raw[SIGHT_MOST * SIGHT_BYTES];
 	const struct cell *c = &cells[k];
 	uint8_t *packed;
 	bool ok;
+	int i;
 
-	if (c->whole > sizeof(sight) || c->whole % SIGHT_BYTES)
+	if (c->whole > sizeof(raw) || c->whole % SIGHT_BYTES)
 		return false;
 	if (!c->whole) {
-		nsight = 0;
+		*n = 0;
 		return true;
 	}
 	packed = malloc(c->n);
 	ok = packed && !read_at(sights_at + c->at, c->n, packed) &&
-	     lz11_size(packed, c->n) == c->whole;
-	if (ok) {
-		static uint8_t raw[sizeof(sight)];
-		int i;
-
-		ok = !lz11_decode(packed, c->n, raw);
-		for (i = 0; ok && i < (int)(c->whole / SIGHT_BYTES); i++) {
-			sight[i].list =
-				(uint16_t)(raw[i * 8] | raw[i * 8 + 1] << 8);
-			sight[i].groups = u32_at(raw + i * 8 + 4);
-		}
-		if (ok)
-			nsight = (int)(c->whole / SIGHT_BYTES);
-	}
+	     lz11_size(packed, c->n) == c->whole &&
+	     !lz11_decode(packed, c->n, raw);
 	free(packed);
-	return ok;
+	if (!ok)
+		return false;
+	for (i = 0; i < (int)(c->whole / SIGHT_BYTES); i++) {
+		out[i].list = (uint16_t)(raw[i * SIGHT_BYTES] |
+					 raw[i * SIGHT_BYTES + 1] << 8);
+		out[i].groups[0] = u64_at(raw + i * SIGHT_BYTES + 4);
+		out[i].groups[1] = u64_at(raw + i * SIGHT_BYTES + 12);
+	}
+	*n = (int)(c->whole / SIGHT_BYTES);
+	return true;
+}
+
+/*
+ * Near a cell's edge, reads the cell over it ahead, so crossing needs
+ * no read from the card.
+ */
+static void read_ahead(void)
+{
+	const int side = CELL_YALMS * 16, near = AHEAD_EDGE;
+	int32_t p[3] = { player_at[0], player_at[1], player_at[2] };
+	int x = p[0] - floor_div(p[0], side) * side;
+	int z = p[2] - floor_div(p[2], side) * side;
+	int k;
+
+	/* the nearest edge, if near enough */
+	if (x < near && x <= z && x <= side - z)
+		p[0] -= near;
+	else if (side - x < near && side - x <= z && side - x <= side - z)
+		p[0] += near;
+	else if (z < near)
+		p[2] -= near;
+	else if (side - z < near)
+		p[2] += near;
+	else
+		return;
+	k = cell_at(p);
+	if (k < 0 || k == here || k == ahead_cell)
+		return;
+	if (read_sight(k, ahead, &nahead))
+		ahead_cell = k;
 }
 
 bool map3d_has(const int32_t pos[3])
@@ -933,37 +1070,50 @@ bool map3d_player(const int32_t pos[3])
 {
 	int i;
 
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < 3; i++) {
 		player_at[i] = pos[i] / 16;
+		fine_target[i] = pos[i];
+	}
 	target[0] = player_at[0];
 	target[1] = player_at[1] - EYE;
 	target[2] = player_at[2];
+	fine_target[1] -= EYE * 16;
 	place_eye();
 	if (on && ncells) {
 		int k = cell_at(player_at);
 
 		/* off the cells: all round; a cell not read: the last one's */
-		if (k < 0)
+		if (k < 0) {
 			here = -1;
-		else if (k != here && read_sight(k))
+		} else if (k == ahead_cell) {
+			memcpy(sight, ahead, sizeof(*ahead) * nahead);
+			nsight = nahead;
 			here = k;
+			ahead_cell = -1;
+		} else if (k != here && read_sight(k, sight, &nsight)) {
+			here = k;
+			late++;
+		}
+		read_ahead();
 	}
 	return on;
 }
 
 void map3d_project(const int32_t pos[3], int *x, int *y, int *depth)
 {
-	int32_t p[3] = { pos[0] / 16, pos[1] / 16, pos[2] / 16 };
-	int32_t ahead = along(p, 6);
+	/* in 4096ths of a yalm, from the camera's fine place */
+	int32_t ahead = along_fine(pos, 6), side, rise;
 
-	*depth = ahead;
-	if (ahead < NEAR) {
+	*depth = ahead / 256;
+	if (*depth < NEAR) {
 		/* behind the camera: off the screen */
 		*x = *y = -1024;
 		return;
 	}
-	*x = SCREEN_WIDTH / 2 + along(p, 0) * FOCAL / ahead;
-	*y = SCREEN_HEIGHT / 2 - along(p, 3) * FOCAL / ahead;
+	side = along_fine(pos, 0);
+	rise = along_fine(pos, 3);
+	*x = SCREEN_WIDTH / 2 + (int)((int64_t)side * FOCAL / ahead);
+	*y = SCREEN_HEIGHT / 2 - (int)((int64_t)rise * FOCAL / ahead);
 }
 
 int map3d_scale(int depth)
@@ -989,8 +1139,9 @@ uint32_t map3d_behind(void)
 		 most_verts);
 	log_line("3d: at %ld, %ld, %ld (1/16 yalm)\n", (long)player_at[0],
 		 (long)player_at[1], (long)player_at[2]);
-	log_line("3d: yaw %d, tilt %d, %d away, %d now\n", (int)yaw, (int)pitch,
-		 away, pulled);
+	log_line("3d: yaw %d, tilt %d, %d away, %d now, %lu cells read late\n",
+		 (int)yaw, (int)pitch, away, pulled, (unsigned long)late);
+	late = 0;
 	most_polys = most_verts = 0;
 	skipped = 0;
 	return n;
@@ -1044,14 +1195,16 @@ static void compass(void)
 void map3d_flush(void)
 {
 	if (on && !behind) {
-		int polys = GFX_POLYGON_RAM_USAGE;
-		int verts = GFX_VERTEX_RAM_USAGE;
+		int polys, verts;
 
+		compass();
+		draw_map();
+		polys = GFX_POLYGON_RAM_USAGE;
+		verts = GFX_VERTEX_RAM_USAGE;
 		if (polys > most_polys)
 			most_polys = polys;
 		if (verts > most_verts)
 			most_verts = verts;
-		compass();
 		glFlush(0);
 	}
 }
@@ -1116,7 +1269,7 @@ bool map3d_work(void)
 			c = empty;
 			break;
 		}
-		if (old < 0 || cache[old].drawn == frame)
+		if (old < 0 || cache[old].drawn == frame || wanted_ahead)
 			return false;
 		drop(old);
 	}

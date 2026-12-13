@@ -48,6 +48,8 @@
 /* how many effects play at once: a new one takes the oldest's place */
 #define PLAYS 2
 #define MOST_FRAMES 1024
+/* the nearest an effect is drawn to the camera (1/16 yalm), in 3D */
+#define FX_NEAREST 32
 
 struct play {
 	bool on;
@@ -56,6 +58,9 @@ struct play {
 	int cx, cy, tx, ty;
 	/* the caster's and target's depths, as map_project()'s */
 	int32_t cd, td;
+	/* the places for an id that is not seen (1/256 yalm), if placed */
+	int32_t from[3], to[3];
+	bool placed;
 	uint64_t start;
 	int fps, frames, shown;
 	uint32_t *starts;
@@ -120,8 +125,17 @@ static bool recorded(const char *path, int n, uint32_t *table)
 	return true;
 }
 
-void fx_play(int n, uint32_t caster, uint32_t target, int cx, int cy, int tx,
-	     int ty)
+/* A place (1/256 yalm) as a map pixel and its depth, as place_of(). */
+static void seen_at(const int32_t at[3], int *x, int *y, int32_t *depth)
+{
+	int d;
+
+	map_project(at, x, y, &d);
+	*depth = d;
+}
+
+void fx_play(int n, uint32_t caster, uint32_t target, const int32_t from[3],
+	     const int32_t to[3])
 {
 	/* the first few effects asked for, logged */
 	static int logged;
@@ -163,12 +177,15 @@ void fx_play(int n, uint32_t caster, uint32_t target, int cx, int cy, int tx,
 	memcpy(p->palette, head + 8, sizeof(p->palette));
 	p->caster = caster;
 	p->target = target;
-	p->cx = cx;
-	p->cy = cy;
-	p->tx = tx;
-	p->ty = ty;
-	/* the player's depth until the caster's and target's are found */
-	p->cd = p->td = map3d_player_depth();
+	memset(p->from, 0, sizeof(p->from));
+	memset(p->to, 0, sizeof(p->to));
+	if (from)
+		memcpy(p->from, from, sizeof(p->from));
+	if (to)
+		memcpy(p->to, to, sizeof(p->to));
+	p->placed = from && to;
+	seen_at(p->from, &p->cx, &p->cy, &p->cd);
+	seen_at(p->to, &p->tx, &p->ty, &p->td);
 	p->start = xi_ms();
 	p->shown = -1;
 	p->ncells = 0;
@@ -321,6 +338,9 @@ static void stand(const struct play *p, const struct cell *cell)
 		.alpha = cell->layer ? 31 : GLOW_ALPHA,
 	};
 
+	/* nearer than this, an effect would fill the screen */
+	if (s.depth < FX_NEAREST)
+		return;
 	map3d_sprite(&s);
 }
 
@@ -371,8 +391,13 @@ void fx_draw(const struct xi_zone *z, int x, int y)
 			stop(i);
 			continue;
 		}
-		place_of(z, p->caster, &p->cx, &p->cy, &p->cd);
-		place_of(z, p->target, &p->tx, &p->ty, &p->td);
+		/* the camera moves: places are seen anew each frame */
+		if (!place_of(z, p->caster, &p->cx, &p->cy, &p->cd) &&
+		    p->placed)
+			seen_at(p->from, &p->cx, &p->cy, &p->cd);
+		if (!place_of(z, p->target, &p->tx, &p->ty, &p->td) &&
+		    p->placed)
+			seen_at(p->to, &p->tx, &p->ty, &p->td);
 		if (f != p->shown) {
 			p->shown = f;
 			load_frame(i, f);

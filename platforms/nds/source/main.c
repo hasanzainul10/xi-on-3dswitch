@@ -559,22 +559,23 @@ static int room_for(const int32_t at[3])
 
 /*
  * Offline, the viewer plays these effects in turn, every DEMO_MS, from
- * a little left of the view's middle to it, to see them
+ * DEMO_FROM (1/256 yalm) west of where we stand to us, to see them
  */
 #define DEMO_MS 4000
-#define DEMO_FROM 48
+#define DEMO_FROM (3 * 256)
 #define DEMOS 4
 static const int demo[DEMOS] = { 959, 144, 1, 280 };
 
-static void demo_effects(int cx, int cy)
+static void demo_effects(const int32_t at[3])
 {
 	static uint64_t next;
 	static unsigned int k;
+	int32_t from[3] = { at[0] - DEMO_FROM, at[1], at[2] };
 
 	if (xi_ms() < next)
 		return;
 	next = xi_ms() + DEMO_MS;
-	fx_play(demo[k++ % DEMOS], 0, 0, cx - DEMO_FROM, cy, cx, cy);
+	fx_play(demo[k++ % DEMOS], 0, 0, from, at);
 }
 
 /* How dark all but the room is, 0 to 16 */
@@ -975,9 +976,13 @@ int main(void)
 			turned = false;
 			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		} else {
+			/* the steps as online's: walking, then placing */
+			step_to(4);
 			went = walk_at(me, &me_yaw, OFFLINE_SPEED, held, dt);
+			step_to(5);
 			to_fixed(me, at);
 			map_player(at);
+			step_to(6);
 			map_project(at, &cx, &cy, &depth);
 			add_offline_self(me, me_yaw, dt > 0 ? went / dt : 0,
 					 dt);
@@ -1009,7 +1014,7 @@ int main(void)
 		step_to(8);
 		npc_draw(x, y, zoom, changed);
 		if (!z)
-			demo_effects(cx, cy);
+			demo_effects(at);
 		fx_draw(z && z->logged_in ? z : NULL, x, y);
 		map_flush();
 		step_to(9);

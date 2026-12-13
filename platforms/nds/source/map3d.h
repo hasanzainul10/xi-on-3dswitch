@@ -85,7 +85,7 @@ bool map3d_has(const int32_t pos[3]);
 
 /*
  * Whether the camera is pulled in so near the player that their picture
- * would fill the screen: then only their see-through copy is drawn.
+ * would fill the screen: then they are not drawn, as in the game.
  */
 bool map3d_close_up(void);
 

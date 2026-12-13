@@ -326,7 +326,7 @@ static bool spark(struct xi_zone *z, const struct xi_action *a)
 	if (kind < 0)
 		return false;
 	fx_play(MELEE_FX + kind * 2 + (a->crit || a->message == 67), a->actor,
-		a->target, 0, 0, 0, 0);
+		a->target, NULL, NULL);
 	return true;
 }
 
@@ -370,7 +370,7 @@ static void actions(struct xi_zone *z)
 		if (a->anim && !a->later && a->target &&
 		    ((a->category >= 3 && a->category <= 6) ||
 		     a->category == 11 || a->category >= 13))
-			fx_play(a->anim, a->actor, a->target, 0, 0, 0, 0);
+			fx_play(a->anim, a->actor, a->target, NULL, NULL);
 		if (a->category == 4 && a->actor == self_id() &&
 		    a->arg < 0x10000)
 			spell_cast((u16)a->arg);

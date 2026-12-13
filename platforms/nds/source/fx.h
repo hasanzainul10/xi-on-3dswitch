@@ -13,12 +13,13 @@
 #include "../../3ds/net/xinet.h"
 
 /*
- * Plays effect n (an action's animation) from the caster at one map
- * pixel to the target at another, with its recorded sounds. Ids that
- * are not 0 are followed in the zone as they move.
+ * Plays effect n (an action's animation) from the caster to the target,
+ * with its recorded sounds. Ids that are not 0 are followed in the zone
+ * as they move; from and to (1/256 yalm, or NULL) are the places used
+ * for an id that is 0 or not seen.
  */
-void fx_play(int n, uint32_t caster, uint32_t target, int cx, int cy, int tx,
-	     int ty);
+void fx_play(int n, uint32_t caster, uint32_t target, const int32_t from[3],
+	     const int32_t to[3]);
 
 /*
  * Moves the effects on and puts their cells in OAM, the map's view at x,

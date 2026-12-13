@@ -8,11 +8,13 @@ the game's own art as the 3DS client has, would need.
 
 | Button | Does |
 |---|---|
-| D-pad | walks; moves a list's cursor while a list is open |
+| D-pad | walks, the way the camera looks; moves a list's cursor while a list is open |
 | A | talks to the NPC targeted, attacks the monster targeted, or stops |
 | B | lets the target go; goes back in a list |
 | X | opens the menu, or shuts it |
-| Y | opens the keyboard to chat |
+| Y tapped | opens the keyboard to chat |
+| Y held, and the D-pad | turns the camera (left, right) and tilts it (up, down) |
+| Y held, and L or R | brings the camera closer (L) or further (R) |
 | L or R tapped | the next target, the nearest first |
 | L or R held, and A, B, X or Y | uses a cross bar slot |
 | SELECT | the next bottom-screen tab |
@@ -21,8 +23,18 @@ the game's own art as the 3DS client has, would need.
 
 ## What there is
 
-**Top screen.** The map, the characters, and the HUD over them
-(`source/hud.c`):
+**Top screen.** The zone in 3D, seen by a camera behind us, the
+characters standing in it, and the HUD over them (`source/hud.c`).
+
+The camera (`source/map3d.c`) looks at our chest from 3 to 15 yalms
+away, tilted 10 to 60 degrees down, and comes in when the zone's
+collision is between it and us, as the game's does. It sees 30 yalms,
+fading into the zone's fog from 24, in the colours of its sky at
+Vana'diel's hour and weather. Options has "3D camera": Free leaves it
+where it is turned, Follow swings it round behind us as we walk. A
+compass in the top right corner points north. A zone with no 3D map
+shows its 2D map instead, under the Camera option's Drift, Stay or
+Centred.
 
 - the target's name and HP bar over its head, in the colour of its claim
 - the cast bar
@@ -32,7 +44,8 @@ the game's own art as the 3DS client has, would need.
 
 The HUD is text drawn by the CPU into 4-bit sprites in VRAM bank G
 (16 KB, mapped after bank E as more sprite memory). Each piece is a box
-of sprites, with a half see-through panel behind each sprite. The HUD
+of sprites, with a half see-through panel behind each sprite, but for
+the name over a head, which has a dark edge instead. The HUD
 takes OBJ palette 15 and OAM entries 32 to 125. Characters are at
 sprite priority 1 and the HUD at 0. Its text comes from a copy of the
 console's font in RAM, as the Map tab takes the font's VRAM.
@@ -58,7 +71,8 @@ The tabs:
   may be worn there) and Status. L or R held and a face button over a
   list's row puts it on the cross bar.
 - **Party.** The party list.
-- **Map.** The game's map of where we stand (`source/mapview.c`). It
+- **Map.** The game's map of where we stand (`source/mapview.c`), our
+  place a white dot with a short black line the way the camera looks. It
   takes the whole bottom screen as an 8-bit bitmap in banks H and I, so
   leaving it sets the console and the keyboard up again.
 - **Info.** Frame rate, place, free memory and the connection.

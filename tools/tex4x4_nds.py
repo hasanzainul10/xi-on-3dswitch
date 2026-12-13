@@ -35,9 +35,10 @@ SLOT = 0x20000
 # the zone's texels at most, compressed: two slots at 2 bits each
 TEXELS = 2 * SLOT * 4
 TEXTURE_SMALLEST, TEXTURE_LARGEST = 8, 512
-# a cut out texture's texels at most for each screen pixel it covers:
-# the DS has no smaller copies for far away, so its thin parts, with
-# more texels than pixels, show as specks
+# a texture's texels at most for each pixel it covers at 16 pixels a
+# yalm, about the camera's at 10 yalms: 16 texels a yalm. The DS has no
+# smaller copies for far away, so more texels than pixels shimmer as the
+# camera moves, and cut out textures' thin parts show as specks.
 TEXELS_A_PIXEL = 1.0
 # the times a texture worse than direct colour is given a larger size
 ROUNDS = 4
@@ -170,30 +171,32 @@ def decode(shape, palette, idx, pairs, modes):
     return rgb.reshape(h, w, 3), shows.reshape(h, w)
 
 
-def most_size(w, h, density):
-    """A cut out texture's largest useful size: TEXELS_A_PIXEL for each
-    screen pixel, as density says it has at full size, in powers of
-    two."""
-    if density <= TEXELS_A_PIXEL:
+def most_size(w, h, density, most):
+    """A texture's largest useful size: most texels for each screen
+    pixel, as density says it has at full size, in powers of two."""
+    if density <= most:
         return w, h
-    step = int(np.rint(np.log2(np.sqrt(density / TEXELS_A_PIXEL))))
+    step = int(np.rint(np.log2(np.sqrt(density / most))))
     return max(w >> step, TEXTURE_SMALLEST), max(h >> step,
                                                   TEXTURE_SMALLEST)
 
 
+def most_sizes(raw, density):
+    """Each texture's largest useful size (most_size())."""
+    return [most_size(w, h, density[i], TEXELS_A_PIXEL)
+            for i, (_, w, h, _) in enumerate(raw)]
+
+
 def sizes_for(raw, used, least, cut_of):
-    """Each texture's size: the full one, at most TEXTURE_LARGEST, and
-    for one cut out as many texels as it shows (most_size(), used the
-    textures' screen areas and densities), then the texture with the
-    least of the screen to each texel halving until they fit in TEXELS;
-    none below least (direct colour's sizes)."""
+    """Each texture's size: the full one, at most TEXTURE_LARGEST and as
+    many texels as it shows (most_sizes(), used the textures' screen
+    areas and densities), then the texture with the least of the screen
+    to each texel halving until they fit in TEXELS; none below least."""
     areas, density = used
     sizes = []
-    for i, (_, w, h, _) in enumerate(raw):
-        if cut_of.get(i):
-            w, h = most_size(w, h, density[i])
-        sizes.append([max(min(w, TEXTURE_LARGEST), least[i][0]),
-                      max(min(h, TEXTURE_LARGEST), least[i][1])])
+    for (w, h), (lw, lh) in zip(most_sizes(raw, density), least):
+        sizes.append([max(min(w, TEXTURE_LARGEST), lw),
+                      max(min(h, TEXTURE_LARGEST), lh)])
 
     def use(i):
         w, h = sizes[i]
@@ -305,6 +308,10 @@ def pack(textures, raw, cut_of, used, least, tools):
     fit.
     """
     shrink, direct, alpha_ref = tools
+    # direct colour's sizes, no larger than the screen shows: what a
+    # compressed texture is held to and never goes below
+    least = [(min(lw, mw), min(lh, mh)) for (lw, lh), (mw, mh) in
+             zip(least, most_sizes(raw, used[1]))]
     floors = [list(f) for f in least]
     for _ in range(ROUNDS):
         sizes = sizes_for(raw, used, floors, cut_of)

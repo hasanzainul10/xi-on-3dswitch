@@ -17,7 +17,7 @@ cell the groups it can see are worked out on the GPU (tools/pvs_nds.py),
 and the client sends only those.
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 11), 0 (u16), how many textures (u16), the
+  "XN3D", version (u16, 12), 0 (u16), how many textures (u16), the
   scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes (u32), a
   place to stand (3 x s32, 1/256 yalm: the walkable square nearest the
   middle of them), 0 (u16), TILE_YALMS (u16), then the textures: the
@@ -40,7 +40,8 @@ and the client sends only those.
     past the cells' table (u32), its bytes packed (u32) and unpacked
     (u32)
   then what each sees, LZ11: the lists it sees groups of, each its
-  number (u16), 0 (u16) and a bit for each of its groups (u32).
+  number (u16), 0 (u16) and a bit for each of its groups (2 x u64,
+  groups 0 to 63 then 64 to 127).
 
 A list's vertices are in yalms from its tile's middle, VERTEX_UNIT to a
 yalm (VTX_16).
@@ -73,10 +74,12 @@ ENTRY = 24
 # list's groups are (yalms)
 TILE_YALMS = 16
 BAND_YALMS = 32
-CELL_YALMS = 8
-# a list's groups at most: a tile's cubes in a band
-GROUPS_MOST = 32
-assert (TILE_YALMS // CELL_YALMS) ** 2 * (BAND_YALMS // CELL_YALMS + 1) <= \
+CELL_YALMS = 4
+# a list's groups at most: a tile's cubes in a band, as the bands and
+# cubes line up
+GROUPS_MOST = 128
+assert BAND_YALMS % CELL_YALMS == 0 and \
+    (TILE_YALMS // CELL_YALMS) ** 2 * (BAND_YALMS // CELL_YALMS) <= \
     GROUPS_MOST
 # VTX_16: 4.12 fixed, 8 yalms a unit: 512 a yalm
 VERTEX_UNIT = 512
@@ -151,8 +154,8 @@ def bgr555(rgb, shows):
 
 
 def texel_density(raw, uv, tex, area):
-    """Each texture's texels, at full size, for each screen pixel of its
-    most magnified quarter (by screen), from its triangles' texture
+    """Each texture's texels, at full size, for each screen pixel where
+    it is used most (the middle, by screen), from its triangles' texture
     coordinates uv, textures tex and screen areas area."""
     u, v = uv[..., 0], uv[..., 1]
     share = np.abs((u[:, 1] - u[:, 0]) * (v[:, 2] - v[:, 0]) -
@@ -167,7 +170,7 @@ def texel_density(raw, uv, tex, area):
         order = np.argsort(d)
         weight = np.cumsum(area[mine][order])
         out.append(float(d[order][np.searchsorted(weight,
-                                                   weight[-1] / 4)]))
+                                                   weight[-1] / 2)]))
     return out
 
 
@@ -316,7 +319,8 @@ def tile_lists(kept, params, sizes):
     where = np.full(len(corners), -1, np.int64)
     for (r, c, _), tris in sorted(cells.items()):
         tris = np.array(tris)
-        height = float(np.median(mid[tris, 1]))
+        # as mesh.bin keeps it, so the vertices sit where the DS puts them
+        height = round(float(np.median(mid[tris, 1])) * 16) / 16
         centre = np.array([(c + 0.5) * TILE_YALMS, height,
                            (r + 0.5) * TILE_YALMS])
         place = np.rint((corners[tris] - centre) * VERTEX_UNIT).astype(int)
@@ -419,7 +423,7 @@ def main(argv=None):
 
 def write_mesh(out, head_parts, lists, cells):
     scale, ntex, blob, start = head_parts
-    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 11, 0, ntex,
+    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 12, 0, ntex,
                        fixed8(scale), len(blob), *start, 0, TILE_YALMS)
     rows, bodies, at = [], [], 0
     for c, r, height, packed, whole in lists:
@@ -431,7 +435,8 @@ def write_mesh(out, head_parts, lists, cells):
     cells = sorted(cells, key=lambda cs: (cs[0][1], cs[0][0], cs[0][2]))
     sights, places, sat = [], [], 0
     for (x, z, level), masks in cells:
-        data = b''.join(struct.pack('<HHI', k, 0, m) for k, m in masks)
+        data = b''.join(struct.pack('<HHQQ', k, 0, m & (1 << 64) - 1,
+                                    m >> 64) for k, m in masks)
         packed = lz11.compress(data) if data else b''
         places.append(struct.pack('<3hHIII', x, z, int(round(level * 16)),
                                   0, sat, len(packed), len(data)))

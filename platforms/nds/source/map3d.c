@@ -470,6 +470,16 @@ static bool entry_shows(const struct entry *e, int x, int y)
 }
 
 /*
+ * Whether a group is floors no higher than the player's head: a walkway
+ * or bridge counts as a roof over the ground below it, but not over
+ * whoever stands on it.
+ */
+static bool under_feet(const struct entry *e, const struct group *g)
+{
+	return g->flat && e->height + g->box[4] > player_y - OVER_HEAD;
+}
+
+/*
  * Whether a group's box shows on a screen from (x, y), and is not a roof
  * over the player while they are under one.
  */
@@ -486,7 +496,7 @@ static bool group_shows(const struct entry *e, const struct group *g, int x,
 	    2;
 	x = along(mid, 0) - x;
 	y = -along(mid, 3) - y;
-	if (e->kind == KIND_ROOF && indoors &&
+	if (e->kind == KIND_ROOF && indoors && !under_feet(e, g) &&
 	    abs(x - player_sx) < r + ROOF_GAP &&
 	    abs(y - player_sy) < r + ROOF_GAP)
 		return false;
@@ -529,8 +539,7 @@ static void draw(int c, int x, int y, unsigned int bits, int which)
 		const struct group *g = &cache[c].groups[k];
 
 		/* the geometry engine is slow: only the groups that show */
-		int flat = g->flat &&
-			   e->height + g->box[4] > player_y - OVER_HEAD;
+		int flat = under_feet(e, g);
 
 		if (g->mask & bits && (which == ALL || which == flat) &&
 		    group_shows(e, g, x, y))
@@ -539,17 +548,21 @@ static void draw(int c, int x, int y, unsigned int bits, int which)
 	cache[c].drawn = frame;
 }
 
-/* Sets the projection: the camera sees near pixels in front of the player. */
-static void project(int near)
+/*
+ * Sets the projection: the camera sees near pixels in front of the
+ * player, zoom (256 for 1) of the map's pixels a screen pixel.
+ */
+static void project(int near, int zoom)
 {
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
-	glOrthof32(0, inttof32(SCREEN_WIDTH), inttof32(SCREEN_HEIGHT), 0,
-		   inttof32(-near), inttof32(DEPTH_RANGE));
+	glOrthof32(0, inttof32(SCREEN_WIDTH) * 256 / zoom,
+		   inttof32(SCREEN_HEIGHT) * 256 / zoom, 0, inttof32(-near),
+		   inttof32(DEPTH_RANGE));
 	glMatrixMode(GL_MODELVIEW);
 }
 
-void map3d_view(int x, int y)
+void map3d_view(int x, int y, int zoom)
 {
 	static uint8_t shown[CACHE];
 	unsigned int bits;
@@ -614,11 +627,11 @@ void map3d_view(int x, int y)
 	bits = turn_bits();
 	near_now = DEPTH_RANGE - (DEPTH_RANGE - NEAR_GAP) * ease / EASE_FRAMES;
 	/* under a roof, the floors stay whole and the walls in front are cut */
-	project(DEPTH_RANGE);
+	project(DEPTH_RANGE, zoom);
 	for (i = 0; i < n; i++)
 		draw(shown[i], x, y, bits, ease ? GROUP_FLAT : ALL);
 	if (ease) {
-		project(near_now);
+		project(near_now, zoom);
 		for (i = 0; i < n; i++)
 			draw(shown[i], x, y, bits, UPRIGHT);
 	}
@@ -699,6 +712,11 @@ void map3d_player(const int32_t pos[3], int32_t depth)
 		ease--;
 }
 
+bool map3d_covered(void)
+{
+	return on && indoors;
+}
+
 int32_t map3d_player_depth(void)
 {
 	return player_depth;
@@ -725,6 +743,7 @@ static void compass(void)
 	int ny = -axes12[8] * COMPASS_SIZE / 4096;
 	int x = SCREEN_WIDTH - COMPASS_SIZE - 4, y = COMPASS_SIZE + 4;
 
+	project(near_now, 256);
 	glPushMatrix();
 	glTranslatef32(0, 0, inttof32(near_now - 1));
 	glScalef32(inttof32(256), inttof32(256), inttof32(-256));

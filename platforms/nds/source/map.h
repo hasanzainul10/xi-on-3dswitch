@@ -49,6 +49,9 @@ void map_vblank(void);
  */
 bool map_set_yaw(float degrees, int *x, int *y, int32_t ground);
 
+/* Whether a 3D map has the player under something (map3d_covered()). */
+bool map_covered(void);
+
 /* A 3D map's camera turn, degrees clockwise from north. */
 float map_yaw(void);
 

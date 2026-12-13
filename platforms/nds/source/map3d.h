@@ -42,7 +42,7 @@ void map3d_close(void);
  * Begins a frame with the tiles in a view from map pixel (x, y), those
  * loaded. map3d_flush() sends it.
  */
-void map3d_view(int x, int y);
+void map3d_view(int x, int y, int zoom);
 
 /*
  * Where the player stands (1/256 yalm) and their depth. Indoors, in a
@@ -54,6 +54,12 @@ void map3d_player(const int32_t pos[3], int32_t depth);
 
 /* Whether the map has a tile at pos (1/256 yalm). */
 bool map3d_has(const int32_t pos[3]);
+
+/*
+ * Whether the player is under something, a roof or a room's ceiling, or
+ * in a dungeon: the camera then comes in under it.
+ */
+bool map3d_covered(void);
 
 /* The player's depth, as map3d_player() last had it. */
 int32_t map3d_player_depth(void);

@@ -60,8 +60,12 @@
 /* how fast Y and the D-pad turn the camera, and its first turn, degrees */
 #define TURN_RATE 120.0f
 #define FIRST_YAW 45.0f
-/* the zoom (256 for 1) in a room: 512 is twice as close */
+/*
+ * the zoom (256 for 1) in a room of the 2D map, and under a roof on the
+ * 3D one, where the camera comes in under it: 512 is twice as close
+ */
 #define INDOOR_ZOOM 256
+#define COVERED_ZOOM 448
 /* Brunhilde, in Bastok Markets, in 1/256 yalm */
 static const int32_t start[3] = { -305775 * 256 / 1000, -10319 * 256 / 1000,
 				  -152173 * 256 / 1000 };
@@ -765,7 +769,7 @@ int main(void)
 	struct xi_zone *z = NULL;
 	int x, y, cx, cy, vx, vy, depth, frames = 0, fps = 0, shown = 0;
 	int room = 0;
-	int zoom = 256, zone = 0, seconds = 0;
+	int zoom = 256, mark, zone = 0, seconds = 0;
 	bool turned = false;
 	/* the character the offline viewer walks, in yalms */
 	float me[3] = { start[0] / 256.0f + OFFLINE_ASIDE, start[1] / 256.0f,
@@ -942,7 +946,12 @@ int main(void)
 
 		step_to(7);
 		changed = map_show_room(room);
-		zoom = zoom_toward(zoom, room ? INDOOR_ZOOM : 256);
+		mark = 256;
+		if (room)
+			mark = INDOOR_ZOOM;
+		else if (map_covered())
+			mark = COVERED_ZOOM;
+		zoom = zoom_toward(zoom, mark);
 		if (room && dark < 12)
 			dark++;
 		else if (!room && dark > 0)

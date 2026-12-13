@@ -615,7 +615,7 @@ bool map_view(int x, int y, int zoom)
 	int mx = x >> coarse, my = y >> coarse;
 
 	if (three_d) {
-		map3d_view(x, y);
+		map3d_view(x, y, zoom);
 		return false;
 	}
 	if (!slots)
@@ -705,6 +705,11 @@ bool map_set_yaw(float degrees, int *x, int *y, int32_t ground)
 bool map_is_3d(void)
 {
 	return three_d;
+}
+
+bool map_covered(void)
+{
+	return three_d && map3d_covered();
 }
 
 float map_yaw(void)

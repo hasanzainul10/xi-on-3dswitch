@@ -46,7 +46,7 @@
 #define CALLS 8
 #define TEXT 1024
 #define ROWS 32 /* rows of a list of 0xD4's */
-#define LOOKS 8 /* turns towards another, waiting for the viewer */
+#define LOOKS 16 /* turns, waiting for the viewer */
 #define MARKS 8 /* places given actors, waiting for the viewer */
 #define MILLI 0.001f /* a place's numbers are thousandths of a unit */
 #define TURN (6.283f / 4096.0f) /* a heading's, 4096 a turn */
@@ -60,9 +60,11 @@
 /* the client's ticks a second, which waits count */
 #define TICKS 60.0f
 /* other actors running the event's scripts, and entries each */
-#define SIDES 4
+#define SIDES 16
+#define PARTS 8 /* sides an event starts with, of SIDES */
 #define SLOTS 16
 #define IDLE_SLOT 255 /* an entry's priority when it is free */
+#define START_PRIORITY 16 /* of the entries an event starts with */
 /* cutscenes started and not yet taken, and those playing */
 #define CUTS 4
 /* actions played on actors (0x66, 0x2C), waiting for the viewer */
@@ -156,7 +158,11 @@ static struct {
 	uint32_t cast[CAST];
 	/* the camera held (0x46), and who turns to whom, waiting */
 	int camera_held, nlooks;
-	uint32_t look[LOOKS][2];
+	/* who turns, and to whom, or to the heading when that is 0 */
+	struct {
+		uint32_t who, at;
+		float yaw;
+	} look[LOOKS];
 	/* motions played on actors (0x63, 0x6E): who, the emote, waiting */
 	int nemotes;
 	uint32_t emote[LOOKS][2];
@@ -685,8 +691,17 @@ static long event_number(int k)
 static void turn_to(uint32_t who, uint32_t at)
 {
 	if (g_ev.nlooks < LOOKS && who != at) {
-		g_ev.look[g_ev.nlooks][0] = who;
-		g_ev.look[g_ev.nlooks++][1] = at;
+		g_ev.look[g_ev.nlooks].who = who;
+		g_ev.look[g_ev.nlooks++].at = at;
+	}
+}
+
+static void face(uint32_t who, int32_t heading)
+{
+	if (g_ev.nlooks < LOOKS) {
+		g_ev.look[g_ev.nlooks].who = who;
+		g_ev.look[g_ev.nlooks].at = 0;
+		g_ev.look[g_ev.nlooks++].yaw = heading * TURN;
 	}
 }
 
@@ -1575,6 +1590,12 @@ static int step(void)
 		else if (code8(1) == 3)
 			g_ev.actor = g_ev.npc;
 		break;
+	case 0x39:
+		face(g_ev.actor, word(1));
+		break;
+	case 0x4B:
+		face(actor(code32(1)), word(5));
+		break;
 	case 0x36:
 	case 0x37:
 		mark(g_ev.actor, word(1), word(3), word(5), op == 0x37,
@@ -2037,6 +2058,42 @@ static int find_set(uint32_t npc, uint16_t id)
 	return g_evt && find_event(ZONE_ACTOR, id, 1);
 }
 
+/*
+ * The PC client runs an event in every actor's block that has its number,
+ * side by side: the other actors' entries set them up for the scene.
+ */
+static void start_parts(uint16_t id)
+{
+	uint32_t mine = rd32(g_ev.block), who, pc, len;
+	uint8_t head[4];
+
+	for (uint32_t i = 0; i < g_blocks && g_nsides < PARTS; ++i) {
+		struct side *s;
+		uint8_t *b;
+		int has;
+
+		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
+		    fread(head, 4, 1, g_evt) != 1)
+			continue;
+		who = rd32(head);
+		if (who == mine || who == ZONE_ACTOR)
+			continue;
+		b = read_block(i);
+		has = b && event_in(b, g_block_size[i], id, 0, &pc, &len);
+		free(b);
+		s = has ? side_of(who) : NULL;
+		for (uint32_t k = 0; s && k < s->nevents && k < 256; ++k) {
+			const uint8_t *e = s->starts + 2 * (s->nevents + k);
+
+			if ((e[0] | e[1] << 8) != id)
+				continue;
+			req_set(who, (int)k, START_PRIORITY);
+			add_cast(who);
+			break;
+		}
+	}
+}
+
 int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 {
 	free(g_ev.block);
@@ -2055,6 +2112,7 @@ int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 	for (int i = 0; i < 8; ++i)
 		g_zone_w[2 + i] = num[i];
 	g_ev.state = EV_RUN;
+	start_parts(id);
 	return 1;
 }
 
@@ -2137,12 +2195,13 @@ int ev_camera_held(void)
 	return g_ev.state != EV_OFF && g_ev.camera_held;
 }
 
-int ev_look(uint32_t *who, uint32_t *at)
+int ev_look(uint32_t *who, uint32_t *at, float *yaw)
 {
 	if (!g_ev.nlooks)
 		return 0;
-	*who = g_ev.look[0][0];
-	*at = g_ev.look[0][1];
+	*who = g_ev.look[0].who;
+	*at = g_ev.look[0].at;
+	*yaw = g_ev.look[0].yaw;
 	memmove(g_ev.look, g_ev.look + 1, sizeof(g_ev.look[0]) * --g_ev.nlooks);
 	return 1;
 }

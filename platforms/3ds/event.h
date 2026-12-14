@@ -88,10 +88,11 @@ const char *ev_member_name(int place);
 void ev_cut_done(const char name[4]);
 
 /*
- * The next entity the script turns towards another (0x1E, 0x4A, 0x79):
- * 1 with their ids, 0 when there are no more
+ * The next entity the script turns, towards another (0x1E, 0x4A, 0x79)
+ * or to a heading (0x39, 0x4B): 1 with who and at whom, or with at 0 and
+ * yaw; 0 when there are no more
  */
-int ev_look(uint32_t *who, uint32_t *at);
+int ev_look(uint32_t *who, uint32_t *at, float *yaw);
 
 /*
  * A place the script puts an actor for its scene (0x36, 0x37, 0xBA), or

@@ -1413,6 +1413,7 @@ static int fishing(int status)
 }
 
 static void keep_marks(int running);
+static void mark_turned(u32 who, float yaw);
 static int status_of(u32 id);
 
 /*
@@ -1461,6 +1462,19 @@ static void event_hides(int running)
 		gear_hide(g_event_hidden[k], 0);
 	g_nevent_hidden = g_nevent_shown = 0;
 	g_self_hidden = 0;
+}
+
+static void turn_actor(u32 who, float yaw)
+{
+	if (who == g_zone.login->character) {
+		g_me_yaw = yaw;
+		g_zone.yaw = yaw;
+		return;
+	}
+	for (int i = 0; i < XI_ENTITIES; ++i)
+		if (g_zone.entity[i].id == who)
+			g_zone.entity[i].yaw = yaw;
+	mark_turned(who, yaw);
 }
 
 static int event_camera(float dt)
@@ -1514,21 +1528,20 @@ static int event_camera(float dt)
 					 " (none)");
 		}
 	}
-	while (ev_look(&who, &at)) {
-		const float *a = place_of(who), *b = place_of(at);
+	{
 		float yaw;
 
-		if (!a || !b)
-			continue;
-		yaw = atan2f(-(b[2] - a[2]), b[0] - a[0]);
-		if (who == g_zone.login->character) {
-			g_me_yaw = yaw;
-			g_zone.yaw = yaw;
-			continue;
+		while (ev_look(&who, &at, &yaw)) {
+			if (at) {
+				const float *a = place_of(who),
+					    *b = place_of(at);
+
+				if (!a || !b)
+					continue;
+				yaw = atan2f(-(b[2] - a[2]), b[0] - a[0]);
+			}
+			turn_actor(who, yaw);
 		}
-		for (int i = 0; i < XI_ENTITIES; ++i)
-			if (g_zone.entity[i].id == who)
-				g_zone.entity[i].yaw = yaw;
 	}
 	if (cut_camera(dt)) {
 		held = 1;
@@ -7757,6 +7770,17 @@ static int place_actor(const struct ev_mark *m)
 	log_line("mark %lu at %.1f %.1f %.1f%s\n", (unsigned long)m->who,
 		 m->pos[0], m->pos[1], m->pos[2], m->walks ? ", walking" : "");
 	return 1;
+}
+
+/* a marked actor holds the way the script turns it, not the mark's */
+static void mark_turned(u32 who, float yaw)
+{
+	for (int k = 0; k < g_nmarked; ++k) {
+		if (g_zone.entity[g_marked[k].i].id != who)
+			continue;
+		g_marked[k].yaw = yaw;
+		g_marked[k].turns = 1;
+	}
 }
 
 /* marks of actors asked for (xi_zone_entity()) and not here yet */
@@ -26578,6 +26602,7 @@ static u32 name_colour(int i)
 #define TALK_W (UI_TOP_W - 8)
 #define TALK_H (24 + TALK_LINES * TALK_LINE_H)
 #define TALK_MOST 48
+#define SUB_SHADE 0x10182860u
 static char g_wrapped[TALK_MOST][96], g_wrapped_of[1024];
 static int g_nwrapped;
 
@@ -26648,6 +26673,28 @@ static void talk_moves_on(const char *text, int page, int player)
 		said_pad(KEY_A);
 }
 
+/*
+ * A cutscene's line, as a subtitle: only as tall as its page's text and
+ * more see-through, to leave the scene in view
+ */
+static void talk_subtitle(const char *by, int page, int pages)
+{
+	int first = page * TALK_LINES, n = g_nwrapped - first, head;
+	float y;
+
+	n = n > TALK_LINES ? TALK_LINES : n < 1 ? 1 : n;
+	head = by[0] ? TALK_LINE_H : 0;
+	y = UI_H - head - n * TALK_LINE_H - 6;
+	ui_fill(0, y, UI_TOP_W, UI_H, SUB_SHADE);
+	if (by[0])
+		ui_print(14, y + 2, by, UI_GOLD);
+	for (int k = 0; k < n && first + k < g_nwrapped; ++k)
+		ui_print(14, y + 2 + head + k * TALK_LINE_H,
+			 g_wrapped[first + k], UI_WHITE);
+	ui_print(TALK_W - 10, UI_H - TALK_LINE_H - 2,
+		 page + 1 < pages ? "v" : "A", UI_GREY);
+}
+
 /* 1 when a line shows, drawn over the world */
 static int talk_window(void)
 {
@@ -26692,6 +26739,10 @@ static int talk_window(void)
 		g_said_pages = pages;
 	if (moves)
 		talk_moves_on(text, page, player);
+	if (g_in_cutscene && ev_state() != EV_ASK) {
+		talk_subtitle(by, page, pages);
+		return 1;
+	}
 	ui_fill(4, y, 4 + TALK_W, y + TALK_H, HUD_SHADE);
 	ui_frame(4, y, TALK_W, TALK_H, 1.0f, 1);
 	if (by[0])

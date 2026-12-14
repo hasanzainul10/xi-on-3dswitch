@@ -39,6 +39,7 @@
 #define VERTEX 44
 #define TICKS 30.0f
 #define REACH 2.5f
+#define TALL 2.0f /* a body's height, above its feet */
 #define AFAR 10.0f
 #define AFARTHER 20.0f
 #define MAX_DRAWN 60
@@ -3010,14 +3011,31 @@ static float cut(void)
 	return fmaxf(GEAR_ALWAYS, g_far * g_reach);
 }
 
+/* 1 when both points, in clip space, are off the same side of the view */
+static int beside(const C3D_FVec *a, const C3D_FVec *b)
+{
+	float ea = a->w + REACH, eb = b->w + REACH;
+
+	return (a->w <= -REACH && b->w <= -REACH) ||
+	       (a->x >= ea && b->x >= eb) || (-a->x >= ea && -b->x >= eb) ||
+	       (a->y >= ea && b->y >= eb) || (-a->y >= ea && -b->y >= eb);
+}
+
+/*
+ * Feet and head are both looked at: a cutscene's close-up is narrow, and
+ * has the feet far below the picture.
+ */
 static int in_view(const C3D_Mtx *pv, const struct gchar *c, float *w)
 {
 	C3D_FVec p = Mtx_MultiplyFVec4(pv, FVec4_New(c->root[12], c->root[13],
 						     c->root[14], 1.0f));
+	/* the game's y points down */
+	C3D_FVec head = Mtx_MultiplyFVec4(
+		pv, FVec4_New(c->root[12], c->root[13] - TALL * c->big,
+			      c->root[14], 1.0f));
 
 	*w = p.w;
-	if (p.w <= -REACH || p.w >= cut() || fabsf(p.x) >= p.w + REACH ||
-	    fabsf(p.y) >= p.w + REACH)
+	if (p.w >= cut() || beside(&p, &head))
 		return OUT;
 	if (p.w <= AFAR * g_reach * c->big)
 		return NEAR;

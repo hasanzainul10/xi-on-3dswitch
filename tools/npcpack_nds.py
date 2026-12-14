@@ -79,7 +79,7 @@ def npcs_of(sql, zone):
             if look[:2] != b'\x01\x00' or not any(place):
                 continue
             race = look[3]
-            if not 1 <= race <= xifiles.RACES:
+            if not (1 <= race <= xifiles.RACES or race in xifiles.CHILDREN):
                 continue
             slots = [int.from_bytes(look[4 + 2 * i:6 + 2 * i], 'little')
                      for i in range(8)]

@@ -559,6 +559,11 @@ class Character:
         if motion in BATTLE:
             layers = battle_layers(client, race, data_of, race_files, gear,
                                    motion, kind)
+        elif race in xifiles.CHILDREN:
+            # a child's one file has only the first layer of a motion
+            if motion not in MOVING:
+                raise SystemExit(f'no motion {motion} for race {race}')
+            layers = [char3ds.motion_named(base, f'{motion}0', base)]
         elif motion not in MOVING:
             layers = own_layers(game, image, race, motion, armed)
             if layers is None:

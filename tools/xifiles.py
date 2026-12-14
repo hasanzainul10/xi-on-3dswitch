@@ -120,15 +120,22 @@ def character(client, race, look):
     file and the four after it), and each slot's mesh file (None for an
     empty weapon slot).
     """
-    if not 1 <= race <= RACES:
-        raise SystemExit(f'race {race} is not a player race (1 to {RACES})')
-    base = client.race_files[race]
+    if 1 <= race <= RACES:
+        body = race
+    elif race in CHILDREN:
+        body = RACES + 1 + CHILDREN.index(race)
+    else:
+        raise SystemExit(f'race {race} is not a player race or a child')
+    base = client.race_files[body]
     gear = []
     for slot, word in enumerate(look):
         model = word & 0xfff
         weapon = slot >= SLOTS.index('main')
         gear.append(None if weapon and not model else
-                    client.gear_file(race, slot, model))
+                    client.gear_file(body, slot, model))
+    # a child's one file holds all the motions it has
+    if race in CHILDREN:
+        return [base] * 5, gear
     return [base + k for k in range(5)], gear
 
 

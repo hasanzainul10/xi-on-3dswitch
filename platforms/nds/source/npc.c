@@ -311,14 +311,16 @@ int npc_sprite(int race, const uint16_t look[9])
 {
 	int i;
 
-	if (race < 1 || race > 8 || nkinds < 8)
+	/* 29 to 31 are the children */
+	if (race < 1 || (race > 8 && (race < 29 || race > 31)) || nkinds < 8)
 		return -1;
 	for (i = 0; look && i < npc_kinds; i++) {
 		if (kinds[i].race == race &&
 		    !memcmp(kinds[i].look, look, sizeof(kinds[i].look)))
 			return i;
 	}
-	return npc_kinds + race - 1;
+	/* the plain sprites are of the grown races only */
+	return race > 8 ? -1 : npc_kinds + race - 1;
 }
 
 int npc_model_sprite(int model)
@@ -731,10 +733,13 @@ done:
 /* Whether any of a sprite shows on a screen of w x h map pixels at x, y. */
 static bool in_view(const struct npc *n, int x, int y, int w, int h)
 {
-	int wide = SIZE * n->cols;
-	int left = n->x - wide / 2 - x, top = n->y - n->feet - y;
+	/* near a cutscene's camera the picture is many times its size */
+	int scale = map_sprite_scale(n->depth);
+	int wide = SIZE * n->cols * scale >> 8, high = SIZE * scale >> 8;
+	int left = n->x - wide / 2 - x;
+	int top = n->y - (n->feet * scale >> 8) - y;
 
-	return left > -wide && left < w && top > -SIZE && top < h;
+	return left > -wide && left < w && top > -high && top < h;
 }
 
 /*

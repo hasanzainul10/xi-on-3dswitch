@@ -479,7 +479,9 @@ static struct gear_look *look_of(const struct xi_entity *e,
 {
 	int i;
 
-	if (!e->seen || (e->kind != XI_PLAYER && e->kind != XI_DRESSED))
+	/* a child (race over 8) has no gear layers, only its sprite */
+	if (!e->seen || e->race > 8 ||
+	    (e->kind != XI_PLAYER && e->kind != XI_DRESSED))
 		return NULL;
 	memset(look, 0, sizeof(*look));
 	look->race = e->race;

@@ -7,7 +7,8 @@
 
 /*
  * A character put together from layers: its race, face and armour, and
- * its weapons while it fights or shoots. The layers are
+ * its weapons while it fights or shoots, or the chocobo it rides. The
+ * layers are
  * tools/gearpack_nds.py's g/ folder, in the data folder. Zero the whole of
  * one before filling it, as two are compared byte by byte.
  */
@@ -17,6 +18,8 @@ struct gear_look {
 	uint8_t kind;
 	/* its ranged weapon's class (gear_shot()) while shooting, else 0 */
 	uint8_t shot;
+	/* 1 on a chocobo, drawn without weapons; kind and shot are then 0 */
+	uint8_t ride;
 	uint16_t armour[5]; /* head, body, hands, legs, feet models */
 	/* main hand, off hand and ranged, drawn fighting or shooting */
 	uint16_t weapon[3];

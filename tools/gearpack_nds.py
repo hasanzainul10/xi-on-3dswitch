@@ -2,7 +2,7 @@
 from them.
 
   py -3.12 tools/gearpack_nds.py <game folder> <parts file> <out folder>
-      [--image <FFXiMain>] [--jobs N] [--battle | --shot]
+      [--image <FFXiMain>] [--jobs N] [--battle | --shot | --ride]
 
 <parts file> has a line a part: its race, slot (0 the face to 8 the
 ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
@@ -29,6 +29,11 @@ what it plays:
       of armour, a ranged weapon for its own. Its motions are lg0
       (drawing it), lg1 (aiming) and lg2 (letting go), whatever the
       game names them for the class.
+  <out>/g/<race>/<slot>/<model>.r.bin  on a chocobo (tools/mount_nds.py):
+      with --ride, every face and armour part. Its motions are idl, wlk
+      and run, as STILL's.
+  <out>/g/<race>/9/0.r.bin  with --ride, the chocobo itself for each race
+      listed, in two pieces: class 0 behind the rider, class 1 before it.
   <out>/g/<race>/shot.tab  with --shot, a byte a ranged model: its
       class, or 0 when it cannot be shot. Model 0 is a thrown thing with
       no weapon worn.
@@ -61,6 +66,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
 import gearsprites_nds  # noqa: E402  pylint: disable=wrong-import-position
 import lz11  # noqa: E402  pylint: disable=wrong-import-position
+import mount_nds  # noqa: E402  pylint: disable=wrong-import-position
 import npcpack_nds  # noqa: E402  pylint: disable=wrong-import-position
 import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
@@ -86,6 +92,9 @@ THROWN = 5
 # axe or club
 ONE_HANDED = (1, 3, 7, 127)
 MAIN, SUB, RANGED = WEAPONS
+# a job's kind for a rider's layers and its chocobo, whose slot is BIRD
+RIDE = 'ride'
+BIRD = 9
 
 
 def needed(path):
@@ -130,8 +139,8 @@ def views_of(args, race, slot, model, motion, count):
     look = gearsprites_nds.reference_of([1] + [0] * 8)
     look[slot] = model if slot == FACE else slot << 12 | model
     args.motion = motion
-    ch = sprite_nds.Character(args.game, args.image, race, look, motion,
-                              kind=args.kind)
+    ch = getattr(args, 'character', sprite_nds.Character)(
+        args.game, args.image, race, look, motion, kind=args.kind)
     count = max(1, min(count, ch.frames))
     frames = [round(i * ch.frames / count) for i in range(count)]
     views = gearsprites_nds.Views(args, look, frames, slot)
@@ -166,6 +175,12 @@ def draw(job):
     args = sprite_nds.parse_args([game, '--race', str(race), '--look',
                                   '1,0,0,0,0,0,0,0,0', '--image', image])
     args.kind = kind
+    if kind == RIDE:
+        args.kind = None
+        args.size = list(mount_nds.CANVAS)
+        if slot == BIRD:
+            return job, draw_bird(args, race)
+        args.character = mount_nds.Rider
     parts, heads, hides = [], [], 0
     for name, count, *game_name in motions:
         try:
@@ -184,10 +199,29 @@ def draw(job):
         for h in views.ch.hides.get(xifiles.SLOTS[slot], []):
             for c in gearsprites_nds.char3ds.HIDES.get(h, ()):
                 hides |= 1 << c
+    return job, pack(args, parts, heads, hides, slot == FACE)
+
+
+def draw_bird(args, race):
+    """The chocobo's file for a race's riders."""
+    parts, heads = [], []
+    for name, whole, front, count, ms in mount_nds.bird_layers(args, race):
+        views = len(whole)
+        parts.append(({0: (whole, [mount_nds.BEHIND] * views),
+                       1: (front, [mount_nds.BEFORE] * views)}, [], count))
+        heads.append((name, count, ms))
+    return pack(args, parts, heads, 0, False)
+
+
+def pack(args, parts, heads, hides, face):
+    """A file's bytes: parts has each motion's layers by class, eye spots
+    and frame count, heads its name, frame count and cycle. None when no
+    motion has a frame.
+    """
     # one palette over every motion, class, facing and frame
     flat = [img for layers, _, _ in parts
             for images, _ in layers.values() for img in images]
-    painted = slot == FACE and any(any(e) for _, e, _ in parts)
+    painted = face and any(any(e) for _, e, _ in parts)
     kept = sprite_nds.painted_colours([v for _, e, _ in parts for v in e])
     cut = iter(sprite_nds.quantize(
         [sprite_nds.saturate(i, args.saturation) for i in flat],
@@ -221,7 +255,7 @@ def draw(job):
     for (r, g, b), i in colours.items():
         pal[i] = r | g << 5 | b << 10
     if not any(count for _, count, _ in heads):
-        return job, None
+        return None
     out = b'XNG2' + struct.pack('<BxH16H', len(heads), hides, *pal)
     for name, count, ms in heads:
         out += name.encode('ascii').ljust(4, b'\0')
@@ -231,7 +265,7 @@ def draw(job):
         out += struct.pack('<I', at)
         at += len(v)
     out += struct.pack('<I', at)
-    return job, out + b''.join(views_out)
+    return out + b''.join(views_out)
 
 
 def main():
@@ -246,11 +280,20 @@ def main():
                     help='draw the battle motions, a file a weapon kind')
     ap.add_argument('--shot', action='store_true',
                     help='draw the ranged shot, a file a weapon class')
+    ap.add_argument('--ride', action='store_true',
+                    help='draw the riders and their chocobos')
     args = ap.parse_args()
     todo = []
     kinds_of = {}
     classes_of = {}
-    for race, slot, model in needed(args.looks):
+    parts = needed(args.looks)
+    if args.ride:
+        todo = [(race, BIRD, 0, (), RIDE, '.r')
+                for race in sorted({race for race, _, _ in parts})]
+        todo += [(race, slot, model, mount_nds.RIDER, RIDE, '.r')
+                 for race, slot, model in parts if slot not in WEAPONS]
+        parts = []
+    for race, slot, model in parts:
         if args.shot:
             if slot in (MAIN, SUB):
                 continue

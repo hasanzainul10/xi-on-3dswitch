@@ -93,11 +93,12 @@ class Views:
     """A Look drawn from every drawn facing at the chosen frames. With
     only (a slot), the other slots keep just their class 0 triangles,
     which no hide byte hides, so a part the Look may hide does not cut
-    holes in the slot's layer.
+    holes in the slot's layer. args.character, if set, is the
+    sprite_nds.Character subclass to draw with.
     """
 
     def __init__(self, args, look, frames, only=None):
-        self.ch = sprite_nds.Character(
+        self.ch = getattr(args, 'character', sprite_nds.Character)(
             args.game, args.image, args.race, look, args.motion,
             sprite_nds.profile_of(args.proportions, args.race),
             getattr(args, 'kind', None))

@@ -334,6 +334,9 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
 	return walk_at(z->pos, &z->yaw, z->speed ? z->speed : 40, held, dt);
 }
 
+/* the server's status of a character on a chocobo */
+#define STATUS_CHOCOBO 5
+
 /* The motion a character holds while it stands, by its status. */
 static int standing(int status)
 {
@@ -353,7 +356,8 @@ static int standing(int status)
 /*
  * Fighting, a character is drawn from the battle layers of its main
  * hand's kind, with its weapons; shooting, from those of its ranged
- * weapon's class; else from its still layers.
+ * weapon's class; else from its still layers. A rider has layers of its
+ * own, and neither.
  */
 static void take_stance(struct gear_look *look, int motion)
 {
@@ -361,6 +365,8 @@ static void take_stance(struct gear_look *look, int motion)
 
 	if (!look)
 		return;
+	if (look->ride)
+		motion = MOTION_IDLE;
 	if (motion == MOTION_BATTLE || motion >= MOTION_ATTACK0)
 		kind = gear_kind(look->race, look->weapon[0]);
 	look->kind = kind > 0 ? (uint8_t)kind : 0;
@@ -430,6 +436,7 @@ static struct gear_look *look_of(const struct xi_entity *e,
 		return NULL;
 	memset(look, 0, sizeof(*look));
 	look->race = e->race;
+	look->ride = e->status == STATUS_CHOCOBO;
 	look->face = e->look[0];
 	for (i = 0; i < 5; i++)
 		look->armour[i] = e->look[i + 1];
@@ -481,6 +488,7 @@ static struct gear_look *our_look(const struct xi_zone *z,
 		}
 	if (!from)
 		return NULL;
+	look->ride = z->status == STATUS_CHOCOBO;
 	look->face = from[0];
 	for (i = 0; i < 5; i++)
 		look->armour[i] = from[i + 1];

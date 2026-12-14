@@ -80,6 +80,16 @@ def front_mask(prop, rider, k):
     return count[0] > count[1]
 
 
+def bird_size(files, client, data, race):
+    """How much larger than its file the game draws the chocobo (data)
+    under a race's rider. Its info chunk has a percentage for each rider
+    size, and the race file's info says which the race takes.
+    """
+    group = mounts3ds.info_of(
+        gear3ds.read(files.path(client.race_files[race])))[13]
+    return mounts3ds.info_of(data)[10 + group] / 100
+
+
 def bird_layers(args, race):
     """The chocobo for a race's riders: for each motion (name, images of
     the whole bird, images of its front, frames, cycle in ms), the images
@@ -90,9 +100,11 @@ def bird_layers(args, race):
     files = xifiles.Files(args.game)
     data = gear3ds.read(files.path(mounts3ds.CHOCOBO))
     bird = monster_nds.Model(data)
-    bird.size = 1.0
+    bird.size = bird_size(files, xifiles.Client(args.image), data, race)
     look = gearsprites_nds.reference_of([1] + [0] * 8)
     profile = sprite_nds.profile_of(args.proportions, race)
+    # one bird for every race, so a rider drawn narrower does not thin it
+    wide = sprite_nds.profile_of(args.proportions, 0).get('width', 1.0)
     out = []
     for name, count, rider_motion, bird_motion in MOTIONS:
         if bird.use(bird_motion) is None:
@@ -102,7 +114,7 @@ def bird_layers(args, race):
         count = min(count, rider.frames)
         phases = [i / count for i in range(count)]
         widened = copy.copy(bird)
-        widened.width = rider.width
+        widened.width = wide
         birds = sprite_nds.render_full(
             widened, args,
             [round(p * bird.motion['frames']) for p in phases])

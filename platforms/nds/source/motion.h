@@ -26,6 +26,27 @@ enum {
 	MOTION_ATTACK0,
 	MOTION_ATTACK1,
 	MOTION_ATTACK2,
+	/* a synthesis: knelt down to, held while it lasts, got up from */
+	MOTION_KNEEL,
+	MOTION_SYNTH,
+	MOTION_GETUP,
+	/*
+	 * fishing: the cast, the wait, the catch and the pose after it, the
+	 * rod and the line breaking, a monster, giving up, the pose after
+	 * the rod breaks, and the fight
+	 */
+	MOTION_FISH_CAST,
+	MOTION_FISH_WAIT,
+	MOTION_FISH_CATCH,
+	MOTION_FISH_DONE,
+	MOTION_ROD_BREAK,
+	MOTION_LINE_BREAK,
+	MOTION_FISH_MONSTER,
+	MOTION_FISH_STOP,
+	MOTION_FISH_BROKEN,
+	MOTION_FIGHT,
+	MOTION_FIGHT2,
+	MOTION_FIGHT3,
 	MOTIONS
 };
 

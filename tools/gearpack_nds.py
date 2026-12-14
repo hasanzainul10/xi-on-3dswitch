@@ -2,7 +2,7 @@
 from them.
 
   py -3.12 tools/gearpack_nds.py <game folder> <parts file> <out folder>
-      [--image <FFXiMain>] [--jobs N] [--battle | --shot | --ride]
+      [--image <FFXiMain>] [--jobs N] [--battle | --shot | --ride | --work]
 
 <parts file> has a line a part: its race, slot (0 the face to 8 the
 ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
@@ -34,6 +34,10 @@ what it plays:
       and run, as STILL's.
   <out>/g/<race>/9/0.r.bin  with --ride, the chocobo itself for each race
       listed, in two pieces: class 0 behind the rider, class 1 before it.
+  <out>/g/<race>/<slot>/<model>.w.bin  crafting and fishing
+      (tools/work_nds.py): with --work, every face and armour part.
+  <out>/g/<race>/9/<model>.w.bin  with --work, each fishing rod the game
+      has for a race listed, in two pieces as the chocobo's.
   <out>/g/<race>/shot.tab  with --shot, a byte a ranged model: its
       class, or 0 when it cannot be shot. Model 0 is a thrown thing with
       no weapon worn.
@@ -67,8 +71,10 @@ import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
 import gearsprites_nds  # noqa: E402  pylint: disable=wrong-import-position
 import lz11  # noqa: E402  pylint: disable=wrong-import-position
 import mount_nds  # noqa: E402  pylint: disable=wrong-import-position
+import mounts3ds  # noqa: E402  pylint: disable=wrong-import-position
 import npcpack_nds  # noqa: E402  pylint: disable=wrong-import-position
 import sprite_nds  # noqa: E402  pylint: disable=wrong-import-position
+import work_nds  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 
 ARMOUR = range(6)
@@ -92,9 +98,10 @@ THROWN = 5
 # axe or club
 ONE_HANDED = (1, 3, 7, 127)
 MAIN, SUB, RANGED = WEAPONS
-# a job's kind for a rider's layers and its chocobo, whose slot is BIRD
-RIDE = 'ride'
-BIRD = 9
+# a job's kind for a rider's layers and its chocobo, and for a worker's
+# and its rod; a chocobo or a rod is in the slot PROP
+RIDE, WORK = 'ride', 'work'
+PROP = 9
 
 
 def needed(path):
@@ -178,9 +185,15 @@ def draw(job):
     if kind == RIDE:
         args.kind = None
         args.size = list(mount_nds.CANVAS)
-        if slot == BIRD:
-            return job, draw_bird(args, race)
+        if slot == PROP:
+            return job, draw_prop(args, mount_nds.bird_layers(args, race))
         args.character = mount_nds.Rider
+    elif kind == WORK:
+        args.kind = None
+        args.size = list(mount_nds.CANVAS)
+        if slot == PROP:
+            return job, draw_prop(args,
+                                  work_nds.rod_layers(args, race, model))
     parts, heads, hides = [], [], 0
     for name, count, *game_name in motions:
         try:
@@ -202,10 +215,10 @@ def draw(job):
     return job, pack(args, parts, heads, hides, slot == FACE)
 
 
-def draw_bird(args, race):
-    """The chocobo's file for a race's riders."""
+def draw_prop(args, layers):
+    """The file of a chocobo's or a rod's layers."""
     parts, heads = [], []
-    for name, whole, front, count, ms in mount_nds.bird_layers(args, race):
+    for name, whole, front, count, ms in layers:
         views = len(whole)
         parts.append(({0: (whole, [mount_nds.BEHIND] * views),
                        1: (front, [mount_nds.BEFORE] * views)}, [], count))
@@ -282,15 +295,26 @@ def main():
                     help='draw the ranged shot, a file a weapon class')
     ap.add_argument('--ride', action='store_true',
                     help='draw the riders and their chocobos')
+    ap.add_argument('--work', action='store_true',
+                    help='draw crafting, fishing and the rods')
     args = ap.parse_args()
     todo = []
     kinds_of = {}
     classes_of = {}
     parts = needed(args.looks)
     if args.ride:
-        todo = [(race, BIRD, 0, (), RIDE, '.r')
+        todo = [(race, PROP, 0, (), RIDE, '.r')
                 for race in sorted({race for race, _, _ in parts})]
         todo += [(race, slot, model, mount_nds.RIDER, RIDE, '.r')
+                 for race, slot, model in parts if slot not in WEAPONS]
+        parts = []
+    if args.work:
+        files = xifiles.Files(args.game)
+        todo = [(race, PROP, model, (), WORK, '.w')
+                for race in sorted({race for race, _, _ in parts})
+                for model in range(mounts3ds.ROD_BLOCK)
+                if work_nds.rod_path(files, race, model)]
+        todo += [(race, slot, model, work_nds.WORK, WORK, '.w')
                  for race, slot, model in parts if slot not in WEAPONS]
         parts = []
     for race, slot, model in parts:

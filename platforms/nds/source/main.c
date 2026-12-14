@@ -52,6 +52,8 @@
 #include "radar.h"
 #include "ui_tabs.h"
 
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+
 /* the zone the viewer shows offline, and its music */
 #define OFFLINE_ZONE 235
 /*
@@ -334,8 +336,9 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
 	return walk_at(z->pos, &z->yaw, z->speed ? z->speed : 40, held, dt);
 }
 
-/* the server's status of a character on a chocobo */
+/* the server's status of a character on a chocobo, and synthesizing */
 #define STATUS_CHOCOBO 5
+#define STATUS_SYNTH 44
 
 /* The motion a character holds while it stands, by its status. */
 static int standing(int status)
@@ -352,6 +355,44 @@ static int standing(int status)
 		return MOTION_IDLE;
 	}
 }
+
+/*
+ * LandSandBoat's fishing statuses, old (38 to 43, 50 to 53) and new (56
+ * to 62): the motion played once on coming to each, or -1, and the one
+ * held after it, as the game's client has them
+ */
+static const struct {
+	uint8_t status;
+	int8_t once, held;
+} fishing[] = {
+	{ 6, MOTION_FISH_CAST, MOTION_FISH_WAIT },
+	{ 50, MOTION_FISH_CAST, MOTION_FISH_WAIT },
+	{ 56, MOTION_FISH_CAST, MOTION_FISH_WAIT },
+	{ 38, -1, MOTION_FIGHT },
+	{ 51, -1, MOTION_FIGHT },
+	{ 57, -1, MOTION_FIGHT },
+	{ 52, -1, MOTION_FIGHT2 },
+	{ 53, -1, MOTION_FIGHT3 },
+	{ 39, MOTION_FISH_CATCH, MOTION_FISH_DONE },
+	{ 58, MOTION_FISH_CATCH, MOTION_FISH_DONE },
+	{ 40, MOTION_ROD_BREAK, MOTION_FISH_BROKEN },
+	{ 59, MOTION_ROD_BREAK, MOTION_FISH_BROKEN },
+	{ 41, MOTION_LINE_BREAK, MOTION_FISH_DONE },
+	{ 60, MOTION_LINE_BREAK, MOTION_FISH_DONE },
+	{ 42, MOTION_FISH_MONSTER, MOTION_FISH_DONE },
+	{ 61, MOTION_FISH_MONSTER, MOTION_FISH_DONE },
+	{ 43, MOTION_FISH_STOP, MOTION_FISH_DONE },
+	{ 62, MOTION_FISH_STOP, MOTION_FISH_DONE },
+};
+
+/* how far a character's synthesizing or fishing has gone */
+struct work {
+	uint8_t status;
+	/* a synthesis is over and the character has yet to get up */
+	bool up;
+	/* when the status's first motion started; 0 before it can be shown */
+	uint64_t since;
+};
 
 /*
  * Fighting, a character is drawn from the battle layers of its main
@@ -373,7 +414,12 @@ static void take_stance(struct gear_look *look, int motion)
 	look->shot = 0;
 	if (motion >= MOTION_DRAW && motion <= MOTION_SHOT)
 		look->shot = (uint8_t)gear_shot(look->race, look->weapon[2]);
+	look->work = 0;
+	if (motion >= MOTION_KNEEL)
+		look->work = motion >= MOTION_FISH_CAST ? GEAR_FISH :
+							  GEAR_CRAFT;
 }
+
 
 /*
  * A character's motion for going pace yalms a second, and its phase
@@ -540,6 +586,72 @@ static int fallen(uint64_t *since, int motion, int sprite,
 }
 
 /*
+ * The motion and phase of a character synthesizing or fishing, or getting
+ * up from a synthesis; else motion as given. A status's first motion
+ * plays through, then its held one loops, but the poses after a catch or
+ * a broken rod stop at their end. The clock starts when the layers are
+ * there to show it.
+ */
+static int worked(struct work *w, int status, int motion,
+		  struct gear_look *look, uint16_t *phase)
+{
+	int once = -1, held = -1, ms;
+	uint64_t elapsed;
+	bool stops;
+
+	if (status != w->status) {
+		w->up = w->status == STATUS_SYNTH;
+		w->status = (uint8_t)status;
+		w->since = 0;
+	}
+	if (!look || look->ride || motion == MOTION_WALK ||
+	    motion == MOTION_RUN || motion == MOTION_DEAD) {
+		w->up = false;
+		w->since = 0;
+		return motion;
+	}
+	if (status == STATUS_SYNTH) {
+		once = MOTION_KNEEL;
+		held = MOTION_SYNTH;
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(fishing); i++)
+		if (fishing[i].status == status) {
+			once = fishing[i].once;
+			held = fishing[i].held;
+		}
+	if (held < 0) {
+		if (!w->up)
+			return motion;
+		once = MOTION_GETUP;
+	}
+	take_stance(look, once >= 0 ? once : held);
+	if (!gear_ready(look))
+		return once >= 0 ? once : held;
+	if (!w->since)
+		w->since = xi_ms();
+	elapsed = xi_ms() - w->since;
+	if (once >= 0) {
+		ms = gear_cycle_ms(look, once);
+		if (elapsed < (uint64_t)ms) {
+			*phase = (uint16_t)(elapsed * 65535 / ms);
+			return once;
+		}
+		elapsed -= ms;
+		if (held < 0) {
+			w->up = false;
+			return motion;
+		}
+	}
+	stops = held == MOTION_FISH_DONE || held == MOTION_FISH_BROKEN;
+	ms = gear_cycle_ms(look, held);
+	if (ms)
+		*phase = stops && elapsed >= (uint64_t)ms ?
+				 65535 :
+				 (uint16_t)(elapsed % ms * 65535 / ms);
+	return held;
+}
+
+/*
  * add_characters()'s parts, timed in scanlines (63.5 us each, counted
  * by the display, which needs no timer of the Wi-Fi's), for the log
  */
@@ -578,6 +690,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float phases[XI_ENTITIES], our_phase;
 	static uint64_t died[XI_ENTITIES], we_died;
+	static struct work works[XI_ENTITIES], our_work;
 	struct gear_look look;
 	struct gear_look *dress = NULL;
 	int32_t at[3];
@@ -592,6 +705,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		      dt, &our_phase);
 	phase = (uint16_t)(our_phase * 65535);
 	motion = fallen(&we_died, motion, sprite, dress, &phase);
+	motion = worked(&our_work, z->status, motion, dress, &phase);
 	swing = battle_motion(z->login->character, &phase);
 	take_stance(dress, swing >= 0 ? swing : motion);
 	npc_add(z->login->character, at, z->yaw, sprite, dress,
@@ -632,6 +746,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 			      sprite, dress, dt, &phases[i]);
 		phase = (uint16_t)(phases[i] * 65535);
 		motion = fallen(&died[i], motion, sprite, dress, &phase);
+		motion = worked(&works[i], e->status, motion, dress, &phase);
 		swing = battle_motion(e->id, &phase);
 		take_stance(dress, swing >= 0 ? swing : motion);
 		part_end(PART_GAIT);

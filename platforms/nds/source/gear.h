@@ -12,6 +12,9 @@
  * tools/gearpack_nds.py's g/ folder, in the data folder. Zero the whole of
  * one before filling it, as two are compared byte by byte.
  */
+/* gear_look's work */
+enum { GEAR_CRAFT = 1, GEAR_FISH };
+
 struct gear_look {
 	uint8_t race, face;
 	/* the battle kind it holds (gear_kind()); 0 out of battle */
@@ -20,6 +23,8 @@ struct gear_look {
 	uint8_t shot;
 	/* 1 on a chocobo, drawn without weapons; kind and shot are then 0 */
 	uint8_t ride;
+	/* GEAR_CRAFT or GEAR_FISH while at it, else 0 */
+	uint8_t work;
 	uint16_t armour[5]; /* head, body, hands, legs, feet models */
 	/* main hand, off hand and ranged, drawn fighting or shooting */
 	uint16_t weapon[3];

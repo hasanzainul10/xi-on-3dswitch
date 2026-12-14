@@ -65,14 +65,14 @@ class Rider(sprite_nds.Character):
         return mats @ about
 
 
-def _front(bird, rider, k):
-    """The small pixels where the bird is nearer than the rider in more
-    samples than the rider shows in.
+def front_mask(prop, rider, k):
+    """The small pixels where a prop is nearer than the character in more
+    samples than the character shows in.
     """
-    _, bird_z, bird_ids = bird
+    _, prop_z, prop_ids = prop
     _, rider_z, rider_ids = rider
-    on_bird, on_rider = bird_ids >= 0, rider_ids >= 0
-    over = on_bird & on_rider & (bird_z < rider_z)
+    on_prop, on_rider = prop_ids >= 0, rider_ids >= 0
+    over = on_prop & on_rider & (prop_z < rider_z)
     seen = on_rider & ~over
     h, w = over.shape[0] // k, over.shape[1] // k
     count = [m[:h * k, :w * k].reshape(h, k, w, k).sum((1, 3))
@@ -113,7 +113,7 @@ def bird_layers(args, race):
         front = []
         for img, b, r in zip(whole, birds, riders):
             img = img.copy()
-            img[~_front(b, r, args.supersample)] = 0
+            img[~front_mask(b, r, args.supersample)] = 0
             front.append(img)
         rate = bird.motion['speed'] * npcpack_nds.TICKS
         out.append((name, whole, front, count,

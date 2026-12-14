@@ -2,8 +2,9 @@
 /*
  * Characters put together from tools/gearpack_nds.py's layers: a file
  * for each race, slot and model, and in battle or shooting one for each
- * kind or class too, or for riding, its pieces put down far to near. The
- * chocobo is one more such file a race. The files are kept whole,
+ * kind or class too, or for riding or working, its pieces put down far to
+ * near. The chocobo is one more such file a race, and so is each fishing
+ * rod. The files are kept whole,
  * and a missing one is remembered as missing, so
  * a look without its layers costs one look at the card.
  */
@@ -22,17 +23,18 @@
 
 /*
  * The face and the five armour slots, then the weapons of the two hands,
- * or shooting the ranged one in the first of their places, or riding the
- * chocobo there
+ * or shooting the ranged one in the first of their places, or there the
+ * chocobo ridden or the rod fished with
  */
 #define BODY 6
 #define SLOTS 8
 #define RANGED_SLOT 8
-#define BIRD_SLOT 9
+#define PROP_SLOT 9
 /* a cached file's kind: a battle kind, or this and a ranged class */
 #define SHOT_KEY 240
-/* and a riding one's */
+/* and a riding and a working one's */
 #define RIDE_KEY 255
+#define WORK_KEY 254
 #define RACES 8
 /* the files kept: a DSi has 16 MB, a DS 4 */
 #define CACHED_DSI 256
@@ -183,6 +185,8 @@ static void load(struct file *f)
 
 	if (f->kind == RIDE_KEY)
 		snprintf(kind, sizeof(kind), ".r");
+	else if (f->kind == WORK_KEY)
+		snprintf(kind, sizeof(kind), ".w");
 	else if (f->kind > SHOT_KEY)
 		snprintf(kind, sizeof(kind), ".s%u", f->kind - SHOT_KEY);
 	else if (f->kind)
@@ -233,8 +237,9 @@ static struct file *file_of(int race, int slot, int model, int kind)
 
 static int model_of(const struct gear_look *look, int slot)
 {
-	if (slot == BIRD_SLOT)
-		return 0;
+	/* the chocobo's one model, or the rod, which is the ranged weapon */
+	if (slot == PROP_SLOT)
+		return look->ride ? 0 : look->weapon[2] & 0xFFF;
 	if (slot >= BODY)
 		return look->weapon[slot - BODY] & 0xFFF;
 	return slot ? look->armour[slot - 1] & 0xFFF : look->face;
@@ -243,11 +248,11 @@ static int model_of(const struct gear_look *look, int slot)
 /* The slot whose file a set's place s holds, -1 for none. */
 static int slot_at(const struct gear_look *look, int s)
 {
-	if ((!look->shot && !look->ride) || s < BODY)
+	if ((!look->shot && !look->ride && !look->work) || s < BODY)
 		return s;
-	if (s != BODY)
+	if (s != BODY || look->work == GEAR_CRAFT)
 		return -1;
-	return look->ride ? BIRD_SLOT : RANGED_SLOT;
+	return look->shot ? RANGED_SLOT : PROP_SLOT;
 }
 
 void gear_frame(void)
@@ -267,9 +272,9 @@ bool gear_may_load(void)
 static bool same_look(const struct gear_look *a, const struct gear_look *b)
 {
 	return a->race == b->race && a->face == b->face && a->kind == b->kind &&
-	       a->shot == b->shot && a->ride == b->ride &&
+	       a->shot == b->shot && a->ride == b->ride && a->work == b->work &&
 	       !memcmp(a->armour, b->armour, sizeof(a->armour)) &&
-	       ((!a->kind && !a->shot) ||
+	       ((!a->kind && !a->shot && a->work != GEAR_FISH) ||
 		!memcmp(a->weapon, b->weapon, sizeof(a->weapon)));
 }
 
@@ -326,7 +331,8 @@ static struct set *set_of(const struct gear_look *look)
 	t->used = ++ticks;
 	for (s = 0; s < SLOTS && !t->full; s++) {
 		int slot = slot_at(look, s);
-		bool weapon = s >= BODY && slot != BIRD_SLOT;
+		/* a weapon or a rod, which may be left out */
+		bool weapon = s >= BODY && !(look->ride && s == BODY);
 		struct file *f;
 		int key;
 
@@ -335,15 +341,17 @@ static struct set *set_of(const struct gear_look *look)
 		 * hand may be empty
 		 */
 		if (t->files[s] || slot < 0 ||
-		    (weapon &&
-		     ((!look->kind && !look->shot) || !model_of(look, slot))))
+		    (weapon && ((!look->kind && !look->shot && !look->work) ||
+				!model_of(look, slot))))
 			continue;
 		if (look->ride)
 			key = RIDE_KEY;
+		else if (look->work)
+			key = WORK_KEY;
 		else
 			key = look->shot ? SHOT_KEY + look->shot : look->kind;
 		f = file_of(look->race, slot, model_of(look, slot), key);
-		/* only a weapon's may be left out: no one rides thin air */
+		/* no one rides thin air */
 		if (!f || (!f->data && !weapon))
 			return NULL;
 		if (!f->data)
@@ -505,7 +513,7 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 	for (s = 0; s < SLOTS; s++) {
 		const uint8_t *end, *p;
 		int count;
-		bool bird;
+		bool prop;
 
 		if (!files[s])
 			continue;
@@ -514,13 +522,13 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 			continue;
 		if (!p)
 			return false;
-		/* the chocobo's two classes are not the rider's to hide */
-		bird = files[s]->slot == BIRD_SLOT;
+		/* a prop's two classes are not the character's to hide */
+		prop = files[s]->slot == PROP_SLOT;
 		count = *p++;
 		for (i = 0; i < count && p + PIECE_HEAD <= end; i++) {
 			int len = u16_at(p + 8);
 
-			if ((bird || !(hides >> p[0] & 1)) && n < PIECES) {
+			if ((prop || !(hides >> p[0] & 1)) && n < PIECES) {
 				pieces[n].head = p;
 				pieces[n].depth = (int16_t)u16_at(p + 6);
 				pieces[n].slot = s;

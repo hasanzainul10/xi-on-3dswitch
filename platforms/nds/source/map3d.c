@@ -80,8 +80,8 @@
 /* pixels from the screen's middle to its top for a tangent of 1 */
 #define FOCAL (SCREEN_HEIGHT / 2 * 4096 / TAN_Y)
 /*
- * the triangles a frame sends at most: the 3D engine keeps 2048, but
- * those off the screen are not kept, and a group's box takes in some
+ * the vertices a frame sends at most, by threes: the 3D engine keeps 6144,
+ * but those off the screen are not kept, and a group's box takes in some
  */
 #define BUDGET 3500
 /* the groups a frame draws at most */
@@ -127,9 +127,9 @@ struct entry {
 	uint32_t at, n, whole;
 };
 
-/* a list's group: its triangles, its box and its own list */
+/* a list's group: its cost, a third of its vertices, its box and list */
 struct group {
-	uint16_t triangles;
+	uint16_t cost;
 	int16_t box[6];
 	const uint32_t *list;
 };
@@ -733,7 +733,7 @@ static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 
 		if (at + 5 > words || at + 5 + list[at + 4] > words)
 			return false;
-		g->triangles = (uint16_t)(list[at] >> 16);
+		g->cost = (uint16_t)(list[at] >> 16);
 		memcpy(g->box, box, sizeof(g->box));
 		g->list = &list[at + 4];
 		at += 5 + list[at + 4];
@@ -1008,14 +1008,14 @@ static void draw_map(void)
 	for (i = 0; i < near.n; i++) {
 		const struct group *g = &cache[near.c[i]].groups[near.k[i]];
 
-		if (g->triangles > left)
+		if (g->cost > left)
 			continue;
 		if (near.c[i] != last) {
 			last = near.c[i];
 			tile_matrix(last);
 		}
 		glCallList(g->list);
-		left -= g->triangles;
+		left -= g->cost;
 	}
 	glLoadIdentity();
 }

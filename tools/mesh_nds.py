@@ -4,12 +4,14 @@ tiles, for a camera behind the player with perspective (map3d.c).
 Usage: mesh_nds.py <zone.xizd> <zone.nav> --out <dir>
       [--npcs <npc_list.sql> --places <places.tsv> --zone N]
 
-The camera turns and tilts freely, so every lit triangle is kept. They
-go into world tiles of TILE_YALMS square by their middle, and by height
-in bands of BAND_YALMS. A tile's list is a group for each CELL_YALMS
-cube its triangles' middles are in, each with its box, so the client
-sends only those in view. Triangles of no size are left out; the rest
-show both sides, and fade into the fog (POLYGON_ATTR).
+The camera turns and tilts freely, so every lit triangle is kept. Two
+that make a flat quad are sent as one, which the DS counts as one
+polygon (quads()). They go into world tiles of TILE_YALMS square by
+their middle, and by height in bands of BAND_YALMS. A tile's list is a
+group for each CELL_YALMS cube its triangles' middles are in, each with
+its box, so the client sends only those in view. Triangles of no size
+are left out; the rest show both sides, and fade into the fog
+(POLYGON_ATTR).
 
 Most of a town's triangles in the camera's view are hidden behind
 walls and houses, and the DS cannot tell which. So for each walkable
@@ -31,10 +33,11 @@ and the client sends only those.
     1/16 yalm, the game's y), where its list starts past the lists'
     table (u32), its bytes packed (u32) and unpacked (u32), 0 (u32)
   then the lists, LZ11 (tools/lz11.py). Unpacked, a list is how many
-  groups it has (u32), then each group: 0xFFFF (u16), its triangles
-  (u16), its box (6 x s16: least x, y, z then most, 1/16 yalm from the
-  tile's middle), then its own list: its length in words (u32) then the
-  words. Then for each walkable cell, by row (z), column (x) and floor:
+  groups it has (u32), then each group: 0xFFFF (u16), its cost, a third
+  of its vertices (u16), its box (6 x s16: least x, y, z then most,
+  1/16 yalm from the tile's middle), then its own list: its length in
+  words (u32) then the words. Then for each walkable cell, by row (z),
+  column (x) and floor:
     its column and row (s16 each, pvs_nds.CELL_YALMS yalms), its floor
     (s16, 1/16 yalm, the game's y), 0 (u16), where what it sees starts
     past the cells' table (u32), its bytes packed (u32) and unpacked
@@ -92,14 +95,22 @@ TEXCOORD_MOST = 32767
 
 COLOR, TEXCOORD, VTX_16 = 0x20, 0x22, 0x23
 POLYGON_ATTR, TEXIMAGE_PARAM, BEGIN_VTXS = 0x29, 0x2A, 0x40
+# BEGIN_VTXS's parameter
+TRIANGLES, QUADS = 0, 1
 # each command's parameter words, by its id
 PARAMS = np.zeros(256, np.int64)
 PARAMS[[COLOR, TEXCOORD, VTX_16, POLYGON_ATTR, TEXIMAGE_PARAM,
         BEGIN_VTXS]] = [1, 1, 2, 1, 1, 1]
 # both sides shown, as the game's are seen from either, polygons through
 # the far plane clipped, not dropped, and fogged
-ATTR_SIDES = 3 << 6 | 1 << 13 | 1 << 15
+ATTR_SIDES = 3 << 6 | 1 << 12 | 1 << 13 | 1 << 15
 OPAQUE_ID, BLENDED_ID = 1, 2
+# two triangles are one quad when the fourth corner is this near the
+# first's plane (1/VERTEX_UNIT yalm), and its texture and colour this
+# near what the first's run on to there (texels, and 31sts)
+FLAT = 8
+TEXEL_SLACK = 1.0
+COLOUR_SLACK = 2
 # a triangle smaller than this draws nothing (square yalms): the game
 # joins its strips with triangles of no size
 LEAST_AREA = 1e-6
@@ -223,9 +234,99 @@ def texcoords(uvs, w, h):
     return (v & 0xFFFF) << 16 | u & 0xFFFF
 
 
+def channels(colours):
+    """15-bit colours' red, green and blue, along a new last axis."""
+    return np.stack([colours >> shift & 31 for shift in (0, 5, 10)], axis=-1)
+
+
+def quad_of(a, b, place, uvs, rgb, size):
+    """The quad triangles a and b make, or None: its corners in order, as
+    (triangle, corner) each, and the whole repeats that move b's texture
+    coordinates onto a's."""
+    at = {tuple(p): i for i, p in enumerate(place[a])}
+    shared = [(at[tuple(p)], j) for j, p in enumerate(place[b])
+              if tuple(p) in at]
+    if len(shared) != 2 or shared[0][0] == shared[1][0]:
+        return None
+    (i0, j0), (i1, j1) = shared
+    i2, j2 = 3 - i0 - i1, 3 - j0 - j1
+    off = np.rint(uvs[b, j0] - uvs[a, i0])
+    for i, j in shared:
+        if (np.abs((uvs[b, j] - off - uvs[a, i]) * size).max() >
+                TEXEL_SLACK / 2 or
+                np.abs(rgb[a, i] - rgb[b, j]).max() > COLOUR_SLACK // 2):
+            return None
+    # b's far corner as s and t along a's sides from a's far corner
+    sides = (place[a, [i0, i1]] - place[a, i2]).astype(float)
+    far = (place[b, j2] - place[a, i2]).astype(float)
+    normal = np.cross(sides[0], sides[1])
+    length = np.linalg.norm(normal)
+    if not length or abs(far @ normal) > FLAT * length:
+        return None
+    s, t = np.linalg.lstsq(sides.T, far, rcond=None)[0]
+    # convex: across the shared edge, between a's sides
+    if min(s, t) <= 1e-3 or s + t <= 1 + 1e-3:
+        return None
+    for values, got, slack in (
+            (uvs[a] * size, (uvs[b, j2] - off) * size, TEXEL_SLACK),
+            (rgb[a], rgb[b, j2], COLOUR_SLACK)):
+        run_on = values[i2] + s * (values[i0] - values[i2]) + \
+            t * (values[i1] - values[i2])
+        if np.abs(run_on - got).max() > slack:
+            return None
+    return ((a, i2), (a, i0), (b, j2), (a, i1)), off
+
+
+def quads(place, uvs, rgb, size):
+    """Pairs a texture's triangles into flat quads, those with the longest
+    shared edge first. The quads (quad_of()) and the triangles left."""
+    edges = {}
+    for i, tri in enumerate(place.tolist()):
+        for k in range(3):
+            ends = tuple(sorted((tuple(tri[k]), tuple(tri[(k + 1) % 3]))))
+            edges.setdefault(ends, []).append(i)
+    used = np.zeros(len(place), bool)
+    out = []
+    for ends, tris in sorted(edges.items(), key=lambda e: -sum(
+            (p - q) ** 2 for p, q in zip(*e[0]))):
+        for n, a in enumerate(tris):
+            for b in tris[n + 1:]:
+                if used[a] or used[b]:
+                    continue
+                quad = quad_of(a, b, place, uvs, rgb, size)
+                if quad:
+                    used[a] = used[b] = True
+                    out.append(quad)
+    return out, np.flatnonzero(~used)
+
+
+def vertices(col, tc, xy, z, colour):
+    """The commands and parameter words of corners in order: their
+    colours, texture coordinates and places. colour is the one set
+    before them."""
+    change = np.ones(len(col), bool)
+    change[1:] = col[1:] != col[:-1]
+    change[0] = col[0] != colour
+    per = 2 + change
+    at = np.cumsum(per) - per
+    cmds = np.empty(int(per.sum()), np.int64)
+    cmds[at[change]] = COLOR
+    cmds[at + change] = TEXCOORD
+    cmds[at + change + 1] = VTX_16
+    nparam = 3 + change
+    pat = np.cumsum(nparam) - nparam
+    words = np.empty(int(nparam.sum()), np.int64)
+    words[pat[change]] = col[change]
+    words[pat + change] = tc
+    words[pat + change + 1] = xy
+    words[pat + change + 2] = z
+    return cmds, words
+
+
 def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
     """One chunk's commands, a group a texture: the opaque first, then
-    the blended, the most opaque of a texture first."""
+    the blended, the most opaque of a texture first. Its cost and its
+    list."""
     order = np.lexsort((-alphas, texs, alphas < 31))
     alphas, texs = alphas[order], texs[order]
     place, uvs, colours = place[order], uvs[order], colours[order]
@@ -234,44 +335,48 @@ def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
     attr = (ATTR_SIDES | alphas << 16 |
             np.where(alphas == 31, OPAQUE_ID, BLENDED_ID) << 24)
     sizes = np.array(list(sizes) + [(8, 8)], np.int64)
-    w, h = sizes[t, 0], sizes[t, 1]
-    tc = texcoords(uvs, w, h)
+    size = sizes[t]
     xy = (place[..., 1] & 0xFFFF) << 16 | place[..., 0] & 0xFFFF
     z = place[..., 2] & 0xFFFF
+    rgb = channels(colours)
     param_of = np.array(list(params) + [0], np.int64)
     new = np.ones(len(t), bool)
     new[1:] = (attr[1:] != attr[:-1]) | (t[1:] != t[:-1])
     starts = list(np.flatnonzero(new)) + [len(t)]
-    cmds, words, last_attr, colour = [], [], None, -1
+    cmds, words, last_attr, colour, sent = [], [], None, -1, 0
     for a, b in zip(starts[:-1], starts[1:]):
         if attr[a] != last_attr:
             cmds.append(np.array([POLYGON_ATTR]))
             words.append(np.array([attr[a]]))
             last_attr = attr[a]
-        cmds.append(np.array([TEXIMAGE_PARAM, BEGIN_VTXS]))
-        words.append(np.array([param_of[t[a]], 0]))
-        col = colours[a:b].reshape(-1)
-        change = np.ones(len(col), bool)
-        change[1:] = col[1:] != col[:-1]
-        change[0] = col[0] != colour
-        colour = col[-1]
-        per = 2 + change
-        at = np.cumsum(per) - per
-        c = np.empty(int(per.sum()), np.int64)
-        c[at[change]] = COLOR
-        c[at + change] = TEXCOORD
-        c[at + change + 1] = VTX_16
-        nparam = 3 + change
-        pat = np.cumsum(nparam) - nparam
-        p = np.empty(int(nparam.sum()), np.int64)
-        p[pat[change]] = col[change]
-        p[pat + change] = tc[a:b].reshape(-1)
-        p[pat + change + 1] = xy[a:b].reshape(-1)
-        p[pat + change + 2] = z[a:b].reshape(-1)
-        cmds.append(c)
-        words.append(p)
+        cmds.append(np.array([TEXIMAGE_PARAM]))
+        words.append(np.array([param_of[t[a]]]))
+        pairs, single = quads(place[a:b], uvs[a:b], rgb[a:b], size[a])
+        batches = []
+        if pairs:
+            who = np.array([[a + i for i, _ in c] for c, _ in pairs])
+            corner = np.array([[k for _, k in c] for c, _ in pairs])
+            uv = uvs[who, corner]
+            # the third corner is the second triangle's
+            uv[:, 2] -= np.array([off for _, off in pairs])
+            batches.append((QUADS, who, corner, uv))
+        if len(single):
+            who = np.repeat(a + single[:, None], 3, axis=1)
+            corner = np.tile(np.arange(3), (len(single), 1))
+            batches.append((TRIANGLES, who, corner, uvs[a + single]))
+        for shape, who, corner, uv in batches:
+            n = len(who)
+            tc = texcoords(uv, np.full(n, size[a, 0]), np.full(n, size[a, 1]))
+            col = colours[who, corner].reshape(-1)
+            c, p = vertices(col, tc.reshape(-1), xy[who, corner].reshape(-1),
+                            z[who, corner].reshape(-1), colour)
+            colour = col[-1]
+            sent += len(col)
+            cmds += [np.array([BEGIN_VTXS]), c]
+            words += [np.array([shape]), p]
     out = pack(np.concatenate(cmds), np.concatenate(words))
-    return struct.pack('<I', len(out)) + out.astype('<u4').tobytes()
+    return (sent + 2) // 3, (struct.pack('<I', len(out)) +
+                             out.astype('<u4').tobytes())
 
 
 def start_place(floors):
@@ -336,11 +441,11 @@ def tile_lists(kept, params, sizes):
             rel = corners[t] - centre
             lo = np.floor(rel.min(axis=(0, 1)) * 16) - 1
             hi = np.ceil(rel.max(axis=(0, 1)) * 16) + 1
-            groups.append(struct.pack('<HH6h', 0xFFFF, min(len(t), 0xFFFF),
+            cost, words = chunk_list(t, pl, uv[t], colours[t], alpha31[t],
+                                     tex[t], params, sizes)
+            groups.append(struct.pack('<HH6h', 0xFFFF, min(cost, 0xFFFF),
                                       *(int(v) for v in lo),
-                                      *(int(v) for v in hi)) +
-                          chunk_list(t, pl, uv[t], colours[t], alpha31[t],
-                                     tex[t], params, sizes))
+                                      *(int(v) for v in hi)) + words)
         data = struct.pack('<I', len(groups)) + b''.join(groups)
         out.append((c, r, int(round(height * 16)), lz11.compress(data),
                     len(data)))

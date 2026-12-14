@@ -192,6 +192,15 @@ static int32_t eye[3], target[3];
 static int32_t fine_eye[3], fine_target[3];
 /* the player's place (1/16 yalm) */
 static int32_t player_at[3];
+/* a cutscene has the camera (map3d_cut()) */
+static bool cut_on;
+/*
+ * the view: the tangents of half its height and width and their secants,
+ * 4.12, the pixels to a tangent of 1, and its height as libnds's angle
+ */
+static int32_t tan_y = TAN_Y, tan_x = TAN_X, sec_y = SEC_Y, sec_x = SEC_X;
+static int32_t view_focal = FOCAL;
+static int view_angle = VIEW_DEGREES * DEGREES_IN_CIRCLE / 360;
 /* the frame is left out, as the geometry engine is behind; how often */
 static bool behind;
 static uint32_t skipped;
@@ -275,6 +284,7 @@ void map3d_close(void)
 	if (!on)
 		return;
 	on = false;
+	map3d_cut(NULL, NULL, 0);
 	if (file)
 		fclose(file);
 	file = NULL;
@@ -476,9 +486,9 @@ static int read_tables(uint32_t at)
 }
 
 /* Sets the camera's axes from its turn and tilt. */
-static void set_axes(void)
+static void axes_from(float turn, float tilt)
 {
-	float t = yaw * (float)M_PI / 180.0f, p = pitch * (float)M_PI / 180.0f;
+	float t = turn * (float)M_PI / 180.0f, p = tilt * (float)M_PI / 180.0f;
 	float sp = sinf(p), cp = cosf(p), st = sinf(t), ct = cosf(t);
 	int i;
 
@@ -500,6 +510,12 @@ static void set_axes(void)
 		axes12[i] = (int16_t)lroundf(axis[i] * 4096);
 }
 
+static void set_axes(void)
+{
+	if (!cut_on)
+		axes_from(yaw, pitch);
+}
+
 /*
  * Puts the camera away from the place it looks at, along its forward:
  * as far as it is set to stand, or nearer when the collision mesh is in
@@ -514,6 +530,8 @@ static void place_eye(void)
 	float from[3], to[3];
 	int i, most;
 
+	if (cut_on)
+		return;
 	/* the ray is slow: once the camera has moved enough to change it */
 	if (yaw != was_yaw || pitch != was_pitch || away != was_away ||
 	    abs(target[0] - was[0]) + abs(target[1] - was[1]) +
@@ -676,6 +694,51 @@ void map3d_tilt(float degrees, int closer)
 	place_eye();
 }
 
+/* Sets the view's height by the tangent of its half, 4.12. */
+static void set_view(int32_t tangent)
+{
+	float half = atanf(tangent / 4096.0f);
+
+	tan_y = tangent;
+	tan_x = tan_y * SCREEN_WIDTH / SCREEN_HEIGHT;
+	sec_y = (int32_t)hypotf(4096, tan_y);
+	sec_x = (int32_t)hypotf(4096, tan_x);
+	view_focal = SCREEN_HEIGHT / 2 * 4096 / tan_y;
+	view_angle = (int)(half / (float)M_PI * DEGREES_IN_CIRCLE);
+}
+
+void map3d_cut(const float eye_at[3], const float look[3], float focal)
+{
+	float f[3], far;
+	int i;
+
+	if (!eye_at) {
+		if (!cut_on)
+			return;
+		cut_on = false;
+		set_view(TAN_Y);
+		set_axes();
+		/* map3d_player() looks at the player again, and places us */
+		return;
+	}
+	cut_on = true;
+	for (i = 0; i < 3; i++) {
+		f[i] = look[i] - eye_at[i];
+		eye[i] = (int32_t)(eye_at[i] * 16);
+		target[i] = (int32_t)(look[i] * 16);
+		fine_eye[i] = (int32_t)(eye_at[i] * 256);
+		fine_target[i] = (int32_t)(look[i] * 256);
+	}
+	far = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+	if (far > 0.001f)
+		axes_from(atan2f(f[0], f[2]) * 180.0f / (float)M_PI,
+			  asinf(f[1] / far) * 180.0f / (float)M_PI);
+	/* a focal length of 240 is a view 90 degrees high */
+	if (focal < 100.0f)
+		focal = 100.0f;
+	set_view((int32_t)(240.0f * 4096 / focal));
+}
+
 void map3d_start(int32_t pos[3])
 {
 	memcpy(pos, start, sizeof(start));
@@ -690,12 +753,14 @@ void map3d_camera(int16_t axes[9], int32_t origin[2], int *px_scale)
 
 bool map3d_camera_moved(void)
 {
-	static int32_t was[3];
+	static int32_t was[3], was_at[3];
 	static float was_yaw, was_pitch;
 
 	if (yaw == was_yaw && pitch == was_pitch &&
-	    !memcmp(was, fine_eye, sizeof(was)))
+	    !memcmp(was, fine_eye, sizeof(was)) &&
+	    !memcmp(was_at, fine_target, sizeof(was_at)))
 		return false;
+	memcpy(was_at, fine_target, sizeof(was_at));
 	was_yaw = yaw;
 	was_pitch = pitch;
 	memcpy(was, fine_eye, sizeof(was));
@@ -793,8 +858,8 @@ static bool in_view(const int32_t mid[3], int32_t r)
 {
 	int32_t ahead = along(mid, 6), side = along(mid, 0);
 	int32_t rise = along(mid, 3);
-	int32_t wide = (ahead * TAN_X >> 12) + (r * SEC_X >> 12);
-	int32_t high = (ahead * TAN_Y >> 12) + (r * SEC_Y >> 12);
+	int32_t wide = (ahead * tan_x >> 12) + (r * sec_x >> 12);
+	int32_t high = (ahead * tan_y >> 12) + (r * sec_y >> 12);
 
 	return ahead > NEAR - r && ahead < FAR + r && side > -wide &&
 	       side < wide && rise > -high && rise < high;
@@ -892,8 +957,7 @@ static void project(void)
 {
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
-	gluPerspectivef32(VIEW_DEGREES * DEGREES_IN_CIRCLE / 360,
-			  inttof32(SCREEN_WIDTH) / SCREEN_HEIGHT,
+	gluPerspectivef32(view_angle, inttof32(SCREEN_WIDTH) / SCREEN_HEIGHT,
 			  inttof32(NEAR) / 16, inttof32(FAR) / 16);
 	glMatrixMode(GL_MODELVIEW);
 }
@@ -1146,17 +1210,20 @@ bool map3d_player(const int32_t pos[3])
 {
 	int i;
 
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < 3; i++)
 		player_at[i] = pos[i] / 16;
-		fine_target[i] = pos[i];
+	if (!cut_on) {
+		for (i = 0; i < 3; i++)
+			fine_target[i] = pos[i];
+		target[0] = player_at[0];
+		target[1] = player_at[1] - EYE;
+		target[2] = player_at[2];
+		fine_target[1] -= EYE * 16;
+		place_eye();
 	}
-	target[0] = player_at[0];
-	target[1] = player_at[1] - EYE;
-	target[2] = player_at[2];
-	fine_target[1] -= EYE * 16;
-	place_eye();
 	if (on && ncells) {
-		int k = cell_at(player_at);
+		/* a cutscene sees what is seen from where it looks */
+		int k = cell_at(cut_on ? target : player_at);
 
 		/* off the cells: all round; a cell not read: the last one's */
 		if (k < 0) {
@@ -1170,7 +1237,8 @@ bool map3d_player(const int32_t pos[3])
 			here = k;
 			late++;
 		}
-		read_ahead();
+		if (!cut_on)
+			read_ahead();
 	}
 	return on;
 }
@@ -1188,18 +1256,18 @@ void map3d_project(const int32_t pos[3], int *x, int *y, int *depth)
 	}
 	side = along_fine(pos, 0);
 	rise = along_fine(pos, 3);
-	*x = SCREEN_WIDTH / 2 + (int)((int64_t)side * FOCAL / ahead);
-	*y = SCREEN_HEIGHT / 2 - (int)((int64_t)rise * FOCAL / ahead);
+	*x = SCREEN_WIDTH / 2 + (int)((int64_t)side * view_focal / ahead);
+	*y = SCREEN_HEIGHT / 2 - (int)((int64_t)rise * view_focal / ahead);
 }
 
 int map3d_scale(int depth)
 {
-	return depth < NEAR ? 0 : FOCAL * 256 / depth;
+	return depth < NEAR ? 0 : view_focal * 256 / depth;
 }
 
 bool map3d_close_up(void)
 {
-	return on && pulled < CLOSE_UP;
+	return on && !cut_on && pulled < CLOSE_UP;
 }
 
 int32_t map3d_player_depth(void)
@@ -1230,9 +1298,9 @@ uint32_t map3d_behind(void)
 static void unproject(int x, int y, int32_t depth, int32_t out[3])
 {
 	out[0] = (int32_t)((int64_t)(x - SCREEN_WIDTH / 2) * depth * 256 /
-			   FOCAL);
+			   view_focal);
 	out[1] = (int32_t)((int64_t)(SCREEN_HEIGHT / 2 - y) * depth * 256 /
-			   FOCAL);
+			   view_focal);
 	out[2] = -depth * 256;
 }
 
@@ -1247,7 +1315,7 @@ static void sky_corner(int x, int y, unsigned int rgb)
 /* The sky behind the map, in bands across the screen. */
 static void draw_sky(void)
 {
-	const int32_t px = SKY_AWAY * 8192 / FOCAL;
+	const int32_t px = SKY_AWAY * 8192 / view_focal;
 	int32_t at[3];
 	int i;
 

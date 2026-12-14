@@ -71,6 +71,13 @@ bool map3d_camera_moved(void);
 void map3d_tilt(float degrees, int closer);
 
 /*
+ * A cutscene's camera: at eye, looking at look (yalms, y down), with the
+ * game's focal length (in pixels of a screen 480 high). The player's
+ * camera comes back with a call whose eye is NULL.
+ */
+void map3d_cut(const float eye[3], const float look[3], float focal);
+
+/*
  * A place (1/256 yalm) on the screen, in pixels, and its depth: how far
  * it is in front of the camera (1/16 yalm). Off the screen when it is
  * behind the camera.

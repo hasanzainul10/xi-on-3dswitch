@@ -13,6 +13,7 @@
 #include "data.h"
 #include "dialog.h"
 #include "hud.h"
+#include "keys.h"
 #include "page.h"
 #include "reserve.h"
 #include "sound.h"
@@ -30,6 +31,9 @@ static int at, top;
 static int skip;
 /* how many, while an event asks for a number */
 static long number;
+/* the text typed for an event, as long as its answer holds */
+static char typed[16];
+static int ntyped;
 /* what was asked last, so that new choices start at their default */
 static char asked[160];
 
@@ -153,22 +157,18 @@ void dialog_poll(struct xi_zone *z)
 	} else if (ev_state() != EV_OFF) {
 		talk_run(z);
 	}
-	/*
-	 * the DS plays no cutscenes: each the script starts is over at
-	 * once, or a script that waits for one (0x55) waits for ever
-	 */
-	{
-		char cut[4];
-		int file;
-
-		while (ev_cutscene(&file, cut))
-			ev_cut_done(cut);
-	}
 	if (ev_state() == EV_ASK)
 		choices_came();
 	if (ev_state() != was) {
 		was = ev_state();
 		reserve_keep(was == EV_OFF);
+		if (was == EV_STRING) {
+			ntyped = 0;
+			typed[0] = 0;
+			keys_open();
+		}
+		/* the keyboard was over the whole screen */
+		page_clear(0, TAB_Y);
 		skip = 0;
 		number = 0;
 		g_tab_dirty = 1;
@@ -193,6 +193,39 @@ bool dialog_reading(void)
 	return dialog_open() && ev_state() == EV_TEXT;
 }
 
+bool dialog_typing(void)
+{
+	return zone && ev_state() == EV_STRING;
+}
+
+/* a key of the keyboard: Send answers with the line, B with nothing */
+static void type(uint32_t down, int x, int y)
+{
+	int key;
+
+	if (down & KEY_B) {
+		sound_play(SOUND_CANCEL);
+		ev_give_string("");
+		return;
+	}
+	key = keys_input(down, x, y);
+	if (key == KEYS_SEND || down & KEY_A) {
+		sound_play(SOUND_CONFIRM);
+		ev_give_string(typed);
+		return;
+	}
+	if (key == '\b') {
+		if (ntyped)
+			typed[--ntyped] = 0;
+	} else if (key >= ' ' && key < 127 && ntyped < (int)sizeof(typed) - 1) {
+		typed[ntyped++] = (char)key;
+		typed[ntyped] = 0;
+	} else if (key != KEYS_REDRAW) {
+		return;
+	}
+	g_tab_dirty = 1;
+}
+
 static void pick(int k)
 {
 	ev_pick(k);
@@ -200,7 +233,7 @@ static void pick(int k)
 	talk_run(zone);
 }
 
-uint32_t dialog_input(uint32_t down, int touch_y)
+uint32_t dialog_input(uint32_t down, int touch_x, int touch_y)
 {
 	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_UP |
 			      KEY_DOWN | KEY_LEFT | KEY_RIGHT;
@@ -209,6 +242,11 @@ uint32_t dialog_input(uint32_t down, int touch_y)
 
 	if (!dialog_open())
 		return down;
+	/* every frame, so a lit key goes dark when the stylus lifts */
+	if (dialog_typing()) {
+		type(down, touch_x, touch_y);
+		return down & KEY_START;
+	}
 	if (down)
 		g_tab_dirty = 1;
 	switch (ev_state()) {
@@ -216,8 +254,11 @@ uint32_t dialog_input(uint32_t down, int touch_y)
 		if (down & KEY_A &&
 		    page_wrap(0, 0, 0, ev_text(), WHITE) > skip + HUD_TALK_ROWS)
 			skip += HUD_TALK_ROWS;
-		else if (down & (KEY_A | KEY_B))
+		else if (down & (KEY_A | KEY_B)) {
+			/* the next line can arrive with the state unchanged */
+			skip = 0;
 			ev_next();
+		}
 		break;
 	case EV_ASK:
 		ev_choice(&list, &n, &start);
@@ -258,11 +299,6 @@ uint32_t dialog_input(uint32_t down, int touch_y)
 		else if (down & KEY_B)
 			ev_give_number(0);
 		break;
-	case EV_STRING:
-		/* typing for an event is not offered: an empty answer */
-		if (down & (KEY_A | KEY_B))
-			ev_give_string("");
-		break;
 	}
 	return down & ~mine;
 }
@@ -278,6 +314,10 @@ void dialog_draw(void)
 	char line[PAGE_COLS + 1];
 	int n, start;
 
+	if (dialog_typing()) {
+		keys_draw("answer", typed, "A sends  B answers nothing");
+		return;
+	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	switch (ev_state()) {
 	case EV_ASK:
@@ -290,10 +330,6 @@ void dialog_draw(void)
 		snprintf(line, sizeof(line), "< %ld >", number);
 		page_text(TAB_Y + 3, 12, line, WHITE);
 		page_keys("Up/Down 1  Left/Right 10  A give  B none");
-		break;
-	case EV_STRING:
-		page_text(TAB_Y, 0, "The event asks for text.", GOLD);
-		page_keys("A or B answers nothing");
 		break;
 	}
 }

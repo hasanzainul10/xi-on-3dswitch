@@ -158,7 +158,7 @@ static void draw_key(const struct key *k, int row)
 }
 
 /* the end of "<to> line_", which is what is being worked on */
-static void draw_line(const char *to, const char *line)
+static void draw_line(const char *to, const char *line, const char *hint)
 {
 	char all[160], row[LINE_W + 1];
 	int n, from, i;
@@ -171,16 +171,16 @@ static void draw_line(const char *to, const char *line)
 		page_text(1 + i, 1, row, WHITE);
 	}
 	if (n <= LINE_W)
-		page_text(2, 1, "L/R or touch here  B closes", GREY);
+		page_text(2, 1, hint, GREY);
 }
 
-void keys_draw(const char *to, const char *line)
+void keys_draw(const char *to, const char *line, const char *hint)
 {
 	struct key k;
 	int row, col;
 
 	page_clear(0, 24);
-	draw_line(to, line);
+	draw_line(to, line, hint);
 	for (row = 0; row < ROWS; row++)
 		for (col = 0; col < COLS; col += k.span) {
 			k = key_at(col, row);

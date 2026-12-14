@@ -190,7 +190,8 @@ static void draw_log(void)
 void chat_draw(void)
 {
 	if (typing) {
-		keys_draw(say_name(say_kind()), text);
+		keys_draw(say_name(say_kind()), text,
+			  "L/R or touch here  B closes");
 		return;
 	}
 	page_frame(0, TAB_Y, PAGE_COLS, TAB_ROWS, false);

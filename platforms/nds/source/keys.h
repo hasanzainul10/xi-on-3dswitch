@@ -25,7 +25,10 @@ enum {
 void keys_open(void);
 /* the buttons pressed, and the touch's place when one is KEY_TOUCH */
 int keys_input(uint32_t down, int x, int y);
-/* the whole screen: to is who hears the line */
-void keys_draw(const char *to, const char *line);
+/*
+ * The whole screen: to is who hears the line, hint is shown under a short
+ * one
+ */
+void keys_draw(const char *to, const char *line, const char *hint);
 
 #endif

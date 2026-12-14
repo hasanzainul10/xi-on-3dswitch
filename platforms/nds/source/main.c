@@ -25,6 +25,7 @@
 #include "../../3ds/walk.h"
 #include "camera.h"
 #include "settings.h"
+#include "cutscene.h"
 #include "data.h"
 #include "battle.h"
 #include "chat.h"
@@ -708,8 +709,9 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	motion = worked(&our_work, z->status, motion, dress, &phase);
 	swing = battle_motion(z->login->character, &phase);
 	take_stance(dress, swing >= 0 ? swing : motion);
-	npc_add(z->login->character, at, z->yaw, sprite, dress,
-		swing >= 0 ? swing : motion, phase, NULL);
+	if (!cutscene_hides(z->login->character))
+		npc_add(z->login->character, at, z->yaw, sprite, dress,
+			swing >= 0 ? swing : motion, phase, NULL);
 	part_end(PART_OURS);
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
@@ -717,7 +719,9 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 
 		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED &&
 		     e->kind != XI_MODEL) ||
-		    !e->seen || e->hidden || e->id == z->login->character)
+		    !e->seen || e->id == z->login->character ||
+		    (e->hidden && !cutscene_shows(e->id)) ||
+		    cutscene_hides(e->id))
 			continue;
 		/*
 		 * the DS does its sums without a float unit: those the
@@ -810,10 +814,20 @@ static int dark;
 static void shade_vblank(void)
 {
 	REG_BLDALPHA = BLDALPHA_EVA(16) | BLDALPHA_EVB(16);
+	int fade = cutscene_fade();
+
 	REG_BLDCNT = BLEND_FADE_BLACK | BLEND_SRC_BG0 | BLEND_SRC_BG2 |
 		     BLEND_SRC_BACKDROP | BLEND_DST_BG0 | BLEND_DST_BG2 |
 		     BLEND_DST_BG3;
 	REG_BLDY = BLDY_EVY(dark);
+	/* an event's fade takes the room and the characters too */
+	if (fade) {
+		REG_BLDCNT = (fade < 0 ? BLEND_FADE_BLACK : BLEND_FADE_WHITE) |
+			     BLEND_SRC_BG0 | BLEND_SRC_BG2 | BLEND_SRC_BG3 |
+			     BLEND_SRC_SPRITE | BLEND_SRC_BACKDROP |
+			     BLEND_DST_BG0 | BLEND_DST_BG2 | BLEND_DST_BG3;
+		REG_BLDY = BLDY_EVY(abs(fade));
+	}
 }
 
 /* the largest block the heap can give, in KB: what is left to load into */
@@ -955,6 +969,10 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 	/* the keyboard has the whole screen */
 	if (chat_typing()) {
 		chat_draw();
+		return;
+	}
+	if (dialog_typing()) {
+		dialog_draw();
 		return;
 	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
@@ -1214,13 +1232,13 @@ int main(void)
 		if (chat_typing() &&
 		    (dialog_open() || death_open() || shop_open()))
 			chat_close();
-		if (!chat_typing())
+		if (!chat_typing() && !dialog_typing())
 			tabs_input(down, touch.px, touch.py);
 		/* the last row of the map's screen is still the tabs' */
 		if (mapview_shown() && down & KEY_TOUCH &&
 		    touch.py < SCREEN_HEIGHT - 8)
 			mapview_zoom();
-		down = dialog_input(down, touch.py);
+		down = dialog_input(down, touch.px, touch.py);
 		if (!chat_typing() && !dialog_open())
 			down = death_input(down);
 		if (!chat_typing() && !dialog_open() && !death_open())
@@ -1230,7 +1248,7 @@ int main(void)
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.px, touch.py);
 		if (menu_open() || dialog_open() || death_open() ||
-		    shop_open()) {
+		    shop_open() || cutscene_running()) {
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 			down &= ~KEY_TOUCH;
 		} else if (!chat_typing() &&
@@ -1254,6 +1272,7 @@ int main(void)
 			step_to(STEP_ZONE);
 			if (z->zone && z->zone != zone) {
 				zone = z->zone;
+				cutscene_reset();
 				open_zone(zone);
 			}
 			/* a new zone, or a place the server put us in it */
@@ -1281,10 +1300,13 @@ int main(void)
 				walk_ms = xi_ms() - t;
 				doors_tick(z, dt, z->pos);
 				step_to(STEP_EVENTS);
-				lines_check(z);
+				/* an event's mark is no zone line crossed */
+				if (!cutscene_running())
+					lines_check(z);
 				chat_poll(z);
 				battle_poll(z);
 				dialog_poll(z);
+				cutscene_poll(z, dt);
 				death_poll(z);
 				shop_poll(z);
 				macro_tick(z);

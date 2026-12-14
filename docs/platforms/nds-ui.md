@@ -114,6 +114,18 @@ whatever tab is shown.
 Lists use the 3DS client's `page.h` calls, so a page written for the
 3DS works here with the same row builders.
 
+## Events and cutscenes
+
+An event that asks for text opens the keyboard (`source/dialog.c`). A or
+Send answers, and B answers nothing.
+
+A cutscene plays its camera, fades and sounds (`source/cutscene.c`) from
+`zones/cut<n>.bin`, which `tools/cutscenes3ds.py` writes. Without the file
+the event goes on without the scene. Actors are placed, hidden and turned
+as the script says. Their emotes and special motions are not drawn, as
+the sprites do not have them. The card build does not copy the cut files
+yet.
+
 ## Window art
 
 `tools/ui_nds.py` reads the game's first window theme and writes

@@ -129,8 +129,14 @@ def seats(files, client, data):
     turn, size), where seat and sit are (bone, offset) points."""
     none = (NONE, (0, (0.0,) * 3), (0, (0.0,) * 3), (0.0,) * 3, 0.0, 1.0)
     moun, info = moun_of(data), info_of(data)
-    if not moun or not info:
+    if not info:
         return [(0,) + none[1:]] * 8
+    if not moun:
+        # The chocobo: no seats, the rider's own motions sit them. It is
+        # drawn larger for big riders, by its percentage for their size.
+        return [(0,) + none[1:5] + (info[10 + info_of(gear3ds.read(
+            files.path(client.race_files[race])))[13]] / 100,)
+                for race in range(1, 9)]
     skel = gear3ds.skeleton_of(data)
     points = points_of(data)
     mount = posed(data, skel, 'chi0')

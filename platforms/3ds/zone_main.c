@@ -18659,6 +18659,8 @@ static int npc(int i);
  */
 static u8 g_offer_slot[XI_TRADE_SLOTS];
 static u32 g_offer_count[XI_TRADE_SLOTS];
+/* each offer's slot in a player trade's window */
+static u8 g_offer_at[XI_TRADE_SLOTS];
 static int g_noffer;
 /*
  * A trade with another player: open, with whom, asked of us and not yet
@@ -21276,23 +21278,34 @@ u32 count_step(u32 count, int up)
 }
 
 /*
- * Our offer in a player trade, every slot of its window sent again: gil
- * (inventory slot 0) as item 0xFFFF, the slots past the offer emptied.
- * A change takes back both sides' confirming, as the game's does.
+ * One offer to the other player, in its slot of the trade window. Gil
+ * (inventory slot 0) is item 0xFFFF. A count of 0 takes the offer back,
+ * and the server wants the same item named for that. A change takes back
+ * both sides' confirming, as the game's does.
  */
-static void trade_send(void)
+static void trade_put(int o, u32 count)
 {
-	for (int k = 0; k < XI_TRADE_WINDOW; ++k) {
-		int slot = k < g_noffer ? g_offer_slot[k] : 0;
+	u8 slot = g_offer_slot[o];
 
-		xi_zone_trade_put(&g_zone, k,
-				  k >= g_noffer ? 0 :
-				  slot == 0	? 0xFFFF :
-						  g_zone.bag[0][slot].id,
-				  (u8)slot,
-				  k < g_noffer ? g_offer_count[k] : 0);
-	}
+	xi_zone_trade_put(&g_zone, g_offer_at[o],
+			  slot ? g_zone.bag[0][slot].id : 0xFFFF, slot, count);
 	g_we_ok = g_they_ok = 0;
+}
+
+/* gil has the trade window's first slot, items the eight after it */
+static u8 free_window_slot(int slot)
+{
+	u8 w = 1;
+
+	if (!slot)
+		return 0;
+	for (int k = 0; k < g_noffer; ++k) {
+		if (g_offer_at[k] == w) {
+			++w;
+			k = -1;
+		}
+	}
+	return w;
 }
 
 static void trade_close(void)
@@ -21317,17 +21330,23 @@ static int trade_pad(u32 down)
 
 	if (down & KEY_A && slot >= 0) {
 		if (o >= 0) {
+			if (g_ptrade)
+				trade_put(o, 0);
 			--g_noffer;
 			memmove(g_offer_slot + o, g_offer_slot + o + 1,
+				g_noffer - o);
+			memmove(g_offer_at + o, g_offer_at + o + 1,
 				g_noffer - o);
 			memmove(g_offer_count + o, g_offer_count + o + 1,
 				(g_noffer - o) * sizeof(*g_offer_count));
 		} else if (g_noffer < XI_TRADE_SLOTS) {
+			g_offer_at[g_noffer] = free_window_slot(slot);
 			g_offer_slot[g_noffer] = (u8)slot;
-			g_offer_count[g_noffer++] = slot == 0 ? 1 : have;
+			g_offer_count[g_noffer] = slot == 0 ? 1 : have;
+			if (g_ptrade)
+				trade_put(g_noffer, g_offer_count[g_noffer]);
+			++g_noffer;
 		}
-		if (g_ptrade)
-			trade_send();
 		return 1;
 	}
 	if (down & (KEY_DLEFT | KEY_DRIGHT) && o >= 0) {
@@ -21337,9 +21356,12 @@ static int trade_pad(u32 down)
 			c += count_step(c, 1);
 		else if (c > 1)
 			c -= count_step(c, 0);
+		/* taken back first, or the server counts it twice */
+		if (g_ptrade)
+			trade_put(o, 0);
 		g_offer_count[o] = c > have ? have : c;
 		if (g_ptrade)
-			trade_send();
+			trade_put(o, g_offer_count[o]);
 		return 1;
 	}
 	if (g_ptrade && down & KEY_Y) {

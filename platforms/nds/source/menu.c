@@ -11,6 +11,7 @@
 #include "crossbar.h"
 #include "menu.h"
 #include "camera.h"
+#include "logs.h"
 #include "nametag.h"
 #include "page.h"
 #include "shop.h"
@@ -38,15 +39,24 @@ enum {
 	PAGE_OPTIONS,
 	/* what may be worn in a slot, from Equipment */
 	PAGE_PICK,
+	/* the second set of squares */
+	PAGE_MORE,
 	PAGES
 };
-/* the pages the first lists */
-#define LISTED (PAGE_OPTIONS - PAGE_TOP)
-/* and one more square, to trade with an NPC */
-#define SQUARES (LISTED + 1)
+/* the first page's squares past the pages it opens */
+#define LISTED (PAGE_STATUS - PAGE_TOP)
+enum { SQUARE_TRADE = LISTED, SQUARE_MORE, SQUARES };
 static const char *const page_name[PAGES] = {
 	"Menu",	     "Magic",  "Abilities", "Weapon Skills", "Items",
-	"Equipment", "Status", "Options",   "Equipment",
+	"Equipment", "Status", "Options",   "Equipment",     "More",
+};
+/* the More page's squares, the logs first in enum log_kind's order */
+enum { MORE_OPTIONS = LOG_KEY_ITEMS + 1, MORES };
+static const char *const more_name[MORES] = {
+	"Quests",
+	"Missions",
+	"Key Items",
+	"Options",
 };
 /* the Options page's rows */
 enum {
@@ -77,6 +87,12 @@ bool menu_open(void)
 	return open && tab_shown() == TAB_MENU;
 }
 
+/* whether the page is squares, and how many; 0 for a list */
+static int squares(void)
+{
+	return page == PAGE_TOP ? SQUARES : page == PAGE_MORE ? MORES : 0;
+}
+
 static bool choosing_kind(void)
 {
 	return (page == PAGE_MAGIC || page == PAGE_ABILITY) && kind < 0;
@@ -104,8 +120,8 @@ static void count(void)
 	int i;
 
 	n = 0;
-	if (page == PAGE_TOP) {
-		n = SQUARES;
+	if (squares()) {
+		n = squares();
 		return;
 	}
 	if (page == PAGE_OPTIONS) {
@@ -335,12 +351,19 @@ static void use(int action, u16 id, bool on_us)
 static void choose(int k, bool on_us)
 {
 	if (page == PAGE_TOP) {
-		if (k == LISTED) {
+		if (k == SQUARE_TRADE) {
 			if (zone)
 				shop_trade(zone);
 			return;
 		}
-		enter(k + 1);
+		enter(k == SQUARE_MORE ? PAGE_MORE : k + 1);
+		return;
+	}
+	if (page == PAGE_MORE) {
+		if (k == MORE_OPTIONS)
+			enter(PAGE_OPTIONS);
+		else if (zone)
+			logs_open(zone, (enum log_kind)k);
 		return;
 	}
 	if (page == PAGE_OPTIONS) {
@@ -391,6 +414,8 @@ static void back(void)
 		open = false;
 	else if (page == PAGE_PICK)
 		enter(PAGE_WORN);
+	else if (page == PAGE_OPTIONS)
+		enter(PAGE_MORE);
 	else if (in_kind())
 		enter_kind(-1);
 	else
@@ -421,7 +446,7 @@ static struct hb_slot menu_slot(int k)
 	return s;
 }
 
-/* the first page's square under a touch, or -1 */
+/* the square under a touch, or -1 */
 static int square_at(int px, int py)
 {
 	int k;
@@ -429,19 +454,19 @@ static int square_at(int px, int py)
 	if (py < GRID_Y * 8)
 		return -1;
 	k = (py - GRID_Y * 8) / (GRID_H * 8) * 2 + px / (GRID_W * 8);
-	return k < SQUARES ? k : -1;
+	return k < squares() ? k : -1;
 }
 
 /* the D-pad over the squares, round at each edge */
 static void square_move(uint32_t down, int *c)
 {
-	int column = *c % 2, rows = (SQUARES - column + 1) / 2;
+	int column = *c % 2, rows = (squares() - column + 1) / 2;
 
 	if (down & KEY_UP)
 		*c = (*c / 2 + rows - 1) % rows * 2 + column;
 	if (down & KEY_DOWN)
 		*c = (*c / 2 + 1) % rows * 2 + column;
-	if (down & (KEY_LEFT | KEY_RIGHT) && (*c ^ 1) < SQUARES)
+	if (down & (KEY_LEFT | KEY_RIGHT) && (*c ^ 1) < squares())
 		*c ^= 1;
 }
 
@@ -456,20 +481,33 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (down & KEY_X && !(held & (KEY_L | KEY_R)) && !menu_open()) {
 		open = true;
 		tab_show(TAB_MENU);
+		logs_close();
 		enter(PAGE_TOP);
 		sound_play(SOUND_CONFIRM);
 		return down & ~mine;
 	}
 	if (tab_shown() != TAB_MENU)
 		return down;
+	/* a log page has the buttons, but for X which closes the menu */
+	if (logs_shown()) {
+		if (down & KEY_X && !(held & (KEY_L | KEY_R))) {
+			logs_close();
+			open = false;
+			page = PAGE_TOP;
+			sound_play(SOUND_CANCEL);
+		} else {
+			logs_input(z, down, touch_y);
+		}
+		return down & ~mine;
+	}
 	count();
 	c = cursor();
 	if (down & KEY_TOUCH) {
-		k = page == PAGE_TOP ? square_at(touch_x, touch_y) :
-				       page_row_at(touch_y, n, *first());
+		k = squares() ? square_at(touch_x, touch_y) :
+				page_row_at(touch_y, n, *first());
 		/* a touch picks a row, and a second on it chooses it */
 		if (k >= 0 && open && k == *c &&
-		    (z || page == PAGE_TOP || page == PAGE_OPTIONS)) {
+		    (z || squares() || page == PAGE_OPTIONS)) {
 			sound_play(SOUND_CONFIRM);
 			choose(k, false);
 		} else if (k >= 0) {
@@ -499,7 +537,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		return down & ~mine;
 	}
 	k = *c;
-	if (page == PAGE_TOP)
+	if (squares())
 		square_move(down, c);
 	else
 		list_move(down, n, PAGE_ROWS, c, first());
@@ -509,7 +547,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		sound_play(SOUND_CANCEL);
 		back();
 	} else if (down & (KEY_A | KEY_Y) && *c < n &&
-		   (z || page == PAGE_TOP || page == PAGE_OPTIONS)) {
+		   (z || squares() || page == PAGE_OPTIONS)) {
 		sound_play(SOUND_CONFIRM);
 		choose(*c, down & KEY_Y);
 	}
@@ -560,6 +598,8 @@ static const char *keys_of(void)
 {
 	if (page == PAGE_TOP)
 		return "A choose  B close";
+	if (page == PAGE_MORE)
+		return "A choose  B back";
 	if (page == PAGE_ITEMS)
 		return "A use or wear  Y on target  B back";
 	if (page == PAGE_WORN || page == PAGE_OPTIONS)
@@ -573,16 +613,19 @@ static const char *keys_of(void)
 	return "A on target  Y on you  B back";
 }
 
-/* the first page: its pages as squares, the one at lit highlighted */
+/* a page of squares, the one at lit highlighted */
 static void draw_squares(int lit)
 {
 	int k;
 
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
-	page_text(TAB_Y, 1, "Main Menu", GOLD);
-	for (k = 0; k < SQUARES; k++) {
+	page_text(TAB_Y, 1, page == PAGE_MORE ? "More" : "Main Menu", GOLD);
+	for (k = 0; k < squares(); k++) {
 		int x = k % 2 * GRID_W, y = GRID_Y + k / 2 * GRID_H;
-		const char *name = k < LISTED ? page_name[k + 1] : "Trade";
+		const char *name = page == PAGE_MORE ? more_name[k] :
+				   k < LISTED	     ? page_name[k + 1] :
+				   k == SQUARE_TRADE ? "Trade" :
+						       "More";
 
 		page_frame(x, y, GRID_W, GRID_H, k == lit);
 		page_text(y + 1, x + (GRID_W - (int)strlen(name)) / 2, name,
@@ -599,12 +642,16 @@ void menu_draw(void)
 		page_keys("X or a touch opens");
 		return;
 	}
-	if (page == PAGE_TOP) {
+	if (logs_shown()) {
+		logs_draw(zone);
+		return;
+	}
+	if (squares()) {
 		draw_squares(*cursor());
 		page_keys(keys_of());
 		return;
 	}
-	if (page != PAGE_TOP && page != PAGE_OPTIONS && !zone) {
+	if (page != PAGE_OPTIONS && !zone) {
 		page_list(page_name[page], NULL, 0, 0, 0, menu_row,
 			  "Not signed in.", "B back");
 		return;
@@ -622,8 +669,7 @@ void menu_draw(void)
 	if (page == PAGE_ITEMS)
 		snprintf(corner, sizeof(corner), "%d/%d", n,
 			 zone->bag_size[0] ? zone->bag_size[0] - 1 : 80);
-	else if (page != PAGE_TOP && page != PAGE_WORN && page != PAGE_PICK &&
-		 page != PAGE_OPTIONS)
+	else if (page != PAGE_WORN && page != PAGE_PICK && page != PAGE_OPTIONS)
 		snprintf(corner, sizeof(corner), "MP %lu TP %lu",
 			 (unsigned long)zone->mp, (unsigned long)zone->tp);
 	page_list(title, corner, n, *cursor(), *first(), menu_row, "None known.",

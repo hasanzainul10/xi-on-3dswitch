@@ -92,8 +92,10 @@ The tabs:
 - **Menu.** A grid of squares, as the 3DS client's Main Menu: Magic,
   Abilities and Weapon Skills (their kinds, then what we know with MP
   and recasts), Items, Equipment (each slot, and what may be worn
-  there), Status, Options and Trade. L or R held and a D-pad or face
+  there), Status, Trade and More. L or R held and a D-pad or face
   button over a list's row puts it on the cross bar. TP shows in Status.
+  More has a second set of squares: Quests, Missions, Key Items and
+  Options.
 - **Party.** The party list.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
@@ -113,6 +115,18 @@ whatever tab is shown.
 
 Lists use the 3DS client's `page.h` calls, so a page written for the
 3DS works here with the same row builders.
+
+## Logs and key items
+
+`source/logs.c` has the 3DS client's log pages. Quests lists each area
+with how many are under way and done, and Missions lists each story. A
+on a row shows what the log says of that quest or mission, and Up and
+Down scroll it. Key Items is one list.
+
+The names and texts are in `logs/`, which `tools/quests3ds.py` writes,
+and in `keyitems.bin`. A list's names are held until it is left, and a
+text is read from the card a row at a time. The 3DS client's Chronicle
+walkthrough is not on the DS.
 
 ## Events and cutscenes
 
@@ -157,7 +171,7 @@ These take the bottom screen until closed (`source/shop.c`).
 - **Trade.** For the NPC targeted. A offers an item, Y gives.
 - **Party invite.** Join or refuse.
 - **Mog House.** It has no room drawn. "Leave Mog House", the last row
-  of Options, goes back to the town.
+  of More's Options, goes back to the town.
 
 ## Not drawn yet
 

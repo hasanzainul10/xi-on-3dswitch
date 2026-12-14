@@ -1292,7 +1292,7 @@ int main(void)
 			if (z->logged_in && z->in_mog_house != housed) {
 				housed = z->in_mog_house;
 				if (housed)
-					chat_line(0, "Leave: Menu, Options.");
+					chat_line(0, "Leave: More, Options.");
 			}
 			if (z->logged_in) {
 				uint64_t t = xi_ms();

@@ -351,6 +351,29 @@ static int connected_within(int fd, const struct sockaddr_in *a, int wait_ms)
 		xi_sleep_ms(10);
 	}
 }
+#elif defined(__NDS__)
+/* DSWiFi's select() does not time out, so the connect is polled */
+static int connected_within(int fd, const struct sockaddr_in *a, int wait_ms)
+{
+	uint64_t end = xi_ms() + (uint64_t)wait_ms;
+	int error = -1;
+	socklen_t n = sizeof(error);
+
+	(void)a;
+	for (;;) {
+		struct timeval tv = { 0 };
+		fd_set w;
+
+		FD_ZERO(&w);
+		FD_SET(fd, &w);
+		if (select(fd + 1, NULL, &w, NULL, &tv) > 0)
+			break;
+		if (xi_ms() >= end)
+			return 0;
+		cothread_yield();
+	}
+	return !getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &n) && !error;
+}
 #else
 /* whether the socket's connect, started without blocking, finished */
 static int connected_within(int fd, const struct sockaddr_in *a, int wait_ms)

@@ -9,6 +9,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "group.h"
+
 bool menu_open(void);
 struct xi_zone;
 
@@ -22,5 +24,7 @@ struct xi_zone;
 uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		    int touch_x, int touch_y);
 void menu_draw(void);
+/* the menu opened on one of the group pages (group.h) */
+void menu_group(struct xi_zone *z, enum group_page page);
 
 #endif

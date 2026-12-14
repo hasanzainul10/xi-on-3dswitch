@@ -10,6 +10,7 @@
 #include "../../3ds/target.h"
 #include "bags.h"
 #include "crossbar.h"
+#include "group.h"
 #include "menu.h"
 #include "camera.h"
 #include "logs.h"
@@ -56,12 +57,21 @@ static const char *const page_name[PAGES] = {
 	"Equipment", "More",	  "Change Job", "Change Job",
 };
 /*
- * The More page's squares, the logs first in enum log_kind's order. The
- * last, Change Job, is there only in our own Mog House.
+ * The More page's squares: the logs first in enum log_kind's order, the
+ * group pages in enum group_page's. The last, Change Job, is there only
+ * in our own Mog House.
  */
-enum { MORE_OPTIONS = LOG_KEY_ITEMS + 1, MORE_JOB, MORES };
+enum {
+	MORE_OPTIONS = LOG_KEY_ITEMS + 1,
+	MORE_PARTY,
+	MORE_SEARCH,
+	MORE_LINKSHELL,
+	MORE_JOB,
+	MORES
+};
 static const char *const more_name[MORES] = {
-	"Quests", "Missions", "Key Items", "Options", "Change Job",
+	"Quests", "Missions", "Key Items", "Options",
+	"Party",  "Search",   "Linkshell", "Change Job",
 };
 /* the jobs, from 1 */
 #define JOBS 22
@@ -463,6 +473,8 @@ static void choose(int k, bool on_us)
 			enter(PAGE_OPTIONS);
 		else if (k == MORE_JOB)
 			enter(PAGE_JOBS);
+		else if (zone && k >= MORE_PARTY)
+			group_open(zone, (enum group_page)(k - MORE_PARTY));
 		else if (zone)
 			logs_open(zone, (enum log_kind)k);
 		return;
@@ -557,6 +569,18 @@ static struct hb_slot menu_slot(int k)
 	return s;
 }
 
+void menu_group(struct xi_zone *z, enum group_page to)
+{
+	zone = z;
+	open = true;
+	tab_show(TAB_MENU);
+	logs_close();
+	bags_close();
+	group_close();
+	enter(PAGE_MORE);
+	group_open(z, to);
+}
+
 /* the square under a touch, or -1 */
 static int square_at(int px, int py)
 {
@@ -594,22 +618,30 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		tab_show(TAB_MENU);
 		logs_close();
 		bags_close();
+		group_close();
 		enter(PAGE_TOP);
 		sound_play(SOUND_CONFIRM);
 		return down & ~mine;
 	}
 	if (tab_shown() != TAB_MENU)
 		return down;
-	/* a log or bag page has the buttons, but for X which closes the menu */
-	if (logs_shown() || bags_shown()) {
-		if (down & KEY_X && !(held & (KEY_L | KEY_R))) {
+	/*
+	 * A log, bag or group page has the buttons, but for X which closes
+	 * the menu
+	 */
+	if (logs_shown() || bags_shown() || group_shown()) {
+		if (down & KEY_X && !(held & (KEY_L | KEY_R)) &&
+		    !group_typing()) {
 			logs_close();
 			bags_close();
+			group_close();
 			open = false;
 			page = PAGE_TOP;
 			sound_play(SOUND_CANCEL);
 		} else if (logs_shown()) {
 			logs_input(z, down, touch_y);
+		} else if (group_shown()) {
+			group_input(z, down, touch_x, touch_y);
 		} else {
 			bags_input(z, down, touch_y);
 		}
@@ -775,6 +807,10 @@ void menu_draw(void)
 	}
 	if (bags_shown()) {
 		bags_draw(zone);
+		return;
+	}
+	if (group_shown()) {
+		group_draw(zone);
 		return;
 	}
 	if (squares()) {

@@ -4,7 +4,10 @@
 
 #include <nds.h>
 
+#include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
+#include "../../3ds/items.h"
+#include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "page.h"
 #include "shop.h"
@@ -26,6 +29,10 @@ enum mode {
 	TRADE,
 	INVITE,
 	HOUSE,
+	/* with another player: asked by them, asking them, the window */
+	ASKED,
+	WAIT,
+	PTRADE,
 };
 
 static struct xi_zone *zone;
@@ -41,15 +48,20 @@ static int nslots;
 
 /* what is offered in a trade, and to whom */
 static uint8_t offer_slot[OFFER];
+/* where each one sits in a player's trade window */
+static uint8_t offer_at[OFFER];
 static uint32_t offer_count[OFFER];
 static int noffer;
 static uint32_t trade_to;
 static int trade_index;
+/* a player's trade: who has confirmed, and whose offer is listed */
+static bool we_ok, they_ok, theirs;
 
 /* the server's counts already seen */
 static struct {
 	uint32_t shop, appraisal, bought, bags, menus, invites;
 	uint32_t guild_opens, guild_lists, guild_trades;
+	uint32_t trade_asks, trade_steps, trade_changes;
 } seen;
 
 static void bag_list(void)
@@ -60,6 +72,35 @@ static void bag_list(void)
 	for (i = 1; i < XI_BAG_SLOTS; i++)
 		if (zone->bag[0][i].id && zone->bag[0][i].count)
 			slots[nslots++] = (uint8_t)i;
+}
+
+static bool with_player(enum mode m)
+{
+	return m >= ASKED;
+}
+
+/*
+ * A player's trade lists the gil, which is slot 0, and nothing worn:
+ * or with theirs set, the window slots of what they offer
+ */
+static void trade_list(void)
+{
+	int i;
+
+	nslots = 0;
+	if (theirs) {
+		for (i = 0; i < XI_TRADE_WINDOW; i++)
+			if (zone->trade_item[1][i] && zone->trade_count[1][i])
+				slots[nslots++] = (uint8_t)i;
+	} else {
+		for (i = 0; i < XI_BAG_SLOTS; i++)
+			if (zone->bag[0][i].id && zone->bag[0][i].count &&
+			    !worn_slot(zone, 0, i) &&
+			    zone->bag[0][i].lock != XI_LOCK_LINKSHELL)
+				slots[nslots++] = (uint8_t)i;
+	}
+	if (at >= nslots)
+		at = nslots ? nslots - 1 : 0;
 }
 
 /* the inventory slot holding item, and how many it holds; 0 for none */
@@ -86,6 +127,7 @@ static int rows(void)
 	case MENU:
 		return zone->nmenu_options;
 	case TRADE:
+	case PTRADE:
 		return nslots;
 	default:
 		return 0;
@@ -94,6 +136,9 @@ static int rows(void)
 
 static void open_mode(enum mode to)
 {
+	/* another page over a player's trade ends it */
+	if (with_player(mode) && !with_player(to))
+		xi_zone_trade_answer(zone, XI_TRADE_CANCEL);
 	mode = to;
 	at = top = 0;
 	many = 1;
@@ -125,13 +170,18 @@ void shop_trade(struct xi_zone *z)
 	zone = z;
 	e = g_target >= 0 && g_target < XI_ENTITIES ? &z->entity[g_target] :
 						      NULL;
-	if (!e || e->is_player) {
-		chat_line(0, "Target an NPC to trade with.");
+	if (!e || g_target == z->self_index) {
+		chat_line(0, "Target someone to trade with.");
 		return;
 	}
 	trade_to = e->id;
 	trade_index = g_target;
-	open_mode(TRADE);
+	if (!e->is_player) {
+		open_mode(TRADE);
+		return;
+	}
+	xi_zone_trade_ask(z, trade_to, (uint16_t)trade_index);
+	open_mode(WAIT);
 }
 
 void shop_leave_house(struct xi_zone *z)
@@ -205,6 +255,63 @@ static void shop_came(void)
 	}
 }
 
+static void say_name_of(const char *fmt)
+{
+	char line[80];
+
+	snprintf(line, sizeof(line), fmt, name_of(trade_to));
+	chat_line(0, line);
+}
+
+/* what the other player in a trade did */
+static void trade_came(void)
+{
+	if (zone->trade_asks != seen.trade_asks) {
+		seen.trade_asks = zone->trade_asks;
+		trade_to = zone->trade_from;
+		trade_index = zone->trade_from_index;
+		say_name_of("%s wishes to trade with you.");
+		open_mode(ASKED);
+	}
+	if (zone->trade_changes != seen.trade_changes) {
+		seen.trade_changes = zone->trade_changes;
+		if (mode == PTRADE)
+			trade_list();
+		g_tab_dirty = 1;
+	}
+	if (zone->trade_steps == seen.trade_steps)
+		return;
+	seen.trade_steps = zone->trade_steps;
+	g_tab_dirty = 1;
+	switch (zone->trade_kind) {
+	case XI_TRADE_OPEN:
+		open_mode(PTRADE);
+		we_ok = they_ok = theirs = false;
+		trade_list();
+		say_name_of("Trading with %s.");
+		break;
+	case XI_TRADE_CONFIRM:
+		if (zone->trade_by != zone->login->character) {
+			they_ok = true;
+			say_name_of("%s confirms the trade.");
+		}
+		break;
+	case XI_TRADE_UNCONFIRM:
+		they_ok = false;
+		break;
+	case XI_TRADE_DONE:
+		chat_line(0, "Trade complete.");
+		shop_close();
+		break;
+	default:
+		if (!with_player(mode))
+			break;
+		chat_line(0, "Trade cancelled.");
+		shop_close();
+		break;
+	}
+}
+
 void shop_poll(struct xi_zone *z)
 {
 	char line[64];
@@ -225,6 +332,7 @@ void shop_poll(struct xi_zone *z)
 	}
 	guild_came();
 	shop_came();
+	trade_came();
 	if (z->bag_changes != seen.bags) {
 		seen.bags = z->bag_changes;
 		if (mode == SHOP || mode == GUILD) {
@@ -358,6 +466,96 @@ static void trade_keys(uint32_t down)
 		shop_close();
 }
 
+/*
+ * One offer to the other player, in its slot of the trade window. A count
+ * of 0 takes it back: the server wants the same item named for that.
+ */
+static void trade_put(int o, uint32_t count)
+{
+	uint8_t slot = offer_slot[o];
+	uint16_t item = slot ? zone->bag[0][slot].id : 0xFFFF;
+
+	xi_zone_trade_put(zone, offer_at[o], item, slot, count);
+	we_ok = they_ok = false;
+}
+
+/* gil has the window's first slot, items the eight after it */
+static uint8_t free_window_slot(int slot)
+{
+	uint8_t w = 1;
+	int k;
+
+	if (!slot)
+		return 0;
+	for (k = 0; k < noffer; k++) {
+		if (offer_at[k] == w) {
+			w++;
+			k = -1;
+		}
+	}
+	return w;
+}
+
+static void ptrade_keys(uint32_t down)
+{
+	int slot, o;
+
+	list_move(down & (KEY_UP | KEY_DOWN), nslots, PAGE_ROWS, &at, &top);
+	slot = !theirs && at < nslots ? slots[at] : -1;
+	o = slot >= 0 ? offered(slot) : -1;
+	if (down & KEY_A && slot >= 0) {
+		if (o >= 0) {
+			trade_put(o, 0);
+			noffer--;
+			memmove(offer_slot + o, offer_slot + o + 1, noffer - o);
+			memmove(offer_at + o, offer_at + o + 1, noffer - o);
+			memmove(offer_count + o, offer_count + o + 1,
+				(noffer - o) * sizeof(offer_count[0]));
+		} else if (noffer < OFFER) {
+			offer_at[noffer] = free_window_slot(slot);
+			offer_slot[noffer] = (uint8_t)slot;
+			offer_count[noffer] = slot ? zone->bag[0][slot].count :
+						     1;
+			trade_put(noffer, offer_count[noffer]);
+			noffer++;
+		}
+	} else if (o >= 0 && down & (KEY_LEFT | KEY_RIGHT)) {
+		/* taken back first, or the server counts it twice */
+		trade_put(o, 0);
+		count_keys(down, &offer_count[o], zone->bag[0][slot].count);
+		trade_put(o, offer_count[o]);
+	}
+	if (down & KEY_X) {
+		theirs = !theirs;
+		at = top = 0;
+		trade_list();
+	}
+	if (down & KEY_Y && !we_ok) {
+		xi_zone_trade_answer(zone, XI_TRADE_CONFIRM);
+		we_ok = true;
+		chat_line(0, "You confirm the trade.");
+	}
+	if (down & KEY_B) {
+		chat_line(0, "Trade cancelled.");
+		xi_zone_trade_answer(zone, XI_TRADE_CANCEL);
+		shop_close();
+	}
+}
+
+/* asked by another player, or waiting for their answer */
+static void asked_keys(uint32_t down)
+{
+	if (down & KEY_A && mode == ASKED) {
+		xi_zone_trade_answer(zone, XI_TRADE_OPEN);
+		/* the window opens when the server says so */
+		mode = WAIT;
+	} else if (down & KEY_B) {
+		chat_line(0, "Trade cancelled.");
+		xi_zone_trade_answer(zone, XI_TRADE_CANCEL);
+		shop_close();
+	}
+}
+
 static void menu_keys(uint32_t down)
 {
 	int n = zone->nmenu_options;
@@ -407,6 +605,13 @@ uint32_t shop_input(uint32_t down, int touch_y)
 		break;
 	case MENU:
 		menu_keys(down);
+		break;
+	case PTRADE:
+		ptrade_keys(down);
+		break;
+	case ASKED:
+	case WAIT:
+		asked_keys(down);
 		break;
 	case INVITE:
 	case HOUSE:
@@ -479,6 +684,51 @@ static void trade_row(int k, struct row *r)
 	}
 }
 
+static void ptrade_row(int k, struct row *r)
+{
+	const struct xi_item *it;
+	int o;
+
+	if (theirs) {
+		uint16_t item = zone->trade_item[1][slots[k]];
+
+		snprintf(r->left, sizeof(r->left), "%s",
+			 item == 0xFFFF ? "Gil" : item_name(item));
+		snprintf(r->right, sizeof(r->right), "%lu",
+			 (unsigned long)zone->trade_count[1][slots[k]]);
+		return;
+	}
+	it = &zone->bag[0][slots[k]];
+	snprintf(r->left, sizeof(r->left), "%s",
+		 slots[k] ? item_name(it->id) : "Gil");
+	o = offered(slots[k]);
+	if (o >= 0) {
+		snprintf(r->right, sizeof(r->right), "give %lu",
+			 (unsigned long)offer_count[o]);
+		r->colour = GOLD;
+	} else if (it->count > 1) {
+		snprintf(r->right, sizeof(r->right), "x%lu",
+			 (unsigned long)it->count);
+	}
+}
+
+static void ptrade_page(void)
+{
+	char title[32];
+	const char *ok;
+
+	snprintf(title, sizeof(title), theirs ? "%s offers" : "You and %s",
+		 name_of(trade_to));
+	if (theirs)
+		ok = they_ok ? "confirmed" : NULL;
+	else
+		ok = we_ok ? "confirmed" : they_ok ? "they're ready" : NULL;
+	page_list(title, ok, rows(), at, top, ptrade_row,
+		  theirs ? "Nothing yet." : "Nothing to give.",
+		  theirs ? "X yours  Y confirm  B cancel" :
+			   "A offer Y confirm X theirs B end");
+}
+
 static void menu_row(int k, struct row *r)
 {
 	snprintf(r->left, sizeof(r->left), "%s", zone->menu_option[k]);
@@ -527,6 +777,18 @@ void shop_draw(void)
 		page_text(TAB_Y + 2, 1, zone->invite_name, WHITE);
 		page_text(TAB_Y + 3, 1, "asks you to join a party.", WHITE);
 		page_keys("A join  B decline");
+		break;
+	case PTRADE:
+		ptrade_page();
+		break;
+	case ASKED:
+	case WAIT:
+		page_window("Trade", NULL);
+		page_text(TAB_Y + 2, 1,
+			  mode == ASKED ? "Trade asked by" : "Waiting for",
+			  WHITE);
+		page_text(TAB_Y + 3, 1, name_of(trade_to), GOLD);
+		page_keys(mode == ASKED ? "A trade  B decline" : "B cancel");
 		break;
 	case HOUSE:
 		page_window("Mog House", NULL);

@@ -34,6 +34,7 @@
 #include "dialog.h"
 #include "doors.h"
 #include "gear.h"
+#include "group.h"
 #include "hud.h"
 #include "lines.h"
 #include "macro.h"
@@ -948,12 +949,6 @@ static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 	page_text(y++, 1, line, 0xFFFFFFFFu);
 }
 
-static void no_row(int k, struct row *r)
-{
-	(void)k;
-	(void)r;
-}
-
 /* the tab shown on the bottom screen, and the tab row under it */
 static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		     int walk_ms, int cx, int cy, int room, const char *near)
@@ -977,6 +972,10 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		dialog_draw();
 		return;
 	}
+	if (group_typing()) {
+		group_draw(z);
+		return;
+	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	if (asked || death_open() || shop_open()) {
 		if (asked)
@@ -998,8 +997,8 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		hint = NULL;
 		break;
 	case TAB_PARTY:
-		page_list("Party", NULL, 0, 0, 0, no_row, "Not in a party.",
-			  NULL);
+		group_tab_draw(z && z->logged_in ? z : NULL);
+		hint = "Touch the list to act";
 		break;
 	default:
 		draw_info(z, fps, walk_ms, cx, cy, room, near);
@@ -1191,7 +1190,7 @@ int main(void)
 		uint32_t held, down;
 		int layer;
 		touchPosition touch = { 0 };
-		bool changed;
+		bool changed, was_typing;
 		const char *near;
 		int32_t at[3];
 
@@ -1234,7 +1233,10 @@ int main(void)
 		if (chat_typing() &&
 		    (dialog_open() || death_open() || shop_open()))
 			chat_close();
-		if (!chat_typing() && !dialog_typing())
+		if (dialog_open() || death_open() || shop_open())
+			group_type_end();
+		was_typing = chat_typing();
+		if (!chat_typing() && !dialog_typing() && !group_typing())
 			tabs_input(down, touch.px, touch.py);
 		/* the last row of the map's screen is still the tabs' */
 		if (mapview_shown() && down & KEY_TOUCH &&
@@ -1249,10 +1251,20 @@ int main(void)
 		    !shop_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.px, touch.py);
+		/* a touch on the Party tab's list opens its page */
+		if (down & KEY_TOUCH && tab_shown() == TAB_PARTY && z &&
+		    z->logged_in && !chat_typing() && !dialog_open() &&
+		    !death_open() && !shop_open() && touch.py / 8 >= TAB_Y &&
+		    touch.py / 8 < TAB_Y + TAB_ROWS) {
+			menu_group(z, GROUP_PARTY);
+			down &= ~KEY_TOUCH;
+		}
 		if (menu_open() || dialog_open() || death_open() ||
 		    shop_open() || cutscene_running()) {
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
-			down &= ~KEY_TOUCH;
+			/* a tell begun from a page types with touches */
+			if (!was_typing || !chat_typing())
+				down &= ~KEY_TOUCH;
 		} else if (!chat_typing() &&
 			   camera_keys(&held, &down, keysUp(), dt)) {
 			turned = true;
@@ -1261,12 +1273,13 @@ int main(void)
 		if (held & (KEY_L | KEY_R))
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		layer = 0;
-		if (!chat_typing())
+		if (!chat_typing() && !group_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
 		chat_input(z, down, touch.px, touch.py);
 		if (z) {
-			if (down & KEY_START && !chat_typing())
+			if (down & KEY_START && !chat_typing() &&
+			    !group_typing())
 				xi_zone_logout(z);
 			step_to(STEP_NET);
 			if (!net_poll())
@@ -1281,6 +1294,7 @@ int main(void)
 			if (z->changes != changes || z->moved != moved) {
 				if (z->changes != changes) {
 					shop_close();
+					group_close();
 					g_target = -1;
 					g_engaged = 0;
 				}
@@ -1311,6 +1325,10 @@ int main(void)
 				cutscene_poll(z, dt);
 				death_poll(z);
 				shop_poll(z);
+				if (group_poll(z) && !chat_typing() &&
+				    !dialog_open() && !death_open() &&
+				    !shop_open())
+					menu_group(z, GROUP_CHECK);
 				macro_tick(z);
 				music_pick(z, death_open());
 			}

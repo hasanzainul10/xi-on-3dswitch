@@ -95,8 +95,9 @@ The tabs:
   there), Status, Trade and More. L or R held and a D-pad or face
   button over a list's row puts it on the cross bar. TP shows in Status.
   More has a second set of squares: Quests, Missions, Key Items,
-  Options and, in our own Mog House, Change Job.
-- **Party.** The party list.
+  Options, Party, Search, Linkshell and, in our own Mog House, Change
+  Job.
+- **Party.** The party list. A touch on it opens the Party page.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
   is a white dot with a short black line the way the camera looks. It
@@ -140,6 +141,20 @@ shown only in our own Mog House.
 Change Job, in the Mog House, takes a main or a support job from those
 we have.
 
+## Party, search and linkshell
+
+`source/group.c` has these pages, reached from More.
+
+- **Party.** What can be done with the target (check, invite, trade),
+  Seek Party, Leave Party, the members and the treasure pool. A on a
+  member offers a tell, a check and, for the leader, making them leader
+  or kicking them. A on a pool item casts lots or passes.
+- **Check.** The target's jobs, linkshell and gear.
+- **Search.** This zone, all zones or a name, from the server's search
+  service. A on a result starts a tell.
+- **Linkshell.** The message of the shell we wear, and Y sets it. A
+  shell is put on or taken off with A in Items.
+
 ## Events and cutscenes
 
 An event that asks for text opens the keyboard (`source/dialog.c`). A or
@@ -181,6 +196,9 @@ These take the bottom screen until closed (`source/shop.c`).
   and Right set the count. A sale asks its price first.
 - **Server menu.** A custom NPC's question. A answers, B cancels.
 - **Trade.** For the NPC targeted. A offers an item, Y gives.
+- **Player trade.** A offers an item or takes it back, Left and Right
+  set the count, X shows what they offer, Y confirms and B cancels. Gil
+  takes the window's first slot, as the server wants.
 - **Party invite.** Join or refuse.
 - **Mog House.** It has no room drawn. "Leave Mog House", the last row
   of More's Options, goes back to the town.

@@ -17,6 +17,8 @@ struct xi_zone;
 
 /* the names events read: zones, and items counted ("fire crystals") */
 void dialog_init(void);
+/* a zone's name, "" for one we do not have */
+const char *dialog_zone_name(int zone);
 /* a zone entered: its scripts and lines opened */
 void dialog_zone(int zone);
 /* each frame: an event begun or run, and what NPCs said */

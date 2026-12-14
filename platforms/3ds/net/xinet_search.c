@@ -102,8 +102,10 @@ static int ask(const struct xi_login *l, uint8_t *p, size_t n, take_fn take,
 	memcpy(key + 20, p + n - TRAILER - 4, 4);
 	memcpy(p + n - 4, key + 16, 4);
 	run(p, n, key, 20, 1);
-	if (!xi_conn_open(&c, l->server.ip, l->search_port, 0, err, errn))
+	if (!xi_conn_try(&c, l->server.ip, l->search_port, WAIT_MS)) {
+		snprintf(err, errn, "could not reach the search server");
 		return 0;
+	}
 	if (!xi_conn_send(&c, p, n)) {
 		snprintf(err, errn, "the search server took nothing");
 		xi_conn_close(&c);

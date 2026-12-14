@@ -17,6 +17,8 @@ struct xi_zone;
 void chat_poll(struct xi_zone *z);
 /* the keyboard has the whole bottom screen */
 bool chat_typing(void);
+/* the keyboard opened on a tell to name */
+void chat_open_tell(const char *name);
 /* the keyboard put away, the line dropped */
 void chat_close(void);
 /*

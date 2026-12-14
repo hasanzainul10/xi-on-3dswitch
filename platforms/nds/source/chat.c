@@ -102,12 +102,25 @@ void chat_close(void)
 	if (!typing)
 		return;
 	typing = false;
+	/* a tell from a page that was not sent goes no further */
+	g_tell_to[0] = 0;
 	page_clear(0, 24);
+	g_tab_dirty = 1;
+}
+
+void chat_open_tell(const char *name)
+{
+	snprintf(g_tell_to, sizeof(g_tell_to), "%s", name);
+	typing = true;
+	length = 0;
+	text[0] = 0;
+	keys_open();
 	g_tab_dirty = 1;
 }
 
 static void next_mode(int step)
 {
+	g_tell_to[0] = 0;
 	g_chat_mode = (g_chat_mode + step) % CHAT_MODES;
 	g_tab_dirty = 1;
 }

@@ -74,6 +74,11 @@ const char *ev_item_counted(long item, long count)
 	return name[0] && strcmp(name, "?") ? name : item_name((u16)item);
 }
 
+const char *dialog_zone_name(int zone)
+{
+	return name_in(&zone_names, (u16)zone);
+}
+
 void dialog_init(void)
 {
 	char path[64];

@@ -171,7 +171,6 @@ int spell_element(u16 spell)
 static void say(const char *line, u32 colour)
 {
 	hist_add(0, line, colour);
-	hud_log(line, colour);
 }
 
 /* each line of text, as the game's messages can hold more than one */

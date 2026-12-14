@@ -49,11 +49,13 @@
 #define ENTRY3 8
 /*
  * Slots of 4 KB, enough for 64 x 64 in 256 colours: SHOWN for the
- * characters, FX_SLOTS (six 64 x 64 cells of 16 colours) lent to the
- * effects (fx.c), and the last for the player's ghost: the pixels the
- * map hides, drawn every other one on top.
+ * characters (the last HUD_SLOTS of them the HUD's in the flat map, where
+ * characters are sprites), FX_SLOTS (six 64 x 64 cells of 16 colours)
+ * lent to the effects (fx.c), and the last for the player's ghost: the
+ * pixels the map hides, drawn every other one on top.
  */
 #define SHOWN 12
+#define HUD_SLOTS 3
 #define FX_SLOTS 3
 /* the OAM entries characters take, the nearest first: up to two each */
 #define CHAR_OAM (SHOWN * WIDEST)
@@ -855,6 +857,7 @@ void npc_draw(int x, int y, int zoom, bool remask)
 	struct npc *ghost_n = NULL;
 	bool three_d = map_is_3d();
 	int w = (SCREEN_WIDTH << 8) / zoom, h = (SCREEN_HEIGHT << 8) / zoom;
+	int most = three_d ? SHOWN : SHOWN - HUD_SLOTS;
 
 	view_x = x;
 	view_y = y;
@@ -862,19 +865,19 @@ void npc_draw(int x, int y, int zoom, bool remask)
 	if (fresh)
 		nadded = 0;
 	total = (show_listed ? nlisted : 0) + nadded;
-	/* the nearest SHOWN in view, nearest first */
+	/* the nearest in view, nearest first */
 	for (i = 0; i < total; i++) {
 		if (!in_view(nth(i), x, y, w, h))
 			continue;
 		for (j = nseen; j > 0; j--) {
 			if (nth(seen[j - 1])->depth <= nth(i)->depth)
 				break;
-			if (j < SHOWN)
+			if (j < most)
 				seen[j] = seen[j - 1];
 		}
-		if (j < SHOWN) {
+		if (j < most) {
 			seen[j] = i;
-			if (nseen < SHOWN)
+			if (nseen < most)
 				nseen++;
 		}
 	}
@@ -882,7 +885,7 @@ void npc_draw(int x, int y, int zoom, bool remask)
 	for (i = 0; i < SHOWN; i++) {
 		bool keep = false;
 
-		for (j = 0; j < nseen; j++)
+		for (j = 0; j < nseen && i < most; j++)
 			keep |= slots[i].used &&
 				nth(seen[j])->id == slots[i].id;
 		slots[i].used = keep;

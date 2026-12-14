@@ -48,6 +48,7 @@
 #include "npc.h"
 #include "page.h"
 #include "party.h"
+#include "radar.h"
 #include "ui_tabs.h"
 
 /* the zone the viewer shows offline, and its music */
@@ -89,7 +90,6 @@ static void setup_video(void)
 	vramSetBankH(VRAM_H_SUB_BG);
 	vramSetBankI(VRAM_I_SUB_BG_0x06208000);
 	page_init();
-	chat_init();
 }
 
 /*
@@ -158,7 +158,7 @@ static void watch(void)
 		return;
 	text[10] = (char)('0' + step / 10 % 10);
 	text[11] = (char)('0' + step % 10);
-	page_text(0, 0, text, 0xFFFFFFFFu, false);
+	page_text(0, 0, text, 0xFFFFFFFFu);
 }
 
 static void stop(const char *why)
@@ -664,15 +664,19 @@ static void open_zone(int zone)
 }
 
 /*
- * The sky's colours from Vana'diel's hour and weather: the server's
- * clock and weather online, the DS's clock and fine weather offline. A
- * Vana'diel hour is 144 Earth seconds.
+ * Earth seconds from Vana'diel's epoch: the server's clock online, the
+ * DS's offline. A Vana'diel hour is 144 of them.
  */
+static double vana_seconds(const struct xi_zone *z)
+{
+	return z ? z->vana_seconds + (double)(xi_ms() - z->vana_ms) / 1000.0 :
+		   (double)time(NULL);
+}
+
+/* the sky's colours from the hour and the weather, fine offline */
 static void sky_now(const struct xi_zone *z)
 {
-	double seconds =
-		z ? z->vana_seconds + (double)(xi_ms() - z->vana_ms) / 1000.0 :
-		    (double)time(NULL);
+	double seconds = vana_seconds(z);
 
 	map3d_weather((float)fmod(seconds / 144.0, 24.0), z ? z->weather : 0);
 }
@@ -694,33 +698,34 @@ static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 		      int room, const char *near)
 {
 	char line[PAGE_COLS + 1];
-	int y = TAB_Y;
+	int y = TAB_Y + 1;
 
+	page_frame(0, TAB_Y, PAGE_COLS, TAB_ROWS, false);
 	snprintf(line, sizeof(line), "%d fps, walk %d ms", fps, walk_ms);
-	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	page_text(y++, 1, line, 0xFFFFFFFFu);
 	snprintf(line, sizeof(line), "pixel %d %d  room %d", cx, cy, room);
-	page_text(y++, 0, line, 0xFFFFFFFFu, false);
-	page_text(y++, 0, near ? near : "", 0xFFFFFFFFu, false);
+	page_text(y++, 1, line, 0xFFFFFFFFu);
+	page_text(y++, 1, near ? near : "", 0xFFFFFFFFu);
 	snprintf(line, sizeof(line), "%s, %s, %d KB free", data_dir(),
 		 isDSiMode() ? "DSi" : "DS", largest_free_kb());
-	page_text(y++, 0, line, 0x9090A0FFu, false);
+	page_text(y++, 1, line, 0x9090A0FFu);
 	if (!z)
 		return;
 	snprintf(line, sizeof(line), "zone %u at %.1f %.1f %.1f", z->zone,
 		 (double)z->pos[0], (double)z->pos[1], (double)z->pos[2]);
-	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	page_text(y++, 1, line, 0xFFFFFFFFu);
 	snprintf(line, sizeof(line), "packets %lu, %lu unread",
 		 (unsigned long)z->received, (unsigned long)z->unreadable);
-	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	page_text(y++, 1, line, 0xFFFFFFFFu);
 	snprintf(line, sizeof(line), "recv failed %lu (%d)",
 		 (unsigned long)z->recv_failed, z->recv_error);
-	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	page_text(y++, 1, line, 0xFFFFFFFFu);
 	snprintf(line, sizeof(line), "not sent %lu (%d)",
 		 (unsigned long)z->not_sent, z->send_error);
-	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	page_text(y++, 1, line, 0xFFFFFFFFu);
 	snprintf(line, sizeof(line), "target %d, %d near, ev %lu",
 		 g_target, targets_near(z), (unsigned long)z->events);
-	page_text(y++, 0, line, 0xFFFFFFFFu, false);
+	page_text(y++, 1, line, 0xFFFFFFFFu);
 }
 
 static void no_row(int k, struct row *r)
@@ -733,17 +738,24 @@ static void no_row(int k, struct row *r)
 static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		     int walk_ms, int cx, int cy, int room, const char *near)
 {
-	const char *hint = "A fight or talk  L/R target  X menu";
+	const char *hint = "A act  L/R target  X menu";
+	/* an event's line is the top screen's; its questions are asked here */
+	bool asked = dialog_open() && !dialog_reading();
 
-	mapview_show(tab_shown() == TAB_MAP && !chat_typing() &&
-		     !dialog_open() && !death_open());
+	mapview_show(tab_shown() == TAB_MAP && !chat_typing() && !asked &&
+		     !death_open());
 	if (mapview_shown()) {
 		mapview_draw(zone, z ? z->pos : me, z);
 		return;
 	}
+	/* the keyboard has the whole screen */
+	if (chat_typing()) {
+		chat_draw();
+		return;
+	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
-	if (dialog_open() || death_open()) {
-		if (dialog_open())
+	if (asked || death_open()) {
+		if (asked)
 			dialog_draw();
 		else
 			death_draw();
@@ -768,10 +780,7 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		break;
 	}
 	party_draw(z);
-	if (chat_typing())
-		page_clear(chat_rows(), 24);
-	else
-		tabs_draw(hint);
+	tabs_draw(dialog_reading() ? "A next" : hint);
 }
 
 /* the name over entity i's head, NULL for none */
@@ -843,24 +852,31 @@ static void hud_online(const struct xi_zone *z, int layer)
 }
 
 /* the HUD with made-up values, to see it in the offline viewer */
-static void hud_sample(uint32_t held, int frames)
+static void hud_sample(int layer, int frames)
 {
-	static const char *const slots[4] = { "Cure", "Fire", "Provoke",
-					      "Berserk" };
-	static const bool ready[4] = { true, true, false, true };
-	static const char *const said[] = {
-		"Testone: Hello, Bastok!",
-		"(party) Brunhilde: Welcome to my shop.",
-		"(ls) Cid: The airship is ready.",
+	static const struct hud_slot slot[2][4] = {
+		{ { "Cure", HB_MAGIC, true },
+		  { "Fire", HB_MAGIC, true },
+		  { "Provoke", HB_ABILITY, false },
+		  { "Berserk", HB_ABILITY, true } },
+		{ { "Fast Blade", HB_SKILL, true },
+		  { "Potion", HB_ITEM, true },
+		  { NULL, HB_EMPTY, false },
+		  { "Pull", HB_MACRO, true } },
 	};
-	static const u8 kinds[] = { 0, 4, 5 };
+	static const char *const npc =
+		"Welcome to my shop. The airship is late, so stock is low.";
 
 	hud_cast("Cure II", frames % 120 * 100 / 120);
 	hud_label(0, "Brunhilde", 100, SCREEN_WIDTH / 2, 70);
-	hud_slots(held & (KEY_L | KEY_R) ? slots : NULL, ready,
-		  held & KEY_R);
-	if (frames % 180 == 1)
-		chat_line(kinds[frames / 180 % 3], said[frames / 180 % 3]);
+	hud_bar(slot, layer);
+	if (frames % 1800 == 1) {
+		hud_say("Brunhilde", npc);
+		chat_line(0, "Brunhilde: Welcome to my shop.");
+	} else if (frames % 1800 == 900) {
+		hud_say("Tell", "Cid>> The airship is ready.");
+		chat_line(3, "Cid>> The airship is ready.");
+	}
 }
 
 /* A step of the zoom toward its mark, a sixth of the way each frame. */
@@ -886,6 +902,7 @@ int main(void)
 	      me_yaw = 0;
 	uint64_t now = xi_ms(), before, second = now, walk_ms = 0;
 	float dt, went = 0;
+	char art[64];
 
 	setup_video();
 	hud_init();
@@ -893,6 +910,9 @@ int main(void)
 	if (!nitroFSInit(NULL))
 		stop("NitroFS did not start");
 	page_say("data in %s", data_dir());
+	snprintf(art, sizeof(art), "%s/ui.bin", data_dir());
+	page_art(art);
+	hud_art();
 	battle_init();
 	dialog_init();
 	crossbar_init();
@@ -979,13 +999,21 @@ int main(void)
 		down = keysDown();
 		if (down & KEY_TOUCH)
 			touchRead(&touch);
-		tabs_input(down, touch.px, touch.py);
+		/* an event or a Raise offer takes the screen from the keys */
+		if (chat_typing() && (dialog_open() || death_open()))
+			chat_close();
+		if (!chat_typing())
+			tabs_input(down, touch.px, touch.py);
+		/* the last row of the map's screen is still the tabs' */
+		if (mapview_shown() && down & KEY_TOUCH &&
+		    touch.py < SCREEN_HEIGHT - 8)
+			mapview_zoom();
 		down = dialog_input(down, touch.py);
 		if (!chat_typing() && !dialog_open())
 			down = death_input(down);
 		if (!chat_typing() && !dialog_open() && !death_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
-					  held, touch.py);
+					  held, touch.px, touch.py);
 		if (menu_open() || dialog_open() || death_open()) {
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 			down &= ~KEY_TOUCH;
@@ -997,7 +1025,7 @@ int main(void)
 		if (!chat_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
-		chat_input(z, down, touch.py);
+		chat_input(z, down, touch.px, touch.py);
 		if (z) {
 			if (down & KEY_START && !chat_typing())
 				xi_zone_logout(z);
@@ -1081,7 +1109,9 @@ int main(void)
 		if (z)
 			hud_online(z, layer);
 		else
-			hud_sample(held, frames);
+			hud_sample(layer, frames);
+		if (!(frames & 3) && (!z || z->logged_in))
+			radar_draw(z, z ? z->pos : me, zone, vana_seconds(z));
 		hud_draw();
 
 		frames++;

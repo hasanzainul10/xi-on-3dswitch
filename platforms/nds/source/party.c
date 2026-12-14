@@ -10,55 +10,86 @@
 #define WHITE 0xFFFFFFFFu
 #define GREY 0x9090A0FFu
 #define GOLD 0xFFD870FFu
-#define HP_GREEN 0x68D868FFu
-#define HP_RED 0xE85848FFu
-#define MP_BLUE 0x4890F8FFu
-#define TP_BLUE 0x60C0E8FFu
+/* a member not us nor targeted */
+#define OTHER 0x8CBEFFFFu
+#define HP_COLOUR 0xE8705AFFu
+#define MP_COLOUR 0x70D068FFu
+/* a low HP's number */
+#define HURT 0xFFE650FFu
+#define DYING 0xFF8C3CFFu
 
-struct shown {
+/* three cards across and two down, each this many characters */
+#define CARDS 6
+#define CARD_W 10
+#define CARD_H 3
+#define CARD_STEP 11
+
+struct card {
 	const char *name;
-	unsigned long hp, mp, tp;
+	unsigned long hp;
 	int hpp, mpp;
-	bool targeted;
+	bool us, targeted, away;
 };
 
 /*
- * One member on a row: "Name     HP [bar]  MP [bar] TP", the name
- * gold when targeted
+ * Card k: the name, then HP's bar and number, then MP's bar. The name is
+ * gold when targeted, grey when its owner is not in sight.
  */
-static void member_row(int row, const struct shown *m)
+static void draw_card(int k, const struct card *m)
 {
-	char text[PAGE_COLS + 1];
+	int x = k % 3 * CARD_STEP, y = PARTY_Y + k / 3 * CARD_H;
+	char text[CARD_W + 1];
 
-	snprintf(text, sizeof(text), "%-8.8s", m->name);
-	page_text(row, 0, text, m->targeted ? GOLD : WHITE, false);
+	page_card(x, y, CARD_W, CARD_H, m->targeted);
+	snprintf(text, sizeof(text), "%.*s", CARD_W - 2, m->name);
+	page_text(y, x + 1, text,
+		  m->targeted ? GOLD :
+		  m->away     ? GREY :
+		  m->us	      ? WHITE :
+				OTHER);
+	page_bar(y + 1, x + 1, 4, m->hpp, HP_COLOUR);
 	snprintf(text, sizeof(text), "%4lu", m->hp);
-	page_text(row, 9, text, WHITE, false);
-	page_bar(row, 13, 6, m->hpp, m->hpp > 25 ? HP_GREEN : HP_RED);
-	snprintf(text, sizeof(text), "%3lu", m->mp);
-	page_text(row, 20, text, WHITE, false);
-	page_bar(row, 23, 4, m->mpp, MP_BLUE);
-	snprintf(text, sizeof(text), "%4lu", m->tp);
-	page_text(row, 28, text, m->tp >= 1000 ? TP_BLUE : GREY, false);
+	page_text(y + 1, x + 5, text,
+		  m->hpp < 25 ? DYING :
+		  m->hpp < 50 ? HURT :
+				WHITE);
+	page_bar(y + 2, x + 1, 4, m->mpp, MP_COLOUR);
 }
 
 static void sample(void)
 {
-	static const struct shown made_up[] = {
-		{ "Testone", 1234, 456, 1500, 80, 50, false },
-		{ "Brunhilde", 980, 0, 300, 100, 0, true },
-		{ "Cid", 75, 210, 0, 12, 90, false },
+	static const struct card made_up[CARDS] = {
+		{ "Testone", 1234, 80, 50, true, false, false },
+		{ "Brunhilde", 980, 100, 0, false, true, false },
+		{ "Cid", 75, 12, 90, false, false, false },
+		{ "Ayame", 640, 45, 70, false, false, false },
+		{ "Volker", 1510, 100, 100, false, false, true },
+		{ "Naji", 402, 66, 20, false, false, false },
 	};
 	int i;
 
-	for (i = 0; i < 3; i++)
-		member_row(PARTY_Y + i, &made_up[i]);
+	for (i = 0; i < CARDS; i++)
+		draw_card(i, &made_up[i]);
+}
+
+/* a trust's party line may not give its index: it is found by its id */
+static bool in_sight(const struct xi_zone *z, const struct xi_member *p)
+{
+	int k;
+
+	if (p->index < XI_ENTITIES && z->entity[p->index].seen &&
+	    z->entity[p->index].id == p->id)
+		return true;
+	for (k = 0; k < XI_ENTITIES; k++)
+		if (z->entity[k].seen && z->entity[k].id == p->id)
+			return true;
+	return false;
 }
 
 void party_draw(const struct xi_zone *z)
 {
-	struct shown m = { 0 };
-	int row = PARTY_Y, i;
+	struct card m = { 0 };
+	int n = 0, i;
 
 	/* and the rows under it and over the hint, which nothing else clears */
 	page_clear(PARTY_Y, TAB_Y);
@@ -67,22 +98,20 @@ void party_draw(const struct xi_zone *z)
 		sample();
 		return;
 	}
-	/* us first: our HP, MP and TP are the zone's, our MP% the party's */
+	/* us first: our HP is the zone's, our MP% the party's */
 	m.name = "";
 	for (i = 0; i < z->login->ncharacters; i++)
 		if (z->login->characters[i].id == z->login->character)
 			m.name = z->login->characters[i].name;
 	m.hp = z->hp;
-	m.mp = z->mp;
-	m.tp = z->tp;
 	m.hpp = z->hpp;
-	m.mpp = 0;
+	m.us = true;
 	for (i = 0; i < z->nmembers; i++)
 		if (z->member[i].id == z->login->character)
 			m.mpp = z->member[i].mpp;
 	m.targeted = g_target >= 0 && g_target == z->self_index;
-	member_row(row++, &m);
-	for (i = 0; i < z->nmembers && row < PARTY_Y + PARTY_ROWS; i++) {
+	draw_card(n++, &m);
+	for (i = 0; i < z->nmembers && n < CARDS; i++) {
 		const struct xi_member *p = &z->member[i];
 
 		/* the first party alone: the alliance is on the Party tab */
@@ -90,11 +119,11 @@ void party_draw(const struct xi_zone *z)
 			continue;
 		m.name = p->name;
 		m.hp = p->hp;
-		m.mp = p->mp;
-		m.tp = p->tp;
 		m.hpp = p->hpp;
 		m.mpp = p->mpp;
+		m.us = false;
 		m.targeted = g_target >= 0 && p->index == g_target;
-		member_row(row++, &m);
+		m.away = !in_sight(z, p);
+		draw_card(n++, &m);
 	}
 }

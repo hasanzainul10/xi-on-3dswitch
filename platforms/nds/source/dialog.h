@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Talking to NPCs on the DS. An event the server begins runs its script
- * (3DS event.c and talk.c), and its lines and choices take the bottom
- * screen's tab while it runs: A goes on, the D-pad, A and touches pick a
- * choice, B cancels one. Cutscene cameras are left out, so the map holds
- * still. NPC lines outside events go to the log.
+ * (3DS event.c and talk.c). Its lines show in the top screen's talk window
+ * (hud.h), and A goes on. Its choices take the bottom screen's tab: the
+ * D-pad, A and touches pick one, B cancels. Cutscene cameras are left out,
+ * so the map holds still. NPC lines outside events show in the talk window
+ * and the log.
  */
 #ifndef XINDS_DIALOG_H
 #define XINDS_DIALOG_H
@@ -22,9 +23,11 @@ void dialog_zone(int zone);
 void dialog_poll(struct xi_zone *z);
 /* an event shows a line or asks something */
 bool dialog_open(void);
+/* it shows a line, which leaves the bottom screen's tab up */
+bool dialog_reading(void);
 /* the buttons while it does; returns down without those it took */
 uint32_t dialog_input(uint32_t down, int touch_y);
-/* the line or the choices, in place of the tab */
+/* the choices or the number asked for, in place of the tab */
 void dialog_draw(void);
 
 #endif

@@ -1,10 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The top screen's HUD, drawn as sprites over the map: names and the
- * target's HP over heads, the cast bar, the newest log lines and
- * the cross bar's four slots. Our own HP, MP and TP are the bottom
- * screen's (party.c). Colours are 0xRRGGBBAA, shown as the nearest of
- * the HUD's palette.
+ * The top screen's HUD, drawn as sprites over the map: names over heads,
+ * the cast bar, what is being said to us, the cross bar and the radar.
+ * Colours are 0xRRGGBBAA, shown as the nearest of the
+ * HUD's palette.
  */
 #ifndef XINDS_HUD_H
 #define XINDS_HUD_H
@@ -12,18 +11,58 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* bank G mapped as sprite memory, and the HUD's palette (OBJ 15) */
+/* the sprite memory and palettes, after the video banks are set */
 void hud_init(void);
+/* the window art's palette, again once it is read (frame.h) */
+void hud_art(void);
 /* the cast bar; what NULL hides it */
 void hud_cast(const char *what, int percent);
-/* a line at the bottom of the log, the older moving up; they fade */
-void hud_log(const char *line, uint32_t colour);
+
 /*
- * the cross bar's slots, up, left, right and down, under the cast bar:
- * at the left for L's, at the right (right true) for R's. names NULL
- * hides them. A slot not ready is grey.
+ * The talk window, across the foot and over the cross bar. A line said
+ * shows for some seconds, by NULL or "" for no speaker; more from the
+ * same speaker meanwhile follows it.
  */
-void hud_slots(const char *const names[4], const bool ready[4], bool right);
+void hud_say(const char *by, const char *text);
+/*
+ * An event's line, from its row skip on, which stays until the call with
+ * text NULL.
+ */
+void hud_event(const char *speaker, const char *text, int skip);
+/* how many rows of an event's line the window shows at once */
+#define HUD_TALK_ROWS 4
+
+/* one of the cross bar's slots; name NULL for an empty one */
+struct hud_slot {
+	const char *name;
+	uint8_t kind; /* hotbar.h's HB_ */
+	bool ready;
+};
+
+/*
+ * The cross bar: L's four slots and R's, each up, left, right and down.
+ * held 1 (L) or 2 (R) lights that side and lists its names above the
+ * bar.
+ */
+void hud_bar(const struct hud_slot slot[2][4], int held);
+
+/* the radar's dial: its middle and half sizes, in the radar's box */
+#define HUD_DIAL_X 32
+#define HUD_DIAL_Y 22
+#define HUD_DIAL_RX 28
+#define HUD_DIAL_RY 19
+
+/* a mark on the dial: a letter, or a dot for letter 0 */
+struct hud_mark {
+	uint8_t x, y;
+	char letter;
+	uint32_t colour;
+};
+
+/* the radar, with the time and the map's square under its dial */
+void hud_radar(const struct hud_mark *mark, int n, const char *time,
+	       const char *square);
+
 /* how many names show over heads at once */
 #define HUD_LABELS 8
 /*
@@ -33,7 +72,7 @@ void hud_slots(const char *const names[4], const bool ready[4], bool right);
 void hud_label(int k, const char *name, int hpp, int x, int y);
 /* the HUD's OAM entries, once a frame after npc_draw() */
 void hud_draw(void);
-/* the lines changed since the last vertical blank, into VRAM */
+/* what changed since the last vertical blank, into VRAM */
 void hud_vblank(void);
 
 #endif

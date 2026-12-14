@@ -50,19 +50,17 @@ uint32_t death_input(uint32_t down)
 
 void death_draw(void)
 {
-	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	if (g_res_prompt) {
-		page_text(TAB_Y, 0, g_res_prompt == 1 ? "Raise" : "Tractor",
-			  GOLD, false);
-		page_text(TAB_Y + 2, 0,
+		page_window(g_res_prompt == 1 ? "Raise" : "Tractor", NULL);
+		page_text(TAB_Y + 2, 1,
 			  g_res_prompt == 1 ? "Accept revival?" :
 					      "Accept Tractor?",
-			  WHITE, false);
+			  WHITE);
 		page_keys("A yes  B no");
 		return;
 	}
-	page_text(TAB_Y, 0, "Defeated", GOLD, false);
-	page_wrap(TAB_Y + 2, TAB_ROWS - 2, 0,
+	page_window("Defeated", NULL);
+	page_wrap(TAB_Y + 2, TAB_ROWS - 3, 0,
 		  "You were defeated. Return to your home point, or wait "
 		  "for someone to raise you.",
 		  WHITE);

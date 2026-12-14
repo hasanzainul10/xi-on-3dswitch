@@ -19,6 +19,11 @@
 #define WHITE 0xFFFFFFFFu
 #define GREY 0x9090A0FFu
 #define WORN 0xA0D8FFFFu
+#define GOLD 0xFFD870FFu
+/* the first page's grid: two squares across, each this many characters */
+#define GRID_W (PAGE_COLS / 2)
+#define GRID_H 3
+#define GRID_Y (TAB_Y + 1)
 
 enum {
 	PAGE_TOP,
@@ -200,9 +205,6 @@ static void menu_row(int k, struct row *r)
 	const struct xi_item *it;
 
 	switch (page) {
-	case PAGE_TOP:
-		snprintf(r->left, sizeof(r->left), "%s", page_name[k + 1]);
-		return;
 	case PAGE_OPTIONS:
 		if (k >= OPTION_NAMES) {
 			snprintf(r->left, sizeof(r->left), "Names: %s",
@@ -404,8 +406,32 @@ static struct hb_slot menu_slot(int k)
 	return s;
 }
 
+/* the first page's square under a touch, or -1 */
+static int square_at(int px, int py)
+{
+	int k;
+
+	if (py < GRID_Y * 8)
+		return -1;
+	k = (py - GRID_Y * 8) / (GRID_H * 8) * 2 + px / (GRID_W * 8);
+	return k < LISTED ? k : -1;
+}
+
+/* the D-pad over the squares, round at each edge */
+static void square_move(uint32_t down, int *c)
+{
+	int column = *c % 2, rows = (LISTED - column + 1) / 2;
+
+	if (down & KEY_UP)
+		*c = (*c / 2 + rows - 1) % rows * 2 + column;
+	if (down & KEY_DOWN)
+		*c = (*c / 2 + 1) % rows * 2 + column;
+	if (down & (KEY_LEFT | KEY_RIGHT) && (*c ^ 1) < LISTED)
+		*c ^= 1;
+}
+
 uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
-		    int touch_y)
+		    int touch_x, int touch_y)
 {
 	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_UP |
 			      KEY_DOWN | KEY_LEFT | KEY_RIGHT;
@@ -424,7 +450,8 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	count();
 	c = cursor();
 	if (down & KEY_TOUCH) {
-		k = page_row_at(touch_y, n, *first());
+		k = page == PAGE_TOP ? square_at(touch_x, touch_y) :
+				       page_row_at(touch_y, n, *first());
 		/* a touch picks a row, and a second on it chooses it */
 		if (k >= 0 && open && k == *c &&
 		    (z || page == PAGE_TOP || page == PAGE_OPTIONS)) {
@@ -457,7 +484,10 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		return down & ~mine;
 	}
 	k = *c;
-	list_move(down, n, PAGE_ROWS, c, first());
+	if (page == PAGE_TOP)
+		square_move(down, c);
+	else
+		list_move(down, n, PAGE_ROWS, c, first());
 	if (*c != k)
 		sound_play(SOUND_MOVE);
 	if (down & KEY_B) {
@@ -473,8 +503,8 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 
 static void stat_line(int row, int col, const char *label, const char *v)
 {
-	page_text(row, col, label, GREY, false);
-	page_text(row, col + 14 - (int)strlen(v), v, WHITE, false);
+	page_text(row, col, label, GREY);
+	page_text(row, col + 14 - (int)strlen(v), v, WHITE);
 }
 
 /* Status: our jobs, HP, MP and TP, attack and defence, the 7 stats */
@@ -492,18 +522,18 @@ static void draw_status(void)
 		  "B back");
 	snprintf(v, sizeof(v), "%lu/%ld", (unsigned long)zone->hp,
 		 (long)s->hp_max);
-	stat_line(TAB_Y + 2, 0, "HP", v);
+	stat_line(TAB_Y + 2, 1, "HP", v);
 	snprintf(v, sizeof(v), "%lu/%ld", (unsigned long)zone->mp,
 		 (long)s->mp_max);
-	stat_line(TAB_Y + 3, 0, "MP", v);
+	stat_line(TAB_Y + 3, 1, "MP", v);
 	snprintf(v, sizeof(v), "%lu", (unsigned long)zone->tp);
-	stat_line(TAB_Y + 4, 0, "TP", v);
+	stat_line(TAB_Y + 4, 1, "TP", v);
 	snprintf(v, sizeof(v), "%d", s->attack);
-	stat_line(TAB_Y + 6, 0, "Attack", v);
+	stat_line(TAB_Y + 6, 1, "Attack", v);
 	snprintf(v, sizeof(v), "%d", s->defence);
-	stat_line(TAB_Y + 7, 0, "Defence", v);
+	stat_line(TAB_Y + 7, 1, "Defence", v);
 	snprintf(v, sizeof(v), "%lu", (unsigned long)zone->bag[0][0].count);
-	stat_line(TAB_Y + 9, 0, "Gil", v);
+	stat_line(TAB_Y + 9, 1, "Gil", v);
 	for (i = 0; i < 7; i++) {
 		snprintf(v, sizeof(v), s->bonus[i] ? "%u%+d" : "%u", s->base[i],
 			 s->bonus[i]);
@@ -528,13 +558,35 @@ static const char *keys_of(void)
 	return "A on target  Y on you  B back";
 }
 
+/* the first page: its pages as squares, the one at lit highlighted */
+static void draw_squares(int lit)
+{
+	int k;
+
+	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
+	page_text(TAB_Y, 1, "Main Menu", GOLD);
+	for (k = 0; k < LISTED; k++) {
+		int x = k % 2 * GRID_W, y = GRID_Y + k / 2 * GRID_H;
+		const char *name = page_name[k + 1];
+
+		page_frame(x, y, GRID_W, GRID_H, k == lit);
+		page_text(y + 1, x + (GRID_W - (int)strlen(name)) / 2, name,
+			  k == lit ? GOLD : WHITE);
+	}
+}
+
 void menu_draw(void)
 {
 	char title[32], corner[24] = "";
 
 	if (!open) {
-		page_list("Menu", NULL, LISTED, -1, 0, menu_row, NULL,
-			  "X or a touch opens");
+		draw_squares(-1);
+		page_keys("X or a touch opens");
+		return;
+	}
+	if (page == PAGE_TOP) {
+		draw_squares(*cursor());
+		page_keys(keys_of());
 		return;
 	}
 	if (page != PAGE_TOP && page != PAGE_OPTIONS && !zone) {

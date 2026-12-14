@@ -1,24 +1,31 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * The HUD (hud.h). Each piece is a box of text and bars up to 32
- * pixels high, kept as 4-bit tiles in RAM and copied into bank G when
- * it changes. A box shows as a row of sprites of one shape. Behind each
- * sprite is a panel of the same shape, half see-through over the map,
- * all made of one block of solid tiles.
+ * The HUD (hud.h). Each piece is a box of text and shapes, kept as 4-bit
+ * tiles in RAM and copied into sprite memory when it changes. A box shows
+ * as a row of sprites of one shape. Behind the cast bar and the list of
+ * names is a panel, half see-through over the map.
  *
- * Text and panels use OBJ palette 15, the cross's (main.c), whose white
- * is entry 1 here as well. Characters are drawn at priority 1, so the
- * HUD at 0 is in front of them.
+ * Bank G holds most boxes. The talk window and the radar are too big for
+ * it and take the character slots of bank E from BIG_SLOT, which npc.c
+ * leaves free. Framed boxes use the window art's palette at OBJ 14, the
+ * rest OBJ 15. Characters are drawn at priority 1, so the HUD at 0 is in
+ * front of them.
  */
 #include <stdio.h>
 #include <string.h>
 
 #include <nds.h>
 
+#include "../../3ds/hotbar.h"
+#include "frame.h"
 #include "hud.h"
 #include "page.h"
 
 #define PAL 15
+#define FRAME_PAL 14
+/* bank E's character slots from here on, 4 KB each (npc.c) */
+#define BIG_SLOT 9
+#define E_GFX (SPRITE_GFX + BIG_SLOT * 2048)
 /* bank G, after bank E's 64 KB of character slots */
 #define G_GFX (SPRITE_GFX + 0x10000 / 2)
 /* the solid block a panel is made of: 64 x 32 in entry PANEL */
@@ -34,8 +41,10 @@
  */
 #define LABEL_BAR 40
 #define LABEL_GAP 10
-/* how long a log line stays on the top screen */
-#define LOG_MS 8000
+/* how long each window of a line said stays up */
+#define SAY_MS 8000
+/* a character a column, inside the talk window's edges */
+#define TALK_COLS (PAGE_COLS - 2)
 
 enum colour {
 	CLEAR,
@@ -74,24 +83,22 @@ static const u16 palette[16] = {
 	RGB15(2, 3, 6),
 };
 
+/* in the order they are drawn, each in front of the next */
 enum box_id {
+	TALK,
 	CAST,
-	LOG,
-	SLOT_UP,
-	SLOT_LEFT,
-	SLOT_RIGHT,
-	SLOT_DOWN,
+	NAMES,
+	SLOT, /* L's up, left, right and down, then R's */
+	RADAR = SLOT + 8,
 	LABEL,
 	BOXES = LABEL + HUD_LABELS
 };
 
-#define LOGS 4
-
 struct box {
 	int16_t x, y;
-	uint16_t w; /* in pixels, a multiple of 64 */
-	uint8_t h; /* up to 32 */
+	uint16_t w; /* in pixels, a multiple of sw */
 	uint8_t sw, sh; /* its sprites' shape */
+	uint8_t pal;
 	uint16_t used; /* how far from the left anything is drawn */
 	bool shown, dirty;
 	u16 *gfx;
@@ -99,26 +106,51 @@ struct box {
 };
 
 static struct box boxes[BOXES];
+
+/* the radar at the left of the foot, L's slots and R's at the right */
+#define SLOTS_Y 144
+#define SLOTS_L 128
+#define SLOTS_R 200
+/* a slot's box, dx and dy from its side's left and SLOTS_Y */
+#define SLOT_AT(x, dx, dy) { (x) + (dx), SLOTS_Y + (dy), 16, 16, 16, PAL }
+
 static const struct {
 	int16_t x, y;
 	uint16_t w;
-	uint8_t h;
+	uint8_t sw, sh, pal;
 } places[BOXES] = {
-	[CAST] = { 64, 128, 128, 8 },
-	[LOG] = { 0, SCREEN_HEIGHT - 8 * LOGS - 1, 256, 8 * LOGS },
-	/* L's cross bar, under the cast bar at the left; R's is to the right */
-	[SLOT_UP] = { 36, 138, 64, 8 },
-	[SLOT_LEFT] = { 2, 147, 64, 8 },
-	[SLOT_RIGHT] = { 70, 147, 64, 8 },
-	[SLOT_DOWN] = { 36, 156, 64, 8 },
-	[LABEL... BOXES - 1] = { 0, 0, 128, 16 },
+	[TALK] = { 0, 128, 256, 64, 64, FRAME_PAL },
+	[CAST] = { 64, 130, 128, 32, 8, PAL },
+	[NAMES] = { 128, SLOTS_Y - 48, 128, 64, 32, PAL },
+	[SLOT + 0] = SLOT_AT(SLOTS_L, 16, 0),
+	[SLOT + 1] = SLOT_AT(SLOTS_L, 0, 16),
+	[SLOT + 2] = SLOT_AT(SLOTS_L, 32, 16),
+	[SLOT + 3] = SLOT_AT(SLOTS_L, 16, 32),
+	[SLOT + 4] = SLOT_AT(SLOTS_R, 16, 0),
+	[SLOT + 5] = SLOT_AT(SLOTS_R, 0, 16),
+	[SLOT + 6] = SLOT_AT(SLOTS_R, 32, 16),
+	[SLOT + 7] = SLOT_AT(SLOTS_R, 16, 32),
+	[RADAR] = { 0, 128, 64, 64, 64, PAL },
+	[LABEL... BOXES - 1] = { 0, 0, 128, 32, 16, PAL },
 };
-/* every box's tiles, as many as its places[] size takes */
-static u16 tiles[(128 * 8 + 256 * 32 + 4 * 64 * 8 + HUD_LABELS * 128 * 16) / 4];
+/* the RAM copies, a half word each four pixels */
+#define BIG_TILES ((256 * 64 + 64 * 64) / 4)
+#define SMALL_TILES \
+	((128 * 8 + 128 * 32 + 8 * 16 * 16 + HUD_LABELS * 128 * 16) / 4)
+static u16 tiles[BIG_TILES + SMALL_TILES];
 
-static char log_text[LOGS][PAGE_COLS + 1];
-static u8 log_colour[LOGS];
-static uint64_t log_at[LOGS];
+/* what the talk window holds: an event's line, or what was said last */
+static struct {
+	char by[32], text[600];
+	uint64_t at;
+	int page;
+} said;
+static struct {
+	char by[32], text[400];
+	int skip;
+	bool on;
+} event;
+static bool talk_changed;
 
 static int nearest(uint32_t c)
 {
@@ -139,6 +171,15 @@ static int nearest(uint32_t c)
 	return best;
 }
 
+void hud_art(void)
+{
+	const u16 *art = frame_palette();
+	int i;
+
+	for (i = 1; i < 16; i++)
+		SPRITE_PALETTE[FRAME_PAL * 16 + i] = art[i];
+}
+
 void hud_init(void)
 {
 	/*
@@ -146,28 +187,31 @@ void hud_init(void)
 	 * display's blending is the effects' (fx.c)
 	 */
 	u16 even = PANEL | PANEL << 8, odd = PANEL << 4 | PANEL << 12;
-	u16 *gfx = BOXES_GFX, *t = tiles;
+	u16 *gfx = BOXES_GFX, *big = E_GFX, *t = tiles;
 	int i;
 
 	vramSetBankG(VRAM_G_MAIN_SPRITE_0x06410000);
 	for (i = 0; i < 16; i++)
 		SPRITE_PALETTE[PAL * 16 + i] = palette[i];
+	hud_art();
 	/* two u16 a tile's row of 8 pixels, the rows in turn */
 	for (i = 0; i < 64 * 32 / 4; i++)
 		PANEL_GFX[i] = (i / 2) & 1 ? odd : even;
 	for (i = 0; i < BOXES; i++) {
 		struct box *b = &boxes[i];
+		int size = places[i].w * places[i].sh / 4;
+		u16 **from = i == TALK || i == RADAR ? &big : &gfx;
 
 		b->x = places[i].x;
 		b->y = places[i].y;
 		b->w = places[i].w;
-		b->h = places[i].h;
-		b->sw = b->h > 16 ? 64 : 32;
-		b->sh = b->h > 16 ? 32 : b->h > 8 ? 16 : 8;
-		b->gfx = gfx;
+		b->sw = places[i].sw;
+		b->sh = places[i].sh;
+		b->pal = places[i].pal;
+		b->gfx = *from;
 		b->tiles = t;
-		gfx += b->w * b->sh / 4;
-		t += b->w * b->sh / 4;
+		*from += size;
+		t += size;
 	}
 }
 
@@ -225,91 +269,307 @@ static void box_bar(struct box *b, int px, int py, int w, int percent,
 
 void hud_cast(const char *what, int percent)
 {
+	static char was[32];
+	static int was_percent = -1;
 	struct box *b = &boxes[CAST];
 
 	b->shown = what;
-	if (!what)
+	if (!what ||
+	    (percent == was_percent && !strncmp(was, what, sizeof(was) - 1)))
 		return;
+	strncpy(was, what, sizeof(was) - 1);
+	was_percent = percent;
 	box_clear(b);
 	box_text(b, 0, 0, what, WHITE);
 	box_bar(b, 72, 0, 54, percent, GOLD);
 }
 
-/* one line of the log's, at most the box's width */
-static void log_push(const char *text, int n, uint32_t colour)
+/* text with a dark edge, to read on the map with no panel behind */
+static void box_edged(struct box *b, int px, int py, const char *s, int colour)
 {
-	memmove(log_text, log_text[1], sizeof(log_text[0]) * (LOGS - 1));
-	memmove(log_colour, log_colour + 1, LOGS - 1);
-	memmove(log_at, log_at + 1, sizeof(log_at[0]) * (LOGS - 1));
-	snprintf(log_text[LOGS - 1], sizeof(log_text[0]), "%.*s", n, text);
-	log_colour[LOGS - 1] = nearest(colour);
-	log_at[LOGS - 1] = xi_ms();
+	box_text(b, px - 1, py, s, BAR_BACK);
+	box_text(b, px + 1, py, s, BAR_BACK);
+	box_text(b, px, py - 1, s, BAR_BACK);
+	box_text(b, px, py + 1, s, BAR_BACK);
+	box_text(b, px, py, s, colour);
 }
 
-void hud_log(const char *line, uint32_t colour)
+/* the box filled with the window art */
+static void box_frame(struct box *b)
 {
-	struct box *b = &boxes[LOG];
-	int width = b->w / 8, n, cut, i;
+	int across = b->w / 8, down = b->sh / 8;
+	int wide = b->sw / 8, x, y;
 
-	/* a long line is broken at spaces, as the bottom screen's log is */
-	while (*line) {
-		n = strlen(line);
-		cut = n;
-		if (n > width) {
-			for (cut = width; cut > width / 2 && line[cut] != ' ';
-			     cut--)
-				;
-			if (line[cut] != ' ')
-				cut = width;
+	for (y = 0; y < down; y++)
+		for (x = 0; x < across; x++) {
+			int tile = x / wide * wide * down + y * wide + x % wide;
+			int piece = frame_piece(x, y, across, down, 0);
+
+			memcpy(b->tiles + tile * 16, frame_tiles() + piece * 16,
+			       32);
 		}
-		log_push(line, cut, colour);
-		line += cut;
-		while (*line == ' ')
-			line++;
-	}
-	box_clear(b);
-	for (i = 0; i < LOGS; i++)
-		box_text(b, 0, 8 * i, log_text[i], log_colour[i]);
+	b->used = b->w;
+	b->dirty = true;
 }
 
-/* the log's lines past LOG_MS emptied, the box hidden once all are */
-static void log_fade(void)
+void hud_say(const char *by, const char *text)
 {
-	struct box *b = &boxes[LOG];
 	uint64_t now = xi_ms();
-	bool any = false, gone = false;
-	int i;
+	bool more = said.text[0] && now - said.at < SAY_MS &&
+		    !strcmp(said.by, by ? by : "");
+	size_t n = more ? strlen(said.text) : 0;
 
-	for (i = 0; i < LOGS; i++) {
-		if (log_text[i][0] && now - log_at[i] >= LOG_MS) {
-			log_text[i][0] = 0;
-			gone = true;
-		}
-		any |= log_text[i][0];
+	if (n + strlen(text) + 2 > sizeof(said.text)) {
+		more = false;
+		n = 0;
 	}
-	if (gone) {
-		box_clear(b);
-		for (i = 0; i < LOGS; i++)
-			box_text(b, 0, 8 * i, log_text[i], log_colour[i]);
-	}
-	b->shown = any;
+	snprintf(said.by, sizeof(said.by), "%s", by ? by : "");
+	snprintf(said.text + n, sizeof(said.text) - n, "%s%s", more ? "\n" : "",
+		 text);
+	if (!more)
+		said.page = 0;
+	said.at = now;
+	talk_changed = true;
 }
 
-void hud_slots(const char *const names[4], const bool ready[4], bool right)
+void hud_event(const char *speaker, const char *text, int skip)
 {
+	if (!text) {
+		talk_changed |= event.on;
+		event.on = false;
+		return;
+	}
+	if (!speaker)
+		speaker = "";
+	if (event.on && event.skip == skip && !strcmp(event.by, speaker) &&
+	    !strncmp(event.text, text, sizeof(event.text) - 1))
+		return;
+	snprintf(event.by, sizeof(event.by), "%s", speaker);
+	snprintf(event.text, sizeof(event.text), "%s", text);
+	event.skip = skip;
+	event.on = true;
+	talk_changed = true;
+}
+
+/* the speaker and the rows from skip on; returns the rows in all */
+static int talk_draw(const char *by, const char *text, int skip)
+{
+	struct box *b = &boxes[TALK];
+	char line[PAGE_COLS + 1];
+	int row = 0;
+
+	box_frame(b);
+	box_text(b, 8, 6, by, FRAME_GOLD);
+	while (*text) {
+		text = page_line(text, line);
+		if (row >= skip && row < skip + HUD_TALK_ROWS)
+			box_text(b, 8, 18 + 10 * (row - skip), line,
+				 FRAME_WHITE);
+		row++;
+	}
+	return row;
+}
+
+/*
+ * An event's line while it has one, else what was said, a window of rows
+ * at a time.
+ */
+static void talk_update(void)
+{
+	struct box *b = &boxes[TALK];
+	int page = said.text[0] ? (int)((xi_ms() - said.at) / SAY_MS) : 0;
+
+	if (event.on) {
+		if (talk_changed)
+			talk_draw(event.by, event.text, event.skip);
+		b->shown = true;
+	} else if (!said.text[0]) {
+		b->shown = false;
+	} else if (talk_changed || page != said.page) {
+		said.page = page;
+		b->shown = talk_draw(said.by, said.text, page * HUD_TALK_ROWS) >
+			   page * HUD_TALK_ROWS;
+		if (!b->shown)
+			said.text[0] = 0;
+	}
+	talk_changed = false;
+}
+
+/* a slot: its kind's colour, two letters of its name, a border */
+static void draw_slot(struct box *b, const struct hud_slot *s, bool lit)
+{
+	static const u8 kinds[HB_KINDS] = { CLEAR, BLUE,  ORANGE, PURPLE,
+					    RED,   GREEN, CYAN };
+	char two[3];
+	int x, y;
+
+	box_clear(b);
+	for (y = 0; y < 16; y++)
+		for (x = 0; x < 16; x++) {
+			bool edge = !x || !y || x == 15 || y == 15;
+			int fill = !s->name ? ((x + y) & 1 ? PANEL : CLEAR) :
+				   !s->ready || s->kind >= HB_KINDS ?
+					      BAR_BACK :
+					      kinds[s->kind];
+
+			put_pixel(b, x, y, edge ? (lit ? GOLD : GREY) : fill);
+		}
+	if (!s->name)
+		return;
+	snprintf(two, sizeof(two), "%.2s", s->name);
+	box_text(b, 0, 4, two, s->ready ? WHITE : GREY);
+}
+
+/* what a slot last showed; a zero kind and no name before the first */
+struct shown_slot {
+	char name[14];
+	uint8_t kind;
+	bool ready, lit, drawn;
+};
+
+/* whether the slot no longer shows s, which is noted */
+static bool slot_changed(struct shown_slot *was, const struct hud_slot *s,
+			 bool lit)
+{
+	const char *name = s->name ? s->name : "";
+
+	if (was->drawn && was->kind == s->kind && was->ready == s->ready &&
+	    was->lit == lit && !strncmp(was->name, name, sizeof(was->name) - 1))
+		return false;
+	strncpy(was->name, name, sizeof(was->name) - 1);
+	was->kind = s->kind;
+	was->ready = s->ready;
+	was->lit = lit;
+	was->drawn = true;
+	return true;
+}
+
+void hud_bar(const struct hud_slot slot[2][4], int held)
+{
+	static const char button[4] = { 'X', 'Y', 'A', 'B' };
+	static struct shown_slot was[8], listed[4];
+	struct box *names = &boxes[NAMES];
+	bool changed = false;
+	char name[16];
+	int side, k;
+
+	for (side = 0; side < 2; side++)
+		for (k = 0; k < 4; k++) {
+			const struct hud_slot *s = &slot[side][k];
+			int i = side * 4 + k;
+			bool lit = held == side + 1;
+
+			boxes[SLOT + i].shown = true;
+			if (slot_changed(&was[i], s, lit))
+				draw_slot(&boxes[SLOT + i], s, lit);
+		}
+	names->shown = held;
+	if (!held) {
+		memset(listed, 0, sizeof(listed));
+		return;
+	}
+	for (k = 0; k < 4; k++)
+		changed |= slot_changed(&listed[k], &slot[held - 1][k], false);
+	if (!changed)
+		return;
+	box_clear(names);
+	for (k = 0; k < 4; k++) {
+		const struct hud_slot *s = &slot[held - 1][k];
+		char letter[2] = { button[k], 0 };
+
+		box_text(names, 4, 8 * k, letter, GOLD);
+		snprintf(name, sizeof(name), "%.13s", s->name ? s->name : "-");
+		box_text(names, 20, 8 * k, name, s->ready ? WHITE : GREY);
+	}
+	/* the panel behind spans the box */
+	names->used = names->w;
+}
+
+/* the dial: a dithered ellipse with a rim */
+static void draw_dial(struct box *b)
+{
+	const int rx = HUD_DIAL_RX, ry = HUD_DIAL_RY;
+	int x, y;
+
+	for (y = -ry; y <= ry; y++)
+		for (x = -rx; x <= rx; x++) {
+			int d = x * x * ry * ry + y * y * rx * rx;
+			int all = rx * rx * ry * ry;
+			int c;
+
+			if (d > all)
+				continue;
+			c = d > all - all / 8 ? GREY :
+			    (x + y) & 1	      ? PANEL :
+						CLEAR;
+			put_pixel(b, HUD_DIAL_X + x, HUD_DIAL_Y + y, c);
+		}
+}
+
+/* whether the radar no longer shows these, which are noted */
+static bool radar_changed(const struct hud_mark *mark, int n, const char *time,
+			  const char *square)
+{
+	static struct hud_mark was[64];
+	static char words[32];
+	static int count = -1;
+	char now[32];
+	bool same;
 	int i;
 
-	for (i = 0; i < 4; i++) {
-		struct box *b = &boxes[SLOT_UP + i];
+	snprintf(now, sizeof(now), "%s %s", time, square);
+	same = n == count && !strcmp(words, now);
+	for (i = 0; same && i < n; i++)
+		same = was[i].x == mark[i].x && was[i].y == mark[i].y &&
+		       was[i].letter == mark[i].letter &&
+		       was[i].colour == mark[i].colour;
+	if (same)
+		return false;
+	count = n <= 64 ? n : -1;
+	if (count > 0)
+		memcpy(was, mark, n * sizeof(*mark));
+	strcpy(words, now);
+	return true;
+}
 
-		b->shown = names;
-		if (!names)
-			continue;
-		b->x = places[SLOT_UP + i].x + (right ? SCREEN_WIDTH / 2 : 0);
+void hud_radar(const struct hud_mark *mark, int n, const char *time,
+	       const char *square)
+{
+	/* the dial alone, drawn the first time and copied after */
+	static u16 dial[64 * 64 / 4];
+	static bool drawn;
+	struct box *b = &boxes[RADAR];
+	int i, x, y;
+
+	b->shown = true;
+	if (!radar_changed(mark, n, time, square))
+		return;
+	if (!drawn) {
 		box_clear(b);
-		box_text(b, 0, 0, names[i] ? names[i] : "-",
-			 ready[i] ? WHITE : GREY);
+		draw_dial(b);
+		memcpy(dial, b->tiles, sizeof(dial));
+		drawn = true;
 	}
+	memcpy(b->tiles, dial, sizeof(dial));
+	b->dirty = true;
+	for (i = 0; i < n; i++) {
+		const struct hud_mark *m = &mark[i];
+
+		if (m->letter) {
+			char letter[2] = { m->letter, 0 };
+
+			box_edged(b, m->x - 4, m->y - 4, letter,
+				  nearest(m->colour));
+			continue;
+		}
+		for (y = -1; y <= 1; y++)
+			for (x = -1; x <= 1; x++)
+				put_pixel(b, m->x + x, m->y + y,
+					  nearest(m->colour));
+	}
+	box_edged(b, (b->w - 8 * (int)strlen(time)) / 2, 45, time, WHITE);
+	box_edged(b, (b->w - 8 * (int)strlen(square)) / 2, 55, square, GOLD);
+	b->used = b->w;
 }
 
 void hud_label(int k, const char *name, int hpp, int x, int y)
@@ -347,35 +607,50 @@ void hud_label(int k, const char *name, int hpp, int x, int y)
 
 static SpriteSize shape(const struct box *b)
 {
-	return b->sh == 32 ? SpriteSize_64x32 :
-	       b->sh == 16 ? SpriteSize_32x16 :
-			     SpriteSize_32x8;
+	switch (b->sh) {
+	case 64:
+		return SpriteSize_64x64;
+	case 32:
+		return SpriteSize_64x32;
+	case 8:
+		return SpriteSize_32x8;
+	default:
+		return b->sw == 16 ? SpriteSize_16x16 : SpriteSize_32x16;
+	}
 }
 
-static int put(int j, int x, int y, SpriteSize size, u16 *gfx)
+static int put(int j, int x, int y, SpriteSize size, int pal, u16 *gfx)
 {
 	if (j > LAST_OAM)
 		return j;
-	oamSet(&oamMain, j, x, y, 0, PAL, size, SpriteColorFormat_16Color,
-	       gfx, -1, false, false, false, false, false);
+	oamSet(&oamMain, j, x, y, 0, pal, size, SpriteColorFormat_16Color, gfx,
+	       -1, false, false, false, false, false);
 	return j + 1;
+}
+
+/* the talk window covers the foot, where these are */
+static bool under_talk(int i)
+{
+	return boxes[TALK].shown && i >= SLOT && i <= RADAR;
 }
 
 void hud_draw(void)
 {
 	int i, k, j = FIRST_OAM, pass;
 
-	log_fade();
-	/* text first, as the lower entry shows in front */
+	talk_update();
+	/* text first, as the lower entry shows in front; then the panels */
 	for (pass = 0; pass < 2; pass++) {
 		for (i = 0; i < BOXES; i++) {
 			struct box *b = &boxes[i];
 			int n = (b->used + b->sw - 1) / b->sw;
 
-			if (!b->shown || (pass && i >= LABEL))
+			if (!b->shown || under_talk(i) ||
+			    (pass && i != CAST && i != NAMES))
 				continue;
 			for (k = 0; k < n; k++)
 				j = put(j, b->x + b->sw * k, b->y, shape(b),
+					pass ? PAL : b->pal,
 					pass ? PANEL_GFX :
 					       b->gfx + k * b->sw * b->sh / 4);
 		}

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Us and our party on the bottom screen, as the 3DS shows them: each
- * one's name, HP, MP and TP, with bars, at the top (page.h's PARTY_Y).
+ * one's name, HP and MP, with bars, at the top (page.h's PARTY_Y).
  */
 #ifndef XINDS_PARTY_H
 #define XINDS_PARTY_H

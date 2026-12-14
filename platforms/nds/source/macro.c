@@ -35,7 +35,6 @@ static void bad(const char *fmt, const char *what)
 
 	snprintf(text, sizeof(text), fmt, what);
 	hist_add(0, text, BAD_COLOUR);
-	hud_log(text, BAD_COLOUR);
 }
 
 void macro_start(const struct hotbar *h, int m)

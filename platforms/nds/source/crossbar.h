@@ -22,7 +22,10 @@ int crossbar_slot(int layer, uint32_t down);
 void crossbar_set(int layer, int k, struct hb_slot s);
 /* the slot used: its command on the target */
 void crossbar_use(struct xi_zone *z, int layer, int k);
-/* the layer's four slots on the HUD (hud_slots()), or none for 0 */
-void crossbar_draw(const struct xi_zone *z, int layer);
+/*
+ * The slots of L's and R's layers on the HUD (hud_bar()), each frame;
+ * held 1 (L) or 2 (R) is the button down, 0 neither. z is NULL offline.
+ */
+void crossbar_draw(const struct xi_zone *z, int held);
 
 #endif

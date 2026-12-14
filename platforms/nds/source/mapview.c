@@ -11,7 +11,6 @@
 #include "../../3ds/gmap.h"
 #include "../../3ds/net/xinet.h"
 #include "../../3ds/target.h"
-#include "chat.h"
 #include "data.h"
 #include "lz11.h"
 #include "map.h"
@@ -31,9 +30,11 @@
 
 static bool shown;
 static int bg;
-/* the map in VRAM, and the first of its rows that shows */
+/* how many screen pixels a map pixel takes, each way */
+static int zoom = 2;
+/* the map in VRAM, and the column and row of it at the screen's corner */
 static const struct game_map *loaded;
-static int top = -1;
+static int left, top = -1;
 /* the palette's nearest to white, black, red and blue */
 static u8 white, black, red, blue;
 static u16 colours[256];
@@ -65,10 +66,6 @@ void mapview_show(bool on)
 	}
 	videoSetModeSub(MODE_0_2D);
 	page_init();
-	chat_init();
-	/* Y on the map opens the keyboard before the map gives way */
-	if (chat_typing())
-		keyboardShow();
 	g_tab_dirty = 1;
 }
 
@@ -88,6 +85,13 @@ static u8 nearest(int r, int g, int b)
 		    distance(colours[best], r, g, b))
 			best = i;
 	return (u8)best;
+}
+
+void mapview_zoom(void)
+{
+	zoom = zoom == 2 ? 1 : 2;
+	loaded = NULL;
+	g_tab_dirty = 1;
 }
 
 /* the rows decoded, a row at a time, those that show copied to VRAM */
@@ -110,11 +114,19 @@ static void copy16(u16 *to, const void *from, int halfwords)
 static uint8_t *next_row(void *ctx, size_t *len)
 {
 	struct rows *r = ctx;
+	int y = r->row - 1 - top;
 
-	if (r->row > top && r->row <= top + ROWS)
-		copy16(r->vram + (r->row - 1 - top) * SIDE / 2, r->line,
-		       SIDE / 2);
-	if (r->row++ >= top + ROWS) {
+	if (y >= 0 && y < ROWS / zoom) {
+		u8 wide[SIDE];
+		int i;
+
+		for (i = 0; i < SIDE; i++)
+			wide[i] = r->line[left + i / zoom];
+		for (i = 0; i < zoom; i++)
+			copy16(r->vram + (y * zoom + i) * SIDE / 2, wide,
+			       SIDE / 2);
+	}
+	if (r->row++ >= top + ROWS / zoom) {
 		*len = 0;
 		return NULL;
 	}
@@ -122,8 +134,11 @@ static uint8_t *next_row(void *ctx, size_t *len)
 	return r->line;
 }
 
-/* map m's rows from first into VRAM: false when it cannot be read */
-static bool load(const struct game_map *m, int first)
+/*
+ * Map m into VRAM from its column left and row top: false when it cannot
+ * be read
+ */
+static bool load(const struct game_map *m)
 {
 	static struct rows r;
 	char path[64];
@@ -153,7 +168,6 @@ static bool load(const struct game_map *m, int first)
 		black = nearest(0, 0, 0);
 		red = nearest(31, 6, 6);
 		blue = nearest(8, 16, 31);
-		top = first;
 		r.row = 0;
 		r.vram = bgGetGfxPtr(bg);
 		ok = !lz11_decode_to(buf + HEAD, size - HEAD, next_row, &r);
@@ -219,20 +233,29 @@ static void mark_at(int sx, int sy, u8 c, bool ring)
 	nmarks++;
 }
 
-/* a dot of colour c ringed in black at the map's texel (512 square) */
+/* the screen pixel of the map's texel (512 square) x, y */
+static void on_screen(float x, float y, int *sx, int *sy)
+{
+	*sx = ((int)x / 2 - left) * zoom;
+	*sy = ((int)y / 2 - top) * zoom;
+}
+
+/* a dot of colour c ringed in black at the place p */
 static void mark(const struct game_map *m, const float p[3], u8 c)
 {
 	float tx, ty;
+	int sx, sy;
 
 	gmap_texel(m, p, &tx, &ty);
-	mark_at((int)tx / 2, (int)ty / 2 - top, c, true);
+	on_screen(tx, ty, &sx, &sy);
+	mark_at(sx, sy, c, true);
 }
 
 /* A line from our dot the way the camera looks. */
 static void mark_look(const struct game_map *m, const float p[3])
 {
 	float right[2], ahead[2], q[3], x0, y0, x1, y1, len;
-	int d;
+	int sx, sy, d;
 
 	map_ground(right, ahead);
 	q[0] = p[0] + ahead[0] * 16;
@@ -245,9 +268,10 @@ static void mark_look(const struct game_map *m, const float p[3])
 	len = sqrtf(x1 * x1 + y1 * y1);
 	if (len < 0.01f)
 		return;
+	on_screen(x0, y0, &sx, &sy);
 	for (d = LOOK_FROM; d <= LOOK_TO; d++)
-		mark_at((int)(x0 / 2 + x1 / len * d),
-			(int)(y0 / 2 + y1 / len * d) - top, black, false);
+		mark_at(sx + (int)lroundf(x1 / len * d),
+			sy + (int)lroundf(y1 / len * d), black, false);
 }
 
 /* text in the console's font, white on black, at pixel x, y */
@@ -272,7 +296,7 @@ void mapview_draw(int zone, const float *me, const struct xi_zone *z)
 	const struct game_map *m;
 	char line[PAGE_COLS + 1];
 	float mx, my;
-	int first, i;
+	int want_left, want_top, across, down, i;
 
 	if (!shown)
 		return;
@@ -285,16 +309,29 @@ void mapview_draw(int zone, const float *me, const struct xi_zone *z)
 		top = 0;
 		return;
 	}
-	first = (SIDE - ROWS) / 2;
+	/* the part that shows, round us and inside the map */
+	across = SIDE / zoom;
+	down = ROWS / zoom;
+	want_left = (SIDE - across) / 2;
+	want_top = (SIDE - down) / 2;
 	if (me) {
 		gmap_texel(m, me, &mx, &my);
-		first = (int)my / 2 - ROWS / 2;
+		want_left = (int)mx / 2 - across / 2;
+		want_top = (int)my / 2 - down / 2;
 	}
-	first = first < 0 ? 0 : first > SIDE - ROWS ? SIDE - ROWS : first;
-	/* rows come again only for a map or a step of a quarter screen */
-	if (m != loaded || abs(first - top) >= ROWS / 4) {
+	want_left = want_left < 0	      ? 0 :
+		    want_left > SIDE - across ? SIDE - across :
+						want_left;
+	want_top = want_top < 0		  ? 0 :
+		   want_top > SIDE - down ? SIDE - down :
+					    want_top;
+	/* it is read again only for another map or a step across the screen */
+	if (m != loaded || abs(want_left - left) >= across / 6 ||
+	    abs(want_top - top) >= down / 6) {
 		nmarks = 0;
-		if (!load(m, first)) {
+		left = want_left;
+		top = want_top;
+		if (!load(m)) {
 			loaded = NULL;
 			return;
 		}
@@ -319,6 +356,6 @@ void mapview_draw(int zone, const float *me, const struct xi_zone *z)
 	if (me)
 		gmap_square(m, me, line, sizeof(line));
 	snprintf(line + strlen(line), sizeof(line) - strlen(line),
-		 "%sSELECT: next tab", line[0] ? "  " : "");
+		 "%sSELECT: tab  Touch: zoom", line[0] ? " " : "");
 	text(0, ROWS - 8, line);
 }

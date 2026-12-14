@@ -24,10 +24,7 @@
 /* polygon ids: a sprite's, and the see-through copy's, which must differ */
 #define SPRITE_ID 3
 #define GHOST_ID 4
-#define COMPASS_ID 5
 #define SKY_ID 6
-/* the compass's half length, pixels */
-#define COMPASS_SIZE 10
 /* a cell's side (yalms), and the lists it sees at most */
 #define CELL_YALMS 8
 #define SIGHT_MOST 256
@@ -1209,38 +1206,6 @@ static void unproject(int x, int y, int32_t depth, int32_t out[3])
 	out[2] = -depth * 256;
 }
 
-/* A north arrow in the top screen's corner, turned with the camera. */
-static void compass(void)
-{
-	/* north on the screen, along the ground */
-	int nx = -axes12[2] * COMPASS_SIZE / 4096;
-	int ny = -axes12[8] * COMPASS_SIZE / 4096;
-	int x = SCREEN_WIDTH - COMPASS_SIZE - 4, y = COMPASS_SIZE + 4;
-	int32_t at[3];
-
-	/* just past the nearest the camera sees, so in front of everything */
-	unproject(x, y, NEAR + 1, at);
-	glLoadIdentity();
-	glTranslatef32(at[0], at[1], at[2]);
-	/* 16 pixels there, in yalms (f32), as a vertex's unit */
-	glScalef32((NEAR + 1) * 4096 / FOCAL, (NEAR + 1) * 4096 / FOCAL,
-		   inttof32(1));
-	GFX_POLY_FORMAT = POLY_ALPHA(31) | POLY_CULL_NONE | POLY_ID(COMPASS_ID);
-	GFX_TEX_FORMAT = 0;
-	glBegin(GL_TRIANGLES);
-	/* the north half red, the south half white */
-	glColor3b(255, 60, 40);
-	glVertex3v16(nx * 256, -ny * 256, 0);
-	glVertex3v16(-ny / 3 * 256, -nx / 3 * 256, 0);
-	glVertex3v16(ny / 3 * 256, nx / 3 * 256, 0);
-	glColor3b(240, 240, 240);
-	glVertex3v16(-nx * 256, ny * 256, 0);
-	glVertex3v16(-ny / 3 * 256, -nx / 3 * 256, 0);
-	glVertex3v16(ny / 3 * 256, nx / 3 * 256, 0);
-	glEnd();
-	glLoadIdentity();
-}
-
 /* A corner of the sky at screen pixel (x, y), a vertex's unit 32 pixels. */
 static void sky_corner(int x, int y, unsigned int rgb)
 {
@@ -1281,7 +1246,6 @@ void map3d_flush(void)
 	if (on && !behind) {
 		int polys, verts;
 
-		compass();
 		draw_sky();
 		draw_map();
 		polys = GFX_POLYGON_RAM_USAGE;

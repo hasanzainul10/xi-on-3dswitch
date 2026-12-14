@@ -12,13 +12,13 @@
 #include "../../3ds/talk.h"
 #include "data.h"
 #include "dialog.h"
+#include "hud.h"
 #include "page.h"
 #include "reserve.h"
 #include "sound.h"
 
 #define WHITE 0xFFFFFFFFu
 #define GOLD 0xFFD870FFu
-#define TEXT_ROWS (TAB_ROWS - 2)
 
 static struct xi_zone *zone;
 static struct names zone_names;
@@ -26,7 +26,7 @@ static struct far_names item_one, item_many;
 static u32 events_seen, talks_seen;
 /* the choice at the cursor, and the first shown */
 static int at, top;
-/* the line's first row shown, for one longer than the tab */
+/* the line's first row shown, for one longer than the talk window */
 static int skip;
 /* how many, while an event asks for a number */
 static long number;
@@ -103,6 +103,7 @@ static void talks(struct xi_zone *z)
 		char *c;
 
 		talk_line(t, by, sizeof(by), text, sizeof(text));
+		hud_say(by, text);
 		snprintf(line, sizeof(line), "%s%s%s", by, by[0] ? ": " : "",
 			 text);
 		for (c = line; *c; c++)
@@ -173,6 +174,11 @@ void dialog_poll(struct xi_zone *z)
 		g_tab_dirty = 1;
 	}
 	talks(z);
+	if (ev_state() == EV_TEXT)
+		hud_event(ev_speaker() ? ev_name_of(ev_speaker()) : "",
+			  ev_text(), skip);
+	else
+		hud_event(NULL, NULL, 0);
 }
 
 bool dialog_open(void)
@@ -180,6 +186,11 @@ bool dialog_open(void)
 	int s = ev_state();
 
 	return zone && s != EV_OFF && s != EV_RUN;
+}
+
+bool dialog_reading(void)
+{
+	return dialog_open() && ev_state() == EV_TEXT;
 }
 
 static void pick(int k)
@@ -203,8 +214,8 @@ uint32_t dialog_input(uint32_t down, int touch_y)
 	switch (ev_state()) {
 	case EV_TEXT:
 		if (down & KEY_A &&
-		    page_wrap(0, 0, 0, ev_text(), WHITE) > skip + TEXT_ROWS)
-			skip += TEXT_ROWS;
+		    page_wrap(0, 0, 0, ev_text(), WHITE) > skip + HUD_TALK_ROWS)
+			skip += HUD_TALK_ROWS;
 		else if (down & (KEY_A | KEY_B))
 			ev_next();
 		break;
@@ -269,26 +280,19 @@ void dialog_draw(void)
 
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	switch (ev_state()) {
-	case EV_TEXT:
-		page_text(TAB_Y, 0,
-			  ev_speaker() ? ev_name_of(ev_speaker()) : "", GOLD,
-			  false);
-		page_wrap(TAB_Y + 2, TEXT_ROWS, skip, ev_text(), WHITE);
-		page_keys("A next");
-		break;
 	case EV_ASK:
 		question = ev_choice(&list, &n, &start);
 		page_list(question && question[0] ? question : "Choose", NULL,
 			  n, at, top, choice_row, NULL, "A choose  B cancel");
 		break;
 	case EV_NUMBER:
-		page_text(TAB_Y, 0, "How many?", GOLD, false);
+		page_text(TAB_Y, 0, "How many?", GOLD);
 		snprintf(line, sizeof(line), "< %ld >", number);
-		page_text(TAB_Y + 3, 12, line, WHITE, false);
+		page_text(TAB_Y + 3, 12, line, WHITE);
 		page_keys("Up/Down 1  Left/Right 10  A give  B none");
 		break;
 	case EV_STRING:
-		page_text(TAB_Y, 0, "The event asks for text.", GOLD, false);
+		page_text(TAB_Y, 0, "The event asks for text.", GOLD);
 		page_keys("A or B answers nothing");
 		break;
 	}

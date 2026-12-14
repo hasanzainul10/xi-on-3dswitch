@@ -55,7 +55,6 @@ void crossbar_use(struct xi_zone *z, int layer, int k)
 		snprintf(line, sizeof(line), "You have no %s.",
 			 item_name(s->id));
 		hist_add(0, line, BAD_COLOUR);
-		hud_log(line, BAD_COLOUR);
 		break;
 	case XBAR_MACRO:
 		macro_start(&bar, s->id);
@@ -63,23 +62,29 @@ void crossbar_use(struct xi_zone *z, int layer, int k)
 	}
 }
 
-void crossbar_draw(const struct xi_zone *z, int layer)
+void crossbar_draw(const struct xi_zone *z, int held)
 {
-	const char *names[4];
-	bool ready[4] = { false };
-	u32 wait;
-	int i;
+	static struct hud_slot slot[2][4];
+	static unsigned int calls;
+	static int was_held = -1;
+	int side, k;
 
-	if (!layer) {
-		hud_slots(NULL, ready, false);
+	/* what is ready is asked a few times a second */
+	if (held == was_held && calls++ % 8) {
+		hud_bar((const struct hud_slot(*)[4])slot, held);
 		return;
 	}
-	for (i = 0; i < 4; i++) {
-		const struct hb_slot *s =
-			hb_slot(&bar, layer - 1, shown_slot[i]);
+	was_held = held;
+	for (side = 0; side < 2; side++)
+		for (k = 0; k < 4; k++) {
+			const struct hb_slot *s =
+				hb_slot(&bar, side, shown_slot[k]);
+			u32 wait;
 
-		names[i] = s->kind ? xbar_name(&bar, s) : NULL;
-		ready[i] = z && s->kind && xbar_ready(z, &bar, s, &wait);
-	}
-	hud_slots(names, ready, layer == 2);
+			slot[side][k] = (struct hud_slot){
+				s->kind ? xbar_name(&bar, s) : NULL, s->kind,
+				z && s->kind && xbar_ready(z, &bar, s, &wait)
+			};
+		}
+	hud_bar((const struct hud_slot(*)[4])slot, held);
 }

@@ -91,6 +91,11 @@ EMOTES, HOLD = 2984, 2988
 # which play fh0 to fhd; the race file keeps the cast, fh0. The rod files
 # are one a skeleton, ROD_STEP apart, in ROD_GROUP's order.
 CRAFT = ('rx0', 'rx1')
+# a ranged shot: drawing the weapon, holding the aim and letting go, for
+# guns and crossbows (gu), boomerangs and thrown things (na, whose two
+# let go as na2 and na3) and bows (yu)
+SHOOT = ('gu0', 'gu1', 'gu2', 'na0', 'na1', 'na2', 'na3', 'yu0', 'yu1',
+         'yu2')
 ROD, ROD_STEP = 38604, 96
 ROD_GROUP = {1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 4, 7: 5, 8: 6}
 CLASSES = 16
@@ -502,6 +507,8 @@ def own_motions(files, client, race):
             out[name] = layers
     for k, layers in enumerate(logout_motions(files, base_number)):
         out[f'lo{k}'] = layers
+    for name in SHOOT:
+        out[name] = [_motion(base, f'{name}{layer}') for layer in (0, 1)]
     for name in CRAFT:
         out[name] = [_motion(base, f'{name}{layer}') for layer in (0, 1)]
     out.update(extra_motions(files, client, race))

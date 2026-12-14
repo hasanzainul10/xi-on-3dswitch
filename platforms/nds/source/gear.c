@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Characters put together from tools/gearpack_nds.py's layers: a file
- * for each race, slot and model, and in battle one for each kind too,
- * its pieces put down far to near. The files are kept whole,
+ * for each race, slot and model, and in battle or shooting one for each
+ * kind or class too, its pieces put down far to near. The files are kept whole,
  * and a missing one is remembered as missing, so
  * a look without its layers costs one look at the card.
  */
@@ -19,9 +19,15 @@
 #include "pak.h"
 #include "motion.h"
 
-/* the face and the five armour slots, then the weapons of the two hands */
+/*
+ * The face and the five armour slots, then the weapons of the two hands,
+ * or shooting the ranged one in the first of their places
+ */
 #define BODY 6
 #define SLOTS 8
+#define RANGED_SLOT 8
+/* a cached file's kind: a battle kind, or this and a ranged class */
+#define SHOT_KEY 240
 #define RACES 8
 /* the files kept: a DSi has 16 MB, a DS 4 */
 #define CACHED_DSI 256
@@ -124,25 +130,45 @@ static bool sane(const uint8_t *d, long len)
 	       (uint32_t)len;
 }
 
-int gear_kind(int race, uint16_t main)
+/* A byte a model, one table a race, read when first asked for. */
+struct table {
+	uint8_t *data[RACES + 1];
+	size_t size[RACES + 1];
+	bool read[RACES + 1];
+};
+
+/* The model's byte of the race's table at format, or -1. */
+static int table_byte(struct table *t, const char *format, int race,
+		      uint16_t model)
 {
-	static uint8_t *kinds[RACES + 1];
-	static size_t sizes[RACES + 1];
-	static bool read[RACES + 1];
-	uint16_t model = main & 0xfff;
 	char path[96];
 
 	if (race < 1 || race > RACES)
 		return -1;
-	if (!read[race]) {
-		read[race] = true;
-		snprintf(path, sizeof(path), "%s/battle/%d.xk", data_dir(),
-			 race);
-		kinds[race] = card_read(path, &sizes[race]);
+	if (!t->read[race]) {
+		t->read[race] = true;
+		snprintf(path, sizeof(path), format, data_dir(), race);
+		t->data[race] = card_read(path, &t->size[race]);
 	}
-	if (!kinds[race] || model >= sizes[race])
+	model &= 0xfff;
+	if (!t->data[race] || model >= t->size[race])
 		return -1;
-	return kinds[race][model];
+	return t->data[race][model];
+}
+
+int gear_kind(int race, uint16_t main)
+{
+	static struct table kinds;
+
+	return table_byte(&kinds, "%s/battle/%d.xk", race, main);
+}
+
+int gear_shot(int race, uint16_t ranged)
+{
+	static struct table classes;
+	int c = table_byte(&classes, "%s/g/%d/shot.tab", race, ranged);
+
+	return c < 0 ? 0 : c;
 }
 
 static void load(struct file *f)
@@ -150,7 +176,9 @@ static void load(struct file *f)
 	char path[96], kind[8] = "";
 	size_t len = 0;
 
-	if (f->kind)
+	if (f->kind > SHOT_KEY)
+		snprintf(kind, sizeof(kind), ".s%u", f->kind - SHOT_KEY);
+	else if (f->kind)
 		snprintf(kind, sizeof(kind), ".k%u", f->kind);
 	snprintf(path, sizeof(path), "%s/g/%d/%d/%d%s.bin", data_dir(), f->race,
 		 f->slot, f->model, kind);
@@ -203,6 +231,14 @@ static int model_of(const struct gear_look *look, int slot)
 	return slot ? look->armour[slot - 1] & 0xFFF : look->face;
 }
 
+/* The slot whose file a set's place s holds, -1 for none. */
+static int slot_at(const struct gear_look *look, int s)
+{
+	if (!look->shot || s < BODY)
+		return s;
+	return s == BODY ? RANGED_SLOT : -1;
+}
+
 void gear_frame(void)
 {
 	load_until = 0;
@@ -220,8 +256,10 @@ bool gear_may_load(void)
 static bool same_look(const struct gear_look *a, const struct gear_look *b)
 {
 	return a->race == b->race && a->face == b->face && a->kind == b->kind &&
+	       a->shot == b->shot &&
 	       !memcmp(a->armour, b->armour, sizeof(a->armour)) &&
-	       (!a->kind || !memcmp(a->weapon, b->weapon, sizeof(a->weapon)));
+	       ((!a->kind && !a->shot) ||
+		!memcmp(a->weapon, b->weapon, sizeof(a->weapon)));
 }
 
 static void let_go(struct set *t)
@@ -276,13 +314,19 @@ static struct set *set_of(const struct gear_look *look)
 	}
 	t->used = ++ticks;
 	for (s = 0; s < SLOTS && !t->full; s++) {
+		int slot = slot_at(look, s);
 		struct file *f;
 
-		/* out of battle no weapon shows, and a hand may be empty */
-		if (t->files[s] ||
-		    (s >= BODY && (!look->kind || !model_of(look, s))))
+		/*
+		 * out of battle and not shooting no weapon shows, and a
+		 * hand may be empty
+		 */
+		if (t->files[s] || slot < 0 ||
+		    (s >= BODY &&
+		     ((!look->kind && !look->shot) || !model_of(look, slot))))
 			continue;
-		f = file_of(look->race, s, model_of(look, s), look->kind);
+		f = file_of(look->race, slot, model_of(look, slot),
+			    look->shot ? SHOT_KEY + look->shot : look->kind);
 		if (!f || (!f->data && s < BODY))
 			return NULL;
 		if (!f->data)

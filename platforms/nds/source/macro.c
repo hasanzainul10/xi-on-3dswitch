@@ -13,6 +13,7 @@
 #include "../../3ds/items.h"
 #include "../../3ds/target.h"
 #include "../../3ds/xbar.h"
+#include "battle.h"
 #include "chat.h"
 #include "hud.h"
 #include "macro.h"
@@ -273,6 +274,11 @@ static u32 do_line(struct xi_zone *z, const char *text)
 		if (t >= 0)
 			g_target = t;
 		target_fight(z, z->pos, NAN, !g_engaged);
+		break;
+	case HB_RANGED:
+		if (t >= 0)
+			g_target = t;
+		battle_shoot(z);
 		break;
 	case HB_ATTACKOFF:
 		if (g_engaged)

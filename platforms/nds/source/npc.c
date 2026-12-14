@@ -783,9 +783,10 @@ void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
 	if (look) {
 		n->look = *look;
 		n->dressed = gear_ready(&n->look);
-		/* out of the battle stance while its layers are read */
-		if (!n->dressed && n->look.kind) {
+		/* out of the stance while its layers are read */
+		if (!n->dressed && (n->look.kind || n->look.shot)) {
 			n->look.kind = 0;
+			n->look.shot = 0;
 			n->dressed = gear_ready(&n->look);
 		}
 	}

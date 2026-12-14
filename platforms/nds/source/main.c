@@ -352,7 +352,8 @@ static int standing(int status)
 
 /*
  * Fighting, a character is drawn from the battle layers of its main
- * hand's kind, with its weapons; else from its still layers.
+ * hand's kind, with its weapons; shooting, from those of its ranged
+ * weapon's class; else from its still layers.
  */
 static void take_stance(struct gear_look *look, int motion)
 {
@@ -363,6 +364,9 @@ static void take_stance(struct gear_look *look, int motion)
 	if (motion == MOTION_BATTLE || motion >= MOTION_ATTACK0)
 		kind = gear_kind(look->race, look->weapon[0]);
 	look->kind = kind > 0 ? (uint8_t)kind : 0;
+	look->shot = 0;
+	if (motion >= MOTION_DRAW && motion <= MOTION_SHOT)
+		look->shot = (uint8_t)gear_shot(look->race, look->weapon[2]);
 }
 
 /*
@@ -431,6 +435,7 @@ static struct gear_look *look_of(const struct xi_entity *e,
 		look->armour[i] = e->look[i + 1];
 	look->weapon[0] = e->look[6];
 	look->weapon[1] = e->look[7];
+	look->weapon[2] = e->look[8];
 	return look;
 }
 
@@ -481,6 +486,7 @@ static struct gear_look *our_look(const struct xi_zone *z,
 		look->armour[i] = from[i + 1];
 	look->weapon[0] = from[6];
 	look->weapon[1] = from[7];
+	look->weapon[2] = from[8];
 	{
 		static struct gear_look was;
 

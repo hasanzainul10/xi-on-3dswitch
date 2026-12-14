@@ -18,6 +18,10 @@ enum {
 	MOTION_DEAD,
 	MOTION_CAST,
 	MOTION_REST,
+	/* a ranged shot: the weapon drawn, the aim held, the shot let go */
+	MOTION_DRAW,
+	MOTION_AIM,
+	MOTION_SHOT,
 	/* the three swings, played once each */
 	MOTION_ATTACK0,
 	MOTION_ATTACK1,

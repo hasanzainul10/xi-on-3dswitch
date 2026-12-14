@@ -2,7 +2,7 @@
 from them.
 
   py -3.12 tools/gearpack_nds.py <game folder> <parts file> <out folder>
-      [--image <FFXiMain>] [--jobs N] [--battle]
+      [--image <FFXiMain>] [--jobs N] [--battle | --shot]
 
 <parts file> has a line a part: its race, slot (0 the face to 8 the
 ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
@@ -23,8 +23,15 @@ what it plays:
   <out>/g/<race>/<slot>/<model>.k<kind>.bin  BATTLE, as a main hand of
       that battle kind (tools/gear3ds.py battle_kind) holds them: with
       --battle, for every kind a part of armour, a main weapon for its
-      own, an off-hand one for the one-handed kinds. Ranged weapons have
-      none: they show only while shooting.
+      own, an off-hand one for the one-handed kinds.
+  <out>/g/<race>/<slot>/<model>.s<class>.bin  SHOT, shooting a ranged
+      weapon of that class (SHOTS): with --shot, for every class a part
+      of armour, a ranged weapon for its own. Its motions are lg0
+      (drawing it), lg1 (aiming) and lg2 (letting go), whatever the
+      game names them for the class.
+  <out>/g/<race>/shot.tab  with --shot, a byte a ranged model: its
+      class, or 0 when it cannot be shot. Model 0 is a thrown thing with
+      no weapon worn.
 
 A file, little-endian:
   "XNG2", how many motions (u8, a pad byte), the classes this model hides
@@ -68,6 +75,13 @@ STILL = (('idl', 1), ('wlk', 8), ('run', 8), ('ded', 4), ('cor', 1),
          ('si2', 3), ('lo0', 3), ('lo1', 1), ('lo2', 3))
 BATTLE = (('btl', 2), ('at0', 4), ('at1', 4), ('at2', 4))
 KINDS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 127)
+# a ranged weapon's class, byte 14 of its info chunk, and the game's
+# motions for it: gun or crossbow, boomerang, thrown and bow. The other
+# classes are instruments and the like, which do not shoot.
+SHOTS = {3: ('gu0', 'gu1', 'gu2'), 4: ('na0', 'na1', 'na2'),
+         5: ('na0', 'na1', 'na3'), 6: ('yu0', 'yu1', 'yu2')}
+SHOT = (('lg0', 3), ('lg1', 2), ('lg2', 4))
+THROWN = 5
 # the kinds with a hand free for the off-hand: sword, dagger, katana, and
 # axe or club
 ONE_HANDED = (1, 3, 7, 127)
@@ -89,6 +103,24 @@ def needed(path):
             for slot, model in zip(ARMOUR, models):
                 out.add((race, slot, model & 0xfff))
     return sorted(out)
+
+
+def shot_classes(files, client, race):
+    """Each ranged model's class in SHOTS, 0 for none, model 0 first.
+    """
+    models = sum(count for _, count in client.gear[race - 1][RANGED])
+    out = bytearray(models)
+    out[0] = THROWN
+    for model in range(1, models):
+        number = client.gear_file(race, RANGED, model)
+        path = files.path(number) if number else None
+        if not path or not os.path.exists(path):
+            continue
+        data = gearsprites_nds.char3ds.read(path)
+        for at, _, typ, _ in gear3ds.xidat.chunks(data):
+            if typ == 0x45 and data[at + 16 + 14] in SHOTS:
+                out[model] = data[at + 16 + 14]
+    return bytes(out)
 
 
 def views_of(args, race, slot, model, motion, count):
@@ -126,16 +158,19 @@ def piece_bytes(cls, img, at, depth, colours):
 
 def draw(job):
     """A (race, slot, model)'s file bytes for its motions, as a main
-    hand of battle kind holds them; None for a part the game lacks."""
+    hand of battle kind holds them; None for a part the game lacks. A
+    motion is its name in the file, its frames and, when the game calls
+    it something else, the game's name.
+    """
     game, image, race, slot, model, motions, kind = job
     args = sprite_nds.parse_args([game, '--race', str(race), '--look',
                                   '1,0,0,0,0,0,0,0,0', '--image', image])
     args.kind = kind
     parts, heads, hides = [], [], 0
-    for name, count in motions:
+    for name, count, *game_name in motions:
         try:
-            views, frames, ms = views_of(args, race, slot, model, name,
-                                         count)
+            views, frames, ms = views_of(args, race, slot, model,
+                                         (game_name or [name])[0], count)
         except SystemExit:
             parts.append(({}, [], 0))
             heads.append((name, 0, 0))
@@ -209,10 +244,30 @@ def main():
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
     ap.add_argument('--battle', action='store_true',
                     help='draw the battle motions, a file a weapon kind')
+    ap.add_argument('--shot', action='store_true',
+                    help='draw the ranged shot, a file a weapon class')
     args = ap.parse_args()
     todo = []
     kinds_of = {}
+    classes_of = {}
     for race, slot, model in needed(args.looks):
+        if args.shot:
+            if slot in (MAIN, SUB):
+                continue
+            if race not in classes_of:
+                classes_of[race] = shot_classes(
+                    xifiles.Files(args.game), xifiles.Client(args.image),
+                    race)
+            classes = classes_of[race]
+            if slot == RANGED:
+                own = [c for c in classes[model:model + 1] if c]
+            else:
+                own = list(SHOTS)
+            todo += [(race, slot, model,
+                      tuple((n, count, game) for (n, count), game in
+                            zip(SHOT, SHOTS[c])), c, f'.s{c}')
+                     for c in own]
+            continue
         if not args.battle:
             if slot not in WEAPONS:
                 todo.append((race, slot, model, STILL, None, ''))
@@ -229,6 +284,11 @@ def main():
         else:
             own = ONE_HANDED if slot == SUB else KINDS
         todo += [(race, slot, model, BATTLE, k, f'.k{k}') for k in own]
+    for race, classes in classes_of.items():
+        os.makedirs(os.path.join(args.out, 'g', str(race)), exist_ok=True)
+        with open(os.path.join(args.out, 'g', str(race), 'shot.tab'),
+                  'wb') as f:
+            f.write(classes)
     jobs = [(args.game, args.image, race, slot, model, motions, kind)
             for race, slot, model, motions, kind, tail in todo
             if not os.path.exists(path_of(args.out, race, slot, model,

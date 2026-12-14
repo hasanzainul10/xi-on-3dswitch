@@ -27,6 +27,14 @@
 #define TAP_MS 200
 /* how long a swing plays */
 #define SWING_MS 700
+/* a ranged shot's drawing, one cycle of its held aim, and letting go */
+#define DRAW_MS 600
+#define AIM_MS 1500
+#define SHOT_MS 900
+/* an aim ends by itself after this, if the server never says */
+#define AIM_MOST_MS 20000
+/* the start of a begun shot's action arg, "ca"; "sp" ends it early */
+#define SHOT_BEGUN 0x6163
 /*
  * A player's melee swing heard as it lands; the hit's own sounds come
  * with its recorded effect
@@ -204,7 +212,8 @@ static void say_message(const struct xi_basic *b, char *text)
 	say_lines(text);
 }
 
-static void swing(uint32_t id)
+/* id plays motion from now on; a negative motion stops what it plays */
+static void play(uint32_t id, int motion)
 {
 	static int next;
 	int i, k = -1;
@@ -214,9 +223,14 @@ static void swing(uint32_t id)
 			k = i;
 	if (k < 0)
 		k = next++ % SWINGS;
+	if (motion < 0) {
+		if (swings[k].id == id)
+			swings[k].id = 0;
+		return;
+	}
 	swings[k].id = id;
 	swings[k].from = xi_ms();
-	swings[k].motion = MOTION_ATTACK0 + (int)(xi_ms() / 7 % 3);
+	swings[k].motion = motion;
 }
 
 int battle_motion(uint32_t id, uint16_t *phase)
@@ -225,13 +239,31 @@ int battle_motion(uint32_t id, uint16_t *phase)
 	int i;
 
 	for (i = 0; i < SWINGS; i++) {
+		uint64_t t, ms = SWING_MS;
+
 		if (swings[i].id != id)
 			continue;
-		if (now - swings[i].from >= SWING_MS) {
+		t = now - swings[i].from;
+		if (swings[i].motion == MOTION_DRAW && t >= DRAW_MS) {
+			swings[i].motion = MOTION_AIM;
+			swings[i].from += DRAW_MS;
+			t -= DRAW_MS;
+		}
+		if (swings[i].motion == MOTION_DRAW)
+			ms = DRAW_MS;
+		else if (swings[i].motion == MOTION_AIM)
+			ms = AIM_MOST_MS;
+		else if (swings[i].motion == MOTION_SHOT)
+			ms = SHOT_MS;
+		if (t >= ms) {
 			swings[i].id = 0;
 			return -1;
 		}
-		*phase = (uint16_t)((now - swings[i].from) * 65535 / SWING_MS);
+		if (swings[i].motion == MOTION_AIM) {
+			t %= AIM_MS;
+			ms = AIM_MS;
+		}
+		*phase = (uint16_t)(t * 65535 / ms);
 		return swings[i].motion;
 	}
 	return -1;
@@ -325,7 +357,13 @@ static void actions(struct xi_zone *z)
 		bool hit = a->message == 1 || a->message == 67, sparked;
 
 		if (a->category == 1 && !a->later)
-			swing(a->actor);
+			play(a->actor, MOTION_ATTACK0 + (int)(xi_ms() / 7 % 3));
+		if (a->category == 12 && !a->later)
+			play(a->actor, (a->arg & 0xffff) == SHOT_BEGUN ?
+					       MOTION_DRAW :
+					       -1);
+		if (a->category == 2 && !a->later)
+			play(a->actor, MOTION_SHOT);
 		/*
 		 * a player's hit: its weapon's spark, with its recorded
 		 * sounds, else the swing heard; a cry; the target's hurt
@@ -376,6 +414,16 @@ static void face_target(struct xi_zone *z)
 		return;
 	at = z->entity[g_target].pos;
 	z->yaw = atan2f(-(at[2] - z->pos[2]), at[0] - z->pos[0]);
+}
+
+void battle_shoot(struct xi_zone *z)
+{
+	if (g_target < 0 || !target_is_monster(z, g_target)) {
+		say("Ranged attack: no monster targeted.", LOG_COLOUR);
+		return;
+	}
+	face_target(z);
+	xi_zone_act(z, z->entity[g_target].id, (u16)g_target, XI_RANGED);
 }
 
 void battle_poll(struct xi_zone *z)

@@ -35,9 +35,23 @@ int local_available(void)
 	return 1;
 }
 
+static bool started;
+
 int local_start(void)
 {
-	return xi_local_start && xi_local_start(LOCAL_DIR);
+	if (!xi_local_start || !xi_local_start(LOCAL_DIR))
+		return 0;
+	started = true;
+	return 1;
+}
+
+void local_quit(void)
+{
+	if (!started)
+		return;
+	/* tells HOME the program is closing */
+	aptExit();
+	svcExitProcess();
 }
 
 int local_state(void)

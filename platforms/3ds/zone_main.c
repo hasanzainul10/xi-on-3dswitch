@@ -98,12 +98,16 @@
  * as fit) and the characters' meshes
  */
 #ifdef XI_LOCAL_SERVER
-/* the offline server (net/local.h) shares the heap: 80 MB more */
-u32 __ctru_heap_size = 100u << 20;
+/*
+ * The offline server (net/local.h) shares the heap. With its code (about
+ * 21 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
+ */
+u32 __ctru_heap_size = 68u << 20;
+u32 __ctru_linear_heap_size = 32u << 20;
 #else
 u32 __ctru_heap_size = 20u << 20;
-#endif
 u32 __ctru_linear_heap_size = 40u << 20;
+#endif
 
 static unsigned long heap_free_kb(void)
 {
@@ -28604,6 +28608,7 @@ static void title_sign_in(void)
 	title_draw(doing);
 	g_title_said[0] = 0;
 	if (!profile_sign_in(p, g_profile, err, sizeof(err))) {
+		log_line("sign-in to %s failed: %s\n", p->server, err);
 		sign_in_why(p, err, sizeof(err));
 		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
 		g_title_next[0] = 0;
@@ -28669,6 +28674,7 @@ static void title_offline(void)
 			 local_status());
 		title_draw(doing);
 	}
+	log_line("offline world: %s\n", local_status());
 	if (local_state() < 0) {
 		snprintf(g_title_said, sizeof(g_title_said),
 			 "The offline world stopped: %s", local_status());
@@ -30593,5 +30599,6 @@ out:
 	C3D_Fini();
 	romfsExit();
 	gfxExit();
+	local_quit();
 	return 0;
 }

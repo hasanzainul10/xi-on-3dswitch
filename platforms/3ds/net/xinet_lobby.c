@@ -519,6 +519,7 @@ int xi_char_create(struct xi_login *l, const struct xi_new_character *c,
 	info[29] = 1;
 	if (!lobby_done(l, 0x21, p, sizeof(p), err, errn))
 		return 0;
+	l->made = 1;
 	return list_characters(l, err, errn);
 }
 
@@ -567,6 +568,9 @@ int xi_select(struct xi_login *l, int which, char *err, size_t errn)
 	xi_md5(l->hash, 16, v);
 	memcpy(l->zone_key, v, 16);
 	wr32(l->zone_key + 16, l->counter + 2);
+	/* LandSandBoat data_session.cpp: justCreatedNewChar */
+	if (l->made)
+		l->zone_key[16] += 6;
 	xi_conn_close(l->view);
 	l->view = NULL;
 	return 1;

@@ -25,7 +25,7 @@ it is built without a pack.
 The offline CIA links the offline server (platforms/3ds/net/local.h) from
 build/3ds/xilocal, which the xi3ds-lsb fork's 3ds/export_xilocal.py makes:
 xilocal.h, lib/ and link.txt. That server is GPL-3, so the offline CIA is
-too. It needs a New 3DS's 178 MB mode.
+too. It needs a New 3DS's 124 MB mode.
 
 The .cia needs makerom and bannertool, taken from XI_MAKEROM and
 XI_BANNERTOOL, or downloaded once into build/3ds/tools.
@@ -322,18 +322,18 @@ def silence(path, seconds=1.0, rate=22050):
 def cia(offline=False):
     """The zone viewer as an installable title: build/3ds/xizone.cia.
     It is the .3dsx's ELF and RomFS, with more memory on a New 3DS
-    (platforms/3ds/xizone.rsf). offline links the offline server and
-    asks for the New 3DS's 178 MB mode: build/3ds/xizone_offline.cia."""
+    (platforms/3ds/xizone.rsf). offline links the offline server:
+    build/3ds/xizone_offline.cia."""
     elf, romfs, commit = zone(offline=offline)
     rsf = os.path.join(ROOT, 'platforms', '3ds', 'xizone.rsf')
     if offline:
         with open(rsf, encoding='utf-8') as f:
             text = f.read()
         rsf = os.path.join(OUT, 'xizone_offline.rsf')
-        # a title of its own, beside the viewer's
+        # a title of its own, beside the viewer's. It keeps 124 MB: the
+        # 178 MB mode is a development unit's, and a retail console does
+        # not start a title that asks for it.
         for old, new in (
-                ('SystemModeExt                 : 124MB',
-                 'SystemModeExt                 : 178MB'),
                 ('"XI on Anything"', '"XI on Anything (offline)"'),
                 ('"CTR-H-XIOA"', '"CTR-H-XIOO"'),
                 ('UniqueId                : 0xF3DB1',

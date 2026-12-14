@@ -29,6 +29,13 @@ int local_available(void);
 /* Starts the servers: 1, or 0 when they cannot start. */
 int local_start(void);
 
+/*
+ * The program's last call. Once the servers were started it ends the
+ * process here: their threads never stop, and returning from main would
+ * destroy what they use.
+ */
+void local_quit(void);
+
 /* 1 when they are ready, 0 while they start, -1 when they stopped. */
 int local_state(void);
 

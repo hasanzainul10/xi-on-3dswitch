@@ -93,6 +93,8 @@ struct xi_login {
 	uint32_t character;
 	/* the lobby's key counter (xinet_lobby.c), and its connections */
 	uint32_t counter;
+	/* a character was made in this sign-in: the zone key moves on 6 */
+	int made;
 	void *data, *view;
 };
 

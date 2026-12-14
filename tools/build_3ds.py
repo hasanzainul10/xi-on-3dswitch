@@ -9,9 +9,8 @@ go to your own console only, never anywhere else.
   py -3.12 tools/build_3ds.py bench-pc       build/3ds/replay_pc.exe
   py -3.12 tools/build_3ds.py zone [pack] [chars] [char]
                                              build/3ds/xizone.3dsx
-  py -3.12 tools/build_3ds.py cia            build/3ds/xizone.cia
-  py -3.12 tools/build_3ds.py offline        build/3ds/xizone_offline.cia,
-                                             with the offline server
+  py -3.12 tools/build_3ds.py cia [offline]  build/3ds/xizone.cia, with
+                                             the offline server if asked
   py -3.12 tools/build_3ds.py net            build/3ds/xinet.3dsx
   py -3.12 tools/build_3ds.py net-test       build/3ds/xinet_test.exe
   py -3.12 tools/build_3ds.py deploy <ip>    send it over 3dslink
@@ -22,10 +21,11 @@ benchmark is built with mingw64's gcc beside it.
 The zone viewer reads its first zone from sdmc:/3ds/xizone/zone.xz3 when
 it is built without a pack.
 
-The offline CIA links the offline server (platforms/3ds/net/local.h) from
-build/3ds/xilocal, which the xi3ds-lsb fork's 3ds/export_xilocal.py makes:
-xilocal.h, lib/ and link.txt. That server is GPL-3, so the offline CIA is
-too. It needs a New 3DS's 124 MB mode.
+A CIA with offline play links the offline server
+(platforms/3ds/net/local.h) from build/3ds/xilocal: xilocal.h, lib/ and
+link.txt, made by the xi3ds-lsb fork's 3ds/export_xilocal.py. That server
+is GPL-3, so such a CIA is too. It plays offline only with the server's
+card folder, and it has 8 MB less linear memory than a CIA without.
 
 The .cia needs makerom and bannertool, taken from XI_MAKEROM and
 XI_BANNERTOOL, or downloaded once into build/3ds/tools.
@@ -322,26 +322,10 @@ def silence(path, seconds=1.0, rate=22050):
 def cia(offline=False):
     """The zone viewer as an installable title: build/3ds/xizone.cia.
     It is the .3dsx's ELF and RomFS, with more memory on a New 3DS
-    (platforms/3ds/xizone.rsf). offline links the offline server:
-    build/3ds/xizone_offline.cia."""
+    (platforms/3ds/xizone.rsf). offline links the offline server into the
+    same title."""
     elf, romfs, commit = zone(offline=offline)
     rsf = os.path.join(ROOT, 'platforms', '3ds', 'xizone.rsf')
-    if offline:
-        with open(rsf, encoding='utf-8') as f:
-            text = f.read()
-        rsf = os.path.join(OUT, 'xizone_offline.rsf')
-        # a title of its own, beside the viewer's. It keeps 124 MB: the
-        # 178 MB mode is a development unit's, and a retail console does
-        # not start a title that asks for it.
-        for old, new in (
-                ('"XI on Anything"', '"XI on Anything (offline)"'),
-                ('"CTR-H-XIOA"', '"CTR-H-XIOO"'),
-                ('UniqueId                : 0xF3DB1',
-                 'UniqueId                : 0xF3DB2')):
-            assert old in text, old
-            text = text.replace(old, new)
-        with open(rsf, 'w', encoding='utf-8') as f:
-            f.write(text)
     makerom = fetch_tool('XI_MAKEROM', MAKEROM)
     bannertool = fetch_tool('XI_BANNERTOOL', BANNERTOOL)
     wav = os.path.join(OUT, 'banner.wav')
@@ -352,7 +336,7 @@ def cia(offline=False):
     run([bannertool, 'makesmdh', '-s', 'XI on Anything',
          '-l', 'FINAL FANTASY XI for the New 3DS. Build ' + commit,
          '-p', 'xi-on-anything', '-i', ICON, '-o', icn])
-    out = os.path.join(OUT, 'xizone_offline.cia' if offline else 'xizone.cia')
+    out = os.path.join(OUT, 'xizone.cia')
     run([makerom, '-f', 'cia', '-o', out, '-target', 't', '-elf', elf,
          '-rsf', rsf,
          '-icon', icn, '-banner', bnr, '-DAPP_ROMFS=' + romfs])
@@ -405,7 +389,7 @@ NET_3DS = ['platforms/3ds/net/tls_3ds.c', 'platforms/3ds/net/account.c',
            'platforms/3ds/net/session.c', 'platforms/3ds/net/xifo.c',
            'platforms/3ds/net/local.c']
 
-# The offline server's folder (offline()), or None for the other builds
+# the offline server's archives, for a build with offline play
 LOCAL = os.path.join(OUT, 'xilocal')
 
 
@@ -467,9 +451,7 @@ def main():
     elif what == 'zone':
         zone(*sys.argv[2:5])
     elif what == 'cia':
-        cia()
-    elif what == 'offline':
-        cia(offline=True)
+        cia(offline=sys.argv[2:3] == ['offline'])
     elif what == 'net':
         net()
     elif what == 'net-test':

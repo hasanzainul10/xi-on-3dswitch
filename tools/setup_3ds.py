@@ -7,8 +7,8 @@ the window's answers.
                               [--sd <SD card's root>] [--server <name>]
                               [--version <client version>]
                               [--loader <x.y.z>] [--zones <which>]
-                              [--no-cia] [--redo-data] [--guides] [--macros]
-                              [--wayfinder] [--set <name>]
+                              [--no-cia] [--offline] [--redo-data] [--guides]
+                              [--macros] [--wayfinder] [--set <name>]
                               [--theme <song.mp3>] [--ffmpeg <ffmpeg.exe>]
                               [--kit <Forever Offline folder>] [--json]
                               [--jobs <N>]
@@ -77,6 +77,7 @@ import argparse
 import concurrent.futures
 import filecmp
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -307,6 +308,74 @@ def download(url, dest):
     with urllib.request.urlopen(req, timeout=60) as r, open(part, 'wb') as f:
         shutil.copyfileobj(r, f)
     part.replace(dest)
+
+
+# ---- offline play ---------------------------------------------------------
+
+# The server inside the 3DS is another program (GPL-3), fetched built: its
+# libraries, linked into the CIA, and its folder for the card. Their
+# source is https://github.com/hasanzainul10/xi3ds-lsb.
+OFFLINE_URL = ('https://github.com/hasanzainul10/xi-on-3dswitch/'
+               'releases/download/3ds-v0.5/')
+OFFLINE_LIBS = 'xiserver-libs.zip'
+OFFLINE_CARD = 'xiserver-card.zip'
+OFFLINE_SHA256 = {
+    OFFLINE_LIBS: (
+        '67e58a44580e11862c3da9bcce065032'
+        '1de2f72075c0d6632790065ab7145e1f'),
+    OFFLINE_CARD: (
+        '06d8f2401ee94389633fac5adfb09121'
+        'd982dcfc8c3108e31e12f8e4b06161f5'),
+}
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
+def offline_file(name):
+    """The release's file name, downloaded once and checked."""
+    dest = OUT / 'offline' / name
+    want = OFFLINE_SHA256[name]
+    if not dest.exists() or sha256(dest) != want:
+        download(OFFLINE_URL + name, dest)
+        if sha256(dest) != want:
+            raise Failure(f'{name} did not download whole. Run this again.')
+    return dest
+
+
+def offline_libs():
+    """The server's libraries, where build_3ds.py links them from."""
+    libs = offline_file(OFFLINE_LIBS)
+    into = OUT / 'xilocal'
+    shutil.rmtree(into, ignore_errors=True)
+    with zipfile.ZipFile(libs) as z:
+        z.extractall(into)
+
+
+def put_offline_card(root):
+    """The server's folder on the card. The save on it is kept."""
+    card = offline_file(OFFLINE_CARD)
+    into = root / '3ds'
+    mark = into / 'xiserver/card.sha256'
+    want = OFFLINE_SHA256[OFFLINE_CARD]
+    if mark.exists() and mark.read_text(encoding='ascii').strip() == want:
+        note('the offline server is already on the card')
+        return
+    note('copying the offline server to the card (it takes a while)')
+    save_file = into / 'xiserver/xi.sqlite'
+    keep = save_file.exists()
+    with zipfile.ZipFile(card) as z:
+        for entry in z.infolist():
+            if not (keep and entry.filename == 'xiserver/xi.sqlite'):
+                z.extract(entry, into)
+    mark.write_text(want + '\n', encoding='ascii')
+    if keep:
+        note('kept the offline save on the card (xiserver/xi.sqlite)')
 
 
 # ---- 1. this PC -----------------------------------------------------------
@@ -626,6 +695,8 @@ def put_on_card(card, a):
         note('no zone pack yet: the viewer needs at least one to start')
     n = copy_tree(pairs)
     note(f'{n} files copied' if n else 'the card was up to date')
+    if a.offline:
+        put_offline_card(root)
     if a.kit and a.server:
         profile_line(root, a, xifo_kit.SERVER_NAME)
     elif a.set and a.server:
@@ -651,6 +722,12 @@ def build_app(a):
     run([sys.executable, HERE / 'build_3ds.py', 'zone'], dkp_env())
     note('built build/3ds/xizone.3dsx')
     if a.no_cia:
+        return
+    if a.offline:
+        offline_libs()
+        run([sys.executable, HERE / 'build_3ds.py', 'cia', 'offline'],
+            dkp_env())
+        note('built build/3ds/xizone.cia, with offline play')
         return
     try:
         run([sys.executable, HERE / 'build_3ds.py', 'cia'], dkp_env())
@@ -956,6 +1033,10 @@ def main():
                     'cores and memory); the zone dump runs no more copies '
                     'of the game than this')
     ap.add_argument('--no-cia', action='store_true', help='only the .3dsx')
+    ap.add_argument('--offline', action='store_true',
+                    help='offline play on a New 3DS, with no server: adds a '
+                    'server to the .cia and the card (GPL-3, about 270 MB '
+                    'to download)')
     ap.add_argument('--redo-data', action='store_true',
                     help='run every converter again')
     ap.add_argument('--guides', action='store_true',
@@ -1004,6 +1085,8 @@ def main():
         a.jobs = max(1, min(a.jobs, 64))
         a.dump_windows = min(a.dump_windows, a.jobs)
     log('=== setup_3ds.py ' + ' '.join(sys.argv[1:]))
+    if a.offline and a.no_cia:
+        raise Failure('Offline play needs the .cia: leave out --no-cia.')
 
     step(0)
     if a.install:
@@ -1045,7 +1128,8 @@ def main():
     a.server = a.server if a.server is not None else saved.get('server', '')
     save({'game': game, 'sd': card, 'server': a.server, 'zones': a.zones,
           'set': a.set, 'version': a.version, 'loader': a.loader,
-          'dump_windows': a.dump_windows, 'dump_hidden': a.dump_hidden})
+          'dump_windows': a.dump_windows, 'dump_hidden': a.dump_hidden,
+          'offline': a.offline})
 
     step(2)
     if ss.prepared(label, game):

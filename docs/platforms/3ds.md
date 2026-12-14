@@ -2986,3 +2986,17 @@ session, **medium** for something regular, **low** for something rare.
 ### Next to build
 
 Every item on it is now done; see the tables above.
+
+## Offline play
+
+The app can hold a LandSandBoat server of its own and play with no other
+machine. It is optional: `setup_3ds.py --offline`, or the box in the setup
+window. The setup then fetches the server built from the release, links it
+into the `.cia` and copies the server's folder to `sdmc:/3ds/xiserver`.
+
+The server comes from the
+[xi3ds-lsb](https://github.com/hasanzainul10/xi3ds-lsb) fork and is
+GPL-3.0, so a `.cia` built with it is too. It needs a New 3DS. A `.cia`
+with it has 8 MB less linear memory than one without, also when playing
+online. **Play offline** shows on the sign-in page only when the server's
+folder is on the card.

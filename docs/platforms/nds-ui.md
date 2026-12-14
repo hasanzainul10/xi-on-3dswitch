@@ -95,8 +95,8 @@ The tabs:
   there), Status, Trade and More. L or R held and a D-pad or face
   button over a list's row puts it on the cross bar. TP shows in Status.
   More has a second set of squares: Quests, Missions, Key Items,
-  Options, Party, Search, Linkshell, Bazaar and, in our own Mog House,
-  Delivery Box and Change Job.
+  Options, Party, Search, Linkshell, Bazaar, Synthesis, Fish and, in our
+  own Mog House, Delivery Box and Change Job.
 - **Party.** The party list. A touch on it opens the Party page.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
@@ -174,6 +174,24 @@ Numbers (a count, a price) and names are typed on the keyboard
   Sell lists an item (A one, Y a stack) and asks a price, then the fee.
   Sales status shows what we have up, and A takes one back. What sells
   comes to the delivery box.
+
+## Fishing and crafting
+
+**Fishing** (`source/fishing.c`). `/fish`, typed or in a macro, or More's
+Fish casts the line. It needs a rod worn and water ahead. The fight is the
+3DS client's `fish.c`. The top screen shows the time left, the fish's
+stamina and the arrow to press.
+
+| Button | Does |
+|---|---|
+| Left, Right | answers the arrow |
+| A | reels in; pressed early it breaks the line |
+| B | lets the fish go, or brings the line in while waiting for a bite |
+
+**Synthesis** (`source/craft.c`), More's Synthesis, or A on a crystal in
+Items. The first row starts it, the second changes the crystal, and the
+rest are what can go in, up to eight. A adds one, Y takes one out and B
+closes the page. The result shows on the top screen and in the Log.
 
 ## Events and cutscenes
 

@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "../../3ds/fish.h"
 #include "../../3ds/hotbar.h"
 
 /* the sprite memory and palettes, after the video banks are set */
@@ -47,6 +48,11 @@ struct hud_slot {
  * bar.
  */
 void hud_bar(const struct hud_slot slot[2][HB_SLOTS], int held);
+/*
+ * a fish's fight, where the cross bar's names show: its stamina, the
+ * time left and the arrow to press; NULL takes it down
+ */
+void hud_fish(const struct fish_view *v);
 
 /* the radar's dial: its middle and half sizes, in the radar's box */
 #define HUD_DIAL_X 32

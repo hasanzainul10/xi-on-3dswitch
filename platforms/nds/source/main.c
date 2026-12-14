@@ -31,10 +31,12 @@
 #include "ask.h"
 #include "battle.h"
 #include "chat.h"
+#include "craft.h"
 #include "crossbar.h"
 #include "death.h"
 #include "dialog.h"
 #include "doors.h"
+#include "fishing.h"
 #include "gear.h"
 #include "group.h"
 #include "hud.h"
@@ -1305,6 +1307,9 @@ int main(void)
 		down = dialog_input(down, touch.px, touch.py);
 		if (!chat_typing() && !dialog_open())
 			down = death_input(down);
+		/* a fish on the line has its buttons before the pages */
+		if (z && z->logged_in)
+			down = fishing_poll(z, down);
 		if (!chat_typing() && !dialog_open() && !death_open())
 			down = shop_input(down, touch.px, touch.py);
 		if (!chat_typing() && !dialog_open() && !death_open() &&
@@ -1329,6 +1334,9 @@ int main(void)
 			   camera_keys(&held, &down, keysUp(), dt)) {
 			turned = true;
 		}
+		/* a line out or a synthesis holds us where we are */
+		if (z && z->logged_in && (fishing_busy(z) || craft_busy(z)))
+			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		/* with L or R held the D-pad is the cross bar's, not walking */
 		if (held & (KEY_L | KEY_R))
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
@@ -1355,6 +1363,8 @@ int main(void)
 				if (z->changes != changes) {
 					shop_close();
 					group_close();
+					craft_close();
+					fishing_reset();
 					g_target = -1;
 					g_engaged = 0;
 				}
@@ -1385,6 +1395,7 @@ int main(void)
 				cutscene_poll(z, dt);
 				death_poll(z);
 				shop_poll(z);
+				craft_poll(z);
 				if (group_poll(z) && !chat_typing() &&
 				    !dialog_open() && !death_open() &&
 				    !shop_open())

@@ -13,6 +13,8 @@
 #include "group.h"
 #include "menu.h"
 #include "camera.h"
+#include "craft.h"
+#include "fishing.h"
 #include "logs.h"
 #include "nametag.h"
 #include "page.h"
@@ -69,14 +71,17 @@ enum {
 	MORE_SEARCH,
 	MORE_LINKSHELL,
 	MORE_BAZAAR,
+	MORE_SYNTH,
+	MORE_FISH,
 	/* these two only in our own Mog House */
 	MORE_DBOX,
 	MORE_JOB,
 	MORES
 };
 static const char *const more_name[MORES] = {
-	"Quests", "Missions",  "Key Items", "Options",	    "Party",
-	"Search", "Linkshell", "Bazaar",    "Delivery Box", "Change Job",
+	"Quests",    "Missions", "Key Items",	 "Options",
+	"Party",     "Search",	 "Linkshell",	 "Bazaar",
+	"Synthesis", "Fish",	 "Delivery Box", "Change Job",
 };
 /* the jobs, from 1 */
 #define JOBS 22
@@ -485,7 +490,13 @@ static void choose(int k, bool on_us)
 			enter(PAGE_JOBS);
 		else if (zone && k == MORE_BAZAAR)
 			shop_prices(zone);
-		else if (zone && k == MORE_DBOX)
+		else if (zone && k == MORE_SYNTH)
+			craft_open(zone, -1);
+		else if (zone && k == MORE_FISH) {
+			open = false;
+			page = PAGE_TOP;
+			fishing_cast(zone);
+		} else if (zone && k == MORE_DBOX)
 			shop_dbox(zone);
 		else if (zone && k >= MORE_PARTY)
 			group_open(zone, (enum group_page)(k - MORE_PARTY));
@@ -534,6 +545,9 @@ static void choose(int k, bool on_us)
 	/* gear with A is worn or taken off, as the game's Items does */
 	else if (page == PAGE_ITEMS && !on_us && item_wear(zone, ids[k]))
 		return;
+	else if (page == PAGE_ITEMS && !on_us &&
+		 craft_crystal(zone->bag[0][ids[k]].id))
+		craft_open(zone, ids[k]);
 	/* an item goes on us, or with Y on the target if one of our party */
 	else if (page == PAGE_ITEMS)
 		item_on(zone, ids[k],
@@ -591,6 +605,7 @@ void menu_group(struct xi_zone *z, enum group_page to)
 	logs_close();
 	bags_close();
 	group_close();
+	craft_close();
 	enter(PAGE_MORE);
 	group_open(z, to);
 }
@@ -633,6 +648,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		logs_close();
 		bags_close();
 		group_close();
+		craft_close();
 		enter(PAGE_TOP);
 		sound_play(SOUND_CONFIRM);
 		return down & ~mine;
@@ -640,15 +656,16 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (tab_shown() != TAB_MENU)
 		return down;
 	/*
-	 * A log, bag or group page has the buttons, but for X which closes
-	 * the menu
+	 * A log, bag, group or synthesis page has the buttons, but for X
+	 * which closes the menu
 	 */
-	if (logs_shown() || bags_shown() || group_shown()) {
+	if (logs_shown() || bags_shown() || group_shown() || craft_shown()) {
 		if (down & KEY_X && !(held & (KEY_L | KEY_R)) &&
 		    !group_typing()) {
 			logs_close();
 			bags_close();
 			group_close();
+			craft_close();
 			open = false;
 			page = PAGE_TOP;
 			sound_play(SOUND_CANCEL);
@@ -656,6 +673,8 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 			logs_input(z, down, touch_y);
 		} else if (group_shown()) {
 			group_input(z, down, touch_x, touch_y);
+		} else if (craft_shown()) {
+			craft_input(z, down, touch_y);
 		} else {
 			bags_input(z, down, touch_y);
 		}
@@ -800,7 +819,11 @@ static void draw_squares(int lit)
 				   k == SQUARE_TRADE ? "Trade" :
 						       "More";
 
-		page_frame(x, y, GRID_W, grid_h(), k == lit);
+		/* a short square has room for its name in a thin frame only */
+		if (grid_h() == GRID_SHORT)
+			page_card(x, y, GRID_W, GRID_SHORT, k == lit);
+		else
+			page_frame(x, y, GRID_W, GRID_H, k == lit);
 		page_text(y + grid_h() - 2,
 			  x + (GRID_W - (int)strlen(name)) / 2, name,
 			  k == lit ? GOLD : WHITE);
@@ -826,6 +849,10 @@ void menu_draw(void)
 	}
 	if (group_shown()) {
 		group_draw(zone);
+		return;
+	}
+	if (craft_shown()) {
+		craft_draw(zone);
 		return;
 	}
 	if (squares()) {

@@ -106,6 +106,8 @@ struct box {
 };
 
 static struct box boxes[BOXES];
+/* a fish's fight has the names' box */
+static bool fish_shown;
 
 /* the radar at the left of the foot, then L's slots and R's */
 #define SLOTS_Y 144
@@ -477,8 +479,8 @@ void hud_bar(const struct hud_slot slot[2][HB_SLOTS], int held)
 			if (slot_changed(&was[i], s, lit))
 				draw_slot(&boxes[SLOT + i], s, lit);
 		}
-	names->shown = held;
-	if (!held) {
+	names->shown = held || fish_shown;
+	if (!held || fish_shown) {
 		memset(listed, 0, sizeof(listed));
 		return;
 	}
@@ -498,6 +500,46 @@ void hud_bar(const struct hud_slot slot[2][HB_SLOTS], int held)
 	}
 	/* the panel behind spans the box */
 	names->used = names->w;
+}
+
+void hud_fish(const struct fish_view *v)
+{
+	static struct fish_view was;
+	struct box *b = &boxes[NAMES];
+	char time[16];
+	const char *act = "";
+	int colour = WHITE;
+
+	if (!v) {
+		if (fish_shown)
+			b->shown = false;
+		fish_shown = false;
+		return;
+	}
+	b->shown = true;
+	if (fish_shown && was.percent == v->percent &&
+	    was.seconds == v->seconds && was.arrow == v->arrow &&
+	    was.golden == v->golden && was.reel == v->reel)
+		return;
+	fish_shown = true;
+	was = *v;
+	if (v->arrow != FISH_NO_ARROW) {
+		act = v->arrow == FISH_LEFT ? "<<<<  LEFT" : "RIGHT  >>>>";
+		colour = v->golden ? GOLD : WHITE;
+	} else if (v->reel) {
+		act = "A: reel in";
+		colour = GOLD;
+	}
+	box_clear(b);
+	box_text(b, 4, 0, "Fish", WHITE);
+	snprintf(time, sizeof(time), "%d s", v->seconds);
+	box_text(b, b->w - 4 - 8 * (int)strlen(time), 0, time,
+		 v->seconds <= 10 ? RED : WHITE);
+	box_bar(b, 4, 8, b->w - 8, v->percent, GREEN);
+	box_text(b, (b->w - 8 * (int)strlen(act)) / 2, 16, act, colour);
+	box_text(b, 4, 24, "B: let go", GREY);
+	/* the panel behind spans the box */
+	b->used = b->w;
 }
 
 /* the dial: a dithered ellipse with a rim */

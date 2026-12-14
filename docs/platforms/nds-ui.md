@@ -94,8 +94,8 @@ The tabs:
   and recasts), Items, Equipment (each slot, and what may be worn
   there), Status, Trade and More. L or R held and a D-pad or face
   button over a list's row puts it on the cross bar. TP shows in Status.
-  More has a second set of squares: Quests, Missions, Key Items and
-  Options.
+  More has a second set of squares: Quests, Missions, Key Items,
+  Options and, in our own Mog House, Change Job.
 - **Party.** The party list.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
@@ -127,6 +127,18 @@ The names and texts are in `logs/`, which `tools/quests3ds.py` writes,
 and in `keyitems.bin`. A list's names are held until it is left, and a
 text is read from the card a row at a time. The 3DS client's Chronicle
 walkthrough is not on the DS.
+
+## Bags and jobs
+
+Right or Left on Items, or a touch on its title, opens the bags
+(`source/bags.c`). Left and Right change the bag and Y has the server
+sort it. A on an item offers the bags it may move to, with their free
+slots, and "Throw away", which asks first and takes a count. Worn items
+stay where they are. The Mog Safes, the Storage and the Mog Locker are
+shown only in our own Mog House.
+
+Change Job, in the Mog House, takes a main or a support job from those
+we have.
 
 ## Events and cutscenes
 

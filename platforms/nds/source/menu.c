@@ -8,6 +8,7 @@
 #include "../../3ds/items.h"
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
+#include "bags.h"
 #include "crossbar.h"
 #include "menu.h"
 #include "camera.h"
@@ -41,23 +42,38 @@ enum {
 	PAGE_PICK,
 	/* the second set of squares */
 	PAGE_MORE,
+	/* the Mog House's job change: main or support, then which */
+	PAGE_JOBS,
+	PAGE_JOB_LIST,
 	PAGES
 };
 /* the first page's squares past the pages it opens */
 #define LISTED (PAGE_STATUS - PAGE_TOP)
 enum { SQUARE_TRADE = LISTED, SQUARE_MORE, SQUARES };
 static const char *const page_name[PAGES] = {
-	"Menu",	     "Magic",  "Abilities", "Weapon Skills", "Items",
-	"Equipment", "Status", "Options",   "Equipment",     "More",
+	"Menu",	     "Magic",	  "Abilities",	"Weapon Skills",
+	"Items",     "Equipment", "Status",	"Options",
+	"Equipment", "More",	  "Change Job", "Change Job",
 };
-/* the More page's squares, the logs first in enum log_kind's order */
-enum { MORE_OPTIONS = LOG_KEY_ITEMS + 1, MORES };
+/*
+ * The More page's squares, the logs first in enum log_kind's order. The
+ * last, Change Job, is there only in our own Mog House.
+ */
+enum { MORE_OPTIONS = LOG_KEY_ITEMS + 1, MORE_JOB, MORES };
 static const char *const more_name[MORES] = {
-	"Quests",
-	"Missions",
-	"Key Items",
-	"Options",
+	"Quests", "Missions", "Key Items", "Options", "Change Job",
 };
+/* the jobs, from 1 */
+#define JOBS 22
+static const char *const job_long[JOBS] = {
+	"Warrior",   "Monk",	    "White Mage",   "Black Mage",  "Red Mage",
+	"Thief",     "Paladin",	    "Dark Knight",  "Beastmaster", "Bard",
+	"Ranger",    "Samurai",	    "Ninja",	    "Dragoon",	   "Summoner",
+	"Blue Mage", "Corsair",	    "Puppetmaster", "Dancer",	   "Scholar",
+	"Geomancer", "Rune Fencer",
+};
+/* whether the job list is for the main job */
+static bool job_main;
 /* the Options page's rows */
 enum {
 	OPTION_CAMERA,
@@ -87,10 +103,34 @@ bool menu_open(void)
 	return open && tab_shown() == TAB_MENU;
 }
 
+static bool own_house(void)
+{
+	return zone && zone->in_mog_house && !zone->mog_host;
+}
+
 /* whether the page is squares, and how many; 0 for a list */
 static int squares(void)
 {
-	return page == PAGE_TOP ? SQUARES : page == PAGE_MORE ? MORES : 0;
+	if (page == PAGE_MORE)
+		return own_house() ? MORES : MORE_JOB;
+	return page == PAGE_TOP ? SQUARES : 0;
+}
+
+/* a job's level (0x01B), 0 for one we do not have */
+static int job_level(int job)
+{
+	return zone->job_info[0x49 + job - 1];
+}
+
+/* whether the job list's row k may be taken: had, and not held already */
+static bool job_open(int k)
+{
+	const struct xi_stats *st = &zone->stats;
+
+	if (!job_level(k + 1))
+		return false;
+	/* the server takes no support job that is the main one */
+	return k + 1 != st->job && (job_main || k + 1 != st->sub_job);
 }
 
 static bool choosing_kind(void)
@@ -153,6 +193,12 @@ static void count(void)
 		break;
 	case PAGE_PICK:
 		n = equip_picks(zone, pick_slot, picks, PICKS);
+		break;
+	case PAGE_JOBS:
+		n = 2;
+		break;
+	case PAGE_JOB_LIST:
+		n = JOBS;
 		break;
 	}
 }
@@ -217,6 +263,31 @@ static void pick_row(int k, struct row *r)
 	else if (p->bag)
 		snprintf(r->right, sizeof(r->right), "Wardrobe");
 	if (at != pick_slot && !we_can_wear(zone, id, pick_slot))
+		r->colour = GREY;
+}
+
+static void jobs_row(int k, struct row *r)
+{
+	const struct xi_stats *st = &zone->stats;
+	int job = k ? st->sub_job : st->job;
+
+	snprintf(r->left, sizeof(r->left), "%s",
+		 k ? "Support Job" : "Main Job");
+	if (job && job <= JOBS)
+		snprintf(r->right, sizeof(r->right), "%s %u", job_long[job - 1],
+			 k ? st->sub_level : st->level);
+}
+
+static void job_list_row(int k, struct row *r)
+{
+	const struct xi_stats *st = &zone->stats;
+
+	snprintf(r->left, sizeof(r->left), "%s", job_long[k]);
+	if (job_level(k + 1))
+		snprintf(r->right, sizeof(r->right), "L.%d", job_level(k + 1));
+	if (k + 1 == (job_main ? st->job : st->sub_job))
+		r->colour = GOLD;
+	else if (!job_open(k))
 		r->colour = GREY;
 }
 
@@ -288,6 +359,12 @@ static void menu_row(int k, struct row *r)
 	case PAGE_PICK:
 		pick_row(k, r);
 		return;
+	case PAGE_JOBS:
+		jobs_row(k, r);
+		return;
+	case PAGE_JOB_LIST:
+		job_list_row(k, r);
+		return;
 	}
 }
 
@@ -334,6 +411,28 @@ static void wear(int k)
 	enter(PAGE_WORN);
 }
 
+/* Change Job's main (k 0) or support job, the cursor on the one held */
+static void enter_jobs(int k)
+{
+	int job = k ? zone->stats.sub_job : zone->stats.job;
+
+	job_main = !k;
+	enter(PAGE_JOB_LIST);
+	at[PAGE_JOB_LIST] = job ? job - 1 : 0;
+	list_move(0, n, PAGE_ROWS, &at[PAGE_JOB_LIST], &top[PAGE_JOB_LIST]);
+}
+
+static void change_job(int k)
+{
+	u8 job = (u8)(k + 1);
+
+	if (!job_open(k))
+		return;
+	xi_zone_job(zone, job_main ? job : 0, job_main ? 0 : job);
+	log_line("change %s job to %u\n", job_main ? "main" : "support", job);
+	enter(PAGE_JOBS);
+}
+
 /* a spell, ability or weapon skill on the target, or on us */
 static void use(int action, u16 id, bool on_us)
 {
@@ -362,6 +461,8 @@ static void choose(int k, bool on_us)
 	if (page == PAGE_MORE) {
 		if (k == MORE_OPTIONS)
 			enter(PAGE_OPTIONS);
+		else if (k == MORE_JOB)
+			enter(PAGE_JOBS);
 		else if (zone)
 			logs_open(zone, (enum log_kind)k);
 		return;
@@ -377,6 +478,14 @@ static void choose(int k, bool on_us)
 			nametag_set(k - OPTION_NAMES,
 				    (nametag_show(k - OPTION_NAMES) + 1) %
 					    NAMETAG_SHOWS);
+		return;
+	}
+	if (page == PAGE_JOBS) {
+		enter_jobs(k);
+		return;
+	}
+	if (page == PAGE_JOB_LIST) {
+		change_job(k);
 		return;
 	}
 	if (choosing_kind()) {
@@ -414,8 +523,10 @@ static void back(void)
 		open = false;
 	else if (page == PAGE_PICK)
 		enter(PAGE_WORN);
-	else if (page == PAGE_OPTIONS)
+	else if (page == PAGE_OPTIONS || page == PAGE_JOBS)
 		enter(PAGE_MORE);
+	else if (page == PAGE_JOB_LIST)
+		enter(PAGE_JOBS);
 	else if (in_kind())
 		enter_kind(-1);
 	else
@@ -482,26 +593,42 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		open = true;
 		tab_show(TAB_MENU);
 		logs_close();
+		bags_close();
 		enter(PAGE_TOP);
 		sound_play(SOUND_CONFIRM);
 		return down & ~mine;
 	}
 	if (tab_shown() != TAB_MENU)
 		return down;
-	/* a log page has the buttons, but for X which closes the menu */
-	if (logs_shown()) {
+	/* a log or bag page has the buttons, but for X which closes the menu */
+	if (logs_shown() || bags_shown()) {
 		if (down & KEY_X && !(held & (KEY_L | KEY_R))) {
 			logs_close();
+			bags_close();
 			open = false;
 			page = PAGE_TOP;
 			sound_play(SOUND_CANCEL);
-		} else {
+		} else if (logs_shown()) {
 			logs_input(z, down, touch_y);
+		} else {
+			bags_input(z, down, touch_y);
 		}
 		return down & ~mine;
 	}
+	if ((page == PAGE_JOBS || page == PAGE_JOB_LIST) && !own_house())
+		enter(PAGE_TOP);
 	count();
 	c = cursor();
+	if (squares() && *c >= squares())
+		*c = 0;
+	/* the inventory's bags, by Left, Right or its title touched */
+	if (open && page == PAGE_ITEMS && z &&
+	    (down & (KEY_LEFT | KEY_RIGHT) ||
+	     (down & KEY_TOUCH && touch_y / 8 == TAB_Y))) {
+		bags_open(z, *c);
+		sound_play(SOUND_CONFIRM);
+		return down & ~mine;
+	}
 	if (down & KEY_TOUCH) {
 		k = squares() ? square_at(touch_x, touch_y) :
 				page_row_at(touch_y, n, *first());
@@ -598,10 +725,10 @@ static const char *keys_of(void)
 {
 	if (page == PAGE_TOP)
 		return "A choose  B close";
-	if (page == PAGE_MORE)
+	if (page == PAGE_MORE || page == PAGE_JOBS || page == PAGE_JOB_LIST)
 		return "A choose  B back";
 	if (page == PAGE_ITEMS)
-		return "A use or wear  Y on target  B back";
+		return "A use or wear  Y on target  Right bags  B back";
 	if (page == PAGE_WORN || page == PAGE_OPTIONS)
 		return "A change  B back";
 	if (page == PAGE_PICK)
@@ -646,6 +773,10 @@ void menu_draw(void)
 		logs_draw(zone);
 		return;
 	}
+	if (bags_shown()) {
+		bags_draw(zone);
+		return;
+	}
 	if (squares()) {
 		draw_squares(*cursor());
 		page_keys(keys_of());
@@ -660,16 +791,27 @@ void menu_draw(void)
 		draw_status();
 		return;
 	}
+	if ((page == PAGE_JOBS || page == PAGE_JOB_LIST) && !own_house())
+		enter(PAGE_TOP);
+	if (squares()) {
+		draw_squares(*cursor());
+		page_keys(keys_of());
+		return;
+	}
 	count();
 	snprintf(title, sizeof(title), "%s",
 		 page == PAGE_MAGIC && kind >= 0   ? magic_kind_name[kind] :
 		 page == PAGE_ABILITY && kind >= 0 ? ability_kind_name[kind] :
 		 page == PAGE_PICK		   ? g_slot_name[pick_slot] :
-						     page_name[page]);
+		 page == PAGE_JOB_LIST ?
+				     (job_main ? "Main Job" : "Support Job") :
+				     page_name[page]);
 	if (page == PAGE_ITEMS)
 		snprintf(corner, sizeof(corner), "%d/%d", n,
 			 zone->bag_size[0] ? zone->bag_size[0] - 1 : 80);
-	else if (page != PAGE_WORN && page != PAGE_PICK && page != PAGE_OPTIONS)
+	else if (page != PAGE_WORN && page != PAGE_PICK &&
+		 page != PAGE_OPTIONS && page != PAGE_JOBS &&
+		 page != PAGE_JOB_LIST)
 		snprintf(corner, sizeof(corner), "MP %lu TP %lu",
 			 (unsigned long)zone->mp, (unsigned long)zone->tp);
 	page_list(title, corner, n, *cursor(), *first(), menu_row, "None known.",

@@ -122,10 +122,11 @@ ROOF_GAP = 3
 ROOF_MIN = 400
 
 
-def read_dump(path):
+def read_dump(path, owner=None):
     """The near models' triangles: corners (n, 3, 3), uv (n, 3, 2),
     vertex colours (n, 3, 4), texture (n), material (n), and the raw
-    textures.
+    textures. owner, a list, gets each instance's number for each of
+    its triangles.
     """
     with open(path, 'rb') as f:
         r = zone3ds.Reader(f.read())
@@ -146,7 +147,7 @@ def read_dump(path):
                     floats[:, 7:9].astype(np.float64),
                     rgba[:, [2, 1, 0, 3]].astype(np.float64)))
     corners, uvs, colours, texs, mats = [], [], [], [], []
-    for _ in range(ninst):
+    for inst in range(ninst):
         world = np.array(r.f32(16)).reshape(4, 4)
         iflags, nnear, nfar = r.u32(3)
         subs = [r.u32(5) for _ in range(nnear + nfar)][:nnear]
@@ -161,6 +162,8 @@ def read_dump(path):
             uvs.append(uv[idx])
             colours.append(rgb[idx])
             texs.append(np.full(len(idx), tex, np.int64))
+            if owner is not None:
+                owner.append(np.full(len(idx), inst, np.int64))
             mats.append(np.full(len(idx), zone3ds.material(iflags, sflags),
                                 np.int64))
     return (np.concatenate(corners), np.concatenate(uvs),

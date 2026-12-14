@@ -121,6 +121,15 @@ struct map3d_sprite {
 /* Draws s in the frame map3d_view() began, by its view. */
 void map3d_sprite(const struct map3d_sprite *s);
 
+/*
+ * Draws a door's or a lift's list in the frame map3d_view() began: its
+ * origin at pos (1/256 yalm), turned by angle about the upright there
+ * (libnds's angle), no further from it than reach (1/16 yalm). cost is
+ * taken from what the map may draw.
+ */
+void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
+		int angle);
+
 /* Loads one list the last view wanted. False when none was wanted. */
 bool map3d_work(void);
 

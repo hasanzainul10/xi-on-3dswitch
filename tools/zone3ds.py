@@ -642,8 +642,8 @@ def flat(keyed):
     return y <= max(x, z) / 2
 
 
-def pick_leaves(instances, vbs, leaves):
-    """Each leaf's batches, and the instances left for the zone.
+def leaf_instances(instances, vbs, leaves):
+    """Each leaf's instances: (size, index, batches) of each.
 
     A room piece can have its origin where a leaf's node is. Of the
     instances there, the smallest is the leaf. A lift is every flat one
@@ -656,13 +656,19 @@ def pick_leaves(instances, vbs, leaves):
         if k >= 0:
             keyed = leaf_batches(inst, vbs)
             found.setdefault(k, []).append((leaf_size(keyed), i, keyed))
-    doors, taken = {}, set()
     for k, matches in found.items():
         lift = [m for m in matches if flat(m[2])]
         if leaves[k][0][:1] != b'@' or not lift:
-            matches = [min(matches, key=lambda m: m[:2])]
+            found[k] = [min(matches, key=lambda m: m[:2])]
         else:
-            matches = lift
+            found[k] = lift
+    return found
+
+
+def pick_leaves(instances, vbs, leaves):
+    """Each leaf's batches, and the instances left for the zone."""
+    doors, taken = {}, set()
+    for k, matches in leaf_instances(instances, vbs, leaves).items():
         doors[k] = {}
         for _, i, keyed in matches:
             for key, runs in keyed.items():

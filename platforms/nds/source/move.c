@@ -3,13 +3,15 @@
  * Our own steps against the zone's collision mesh, by the 3DS client's
  * rules (its zone_main.c blocked() and cliff()): a step needs a floor
  * within STEP_UP, must not meet the mesh at the knee or the chest, and
- * must not go up or down a cliff. Doors are not handled yet.
+ * must not go up or down a cliff. A shut door stops us, and a lift's
+ * floor is one (doors.h).
  */
 #include <math.h>
 #include <stdio.h>
 
 #include "../../3ds/collide.h"
 #include "data.h"
+#include "doors.h"
 #include "move.h"
 
 /* FFXI's up is -y. */
@@ -65,6 +67,7 @@ static bool try_step(float pos[3], float dx, float dz)
 {
 	float n = sqrtf(dx * dx + dz * dz);
 	float x = pos[0] + dx, z = pos[2] + dz, h;
+	bool lift;
 
 	if (n < 1e-6f)
 		return false;
@@ -75,9 +78,12 @@ static bool try_step(float pos[3], float dx, float dz)
 	}
 	dx /= n;
 	dz /= n;
-	if (!col_floor(x, pos[1], z, STEP_UP, 1, &h) ||
-	    fabsf(h - pos[1]) > MAX_STEP || cliff(pos, x, z, dx, dz, h) ||
-	    meets(pos, x, h, z, dx, dz, KNEE) ||
+	lift = doors_floor(x, pos[1], z, &h);
+	if (!lift &&
+	    (!col_floor(x, pos[1], z, STEP_UP, 1, &h) ||
+	     fabsf(h - pos[1]) > MAX_STEP || cliff(pos, x, z, dx, dz, h)))
+		return false;
+	if (doors_shut(pos, x, h, z) || meets(pos, x, h, z, dx, dz, KNEE) ||
 	    meets(pos, x, h, z, dx, dz, CHEST))
 		return false;
 	pos[0] = x;

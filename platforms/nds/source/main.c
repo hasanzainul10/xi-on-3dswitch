@@ -31,6 +31,7 @@
 #include "crossbar.h"
 #include "death.h"
 #include "dialog.h"
+#include "doors.h"
 #include "gear.h"
 #include "hud.h"
 #include "lines.h"
@@ -653,6 +654,7 @@ static void open_zone(int zone)
 	if (map_open(dir))
 		say_problem("No map for zone %d.", zone);
 	map3d_sky(zone);
+	doors_open(dir);
 	if (npc_open(dir))
 		say_problem("No NPCs in zone %d.", zone);
 	if (!move_open(zone))
@@ -1043,6 +1045,7 @@ int main(void)
 				step_to(4);
 				went = walk(z, held, dt);
 				walk_ms = xi_ms() - t;
+				doors_tick(z, dt, z->pos);
 				step_to(5);
 				lines_check(z);
 				chat_poll(z);
@@ -1067,6 +1070,7 @@ int main(void)
 			/* the steps as online's: walking, then placing */
 			step_to(4);
 			went = walk_at(me, &me_yaw, OFFLINE_SPEED, held, dt);
+			doors_tick(NULL, dt, me);
 			step_to(5);
 			to_fixed(me, at);
 			map_player(at);
@@ -1099,6 +1103,7 @@ int main(void)
 			npc_turned();
 		}
 		changed |= map_view(x, y, zoom);
+		doors_draw();
 		step_to(8);
 		npc_draw(x, y, zoom, changed);
 		if (!z)

@@ -195,6 +195,8 @@ static int32_t player_at[3];
 /* the frame is left out, as the geometry engine is behind; how often */
 static bool behind;
 static uint32_t skipped;
+/* the cost of the doors and lifts drawn this frame */
+static int leaves_cost;
 /* the most polygons and vertices a frame had since map3d_behind() */
 static int most_polys, most_verts;
 
@@ -959,6 +961,7 @@ void map3d_view(void)
 		return;
 	frame++;
 	wanted = -1;
+	leaves_cost = 0;
 	/*
 	 * the geometry engine still waiting to swap the last frame: once one
 	 * frame is late, each next one would wait a frame for the FIFO, so
@@ -1002,7 +1005,7 @@ void map3d_view(void)
  */
 static void draw_map(void)
 {
-	int i, last = -1, left = BUDGET;
+	int i, last = -1, left = BUDGET - leaves_cost;
 
 	/* the compressed textures' colour pairs */
 	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
@@ -1269,6 +1272,38 @@ void map3d_flush(void)
 			most_verts = verts;
 		glFlush(0);
 	}
+}
+
+void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
+		int angle)
+{
+	int32_t mid[3] = { pos[0] >> 4, pos[1] >> 4, pos[2] >> 4 };
+	int32_t c = cosLerp(angle), s = sinLerp(angle);
+	m4x3 m;
+	int k;
+
+	if (!on || behind || !in_view(mid, reach) ||
+	    leaves_cost + cost > BUDGET)
+		return;
+	leaves_cost += cost;
+	/*
+	 * as tile_matrix(), with the list's x and z turned: they go to
+	 * (c, 0, -s) and (s, 0, c) of the world's
+	 */
+	for (k = 0; k < 3; k++) {
+		int32_t x = axes12[3 * k], y = axes12[3 * k + 1];
+		int32_t z = axes12[3 * k + 2], sign = k == 2 ? -8 : 8;
+
+		m.m[k] = sign * ((x * c - z * s) >> 12);
+		m.m[3 + k] = sign * y;
+		m.m[6 + k] = sign * ((x * s + z * c) >> 12);
+	}
+	m.m[9] = along_fine(pos, 0);
+	m.m[10] = along_fine(pos, 3);
+	m.m[11] = -along_fine(pos, 6);
+	glLoadMatrix4x3(&m);
+	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
+	glCallList(list);
 }
 
 void map3d_sprite(const struct map3d_sprite *s)

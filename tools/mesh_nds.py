@@ -3,6 +3,7 @@ tiles, for a camera behind the player with perspective (map3d.c).
 
 Usage: mesh_nds.py <zone.xizd> <zone.nav> --out <dir>
       [--npcs <npc_list.sql> --places <places.tsv> --zone N]
+      [--game <game folder> --image <FFXiMain>]
 
 The camera turns and tilts freely, so every lit triangle is kept. Two
 that make a flat quad are sent as one, which the DS counts as one
@@ -18,6 +19,9 @@ Most of a town's triangles in the camera's view are hidden behind
 walls and houses, and the DS cannot tell which. So for each walkable
 cell the groups it can see are worked out on the GPU (tools/pvs_nds.py),
 and the client sends only those.
+
+With --game, the zone's door leaves and lifts are left out, so they can
+move, and go to <out>/doors.bin (tools/doors_nds.py).
 
 <out>/mesh.bin, little-endian:
   "XN3D", version (u16, 12), 0 (u16), how many textures (u16), the
@@ -59,10 +63,12 @@ import time
 
 import numpy as np
 
+import doors_nds
 import lz11
 import map_nds
 import pvs_nds
 import tex4x4_nds
+import xifiles
 
 # the sizes textures had as direct colour in banks A to C, which none
 # goes below compressed
@@ -127,6 +133,9 @@ def parse_args(argv=None):
     ap.add_argument('--npcs', help='as tools/map_nds.py')
     ap.add_argument('--places', help='as tools/map_nds.py')
     ap.add_argument('--zone', type=int)
+    ap.add_argument('--game', help='the game folder, for the doors')
+    ap.add_argument('--image', default=xifiles.IMAGE,
+                    help='the unpacked FFXiMain, for the doors')
     return ap.parse_args(argv)
 
 
@@ -576,6 +585,28 @@ def tile_lists(kept, params, sizes):
     return out, dropped, where
 
 
+def leaf_lists(moving, owner, keep, kept, params, sizes):
+    """doors.bin's entry for each moving leaf, and which triangles are
+    left for the map. A leaf too big for its vertices stays in the map."""
+    corners, uv, colours, tex, alpha31 = kept
+    still = keep.copy()
+    out = []
+    for leaf in moving:
+        mine = np.flatnonzero(keep & np.isin(owner, leaf.instances))
+        if not mine.size:
+            continue
+        rel = corners[mine] - np.array(leaf.hinge)
+        place = np.rint(rel * VERTEX_UNIT).astype(int)
+        if np.abs(place).max() > VERTEX_MOST:
+            continue
+        still[mine] = False
+        cost, words = chunk_list(mine, place, uv[mine], colours[mine],
+                                 alpha31[mine], tex[mine], params, sizes)
+        reach = int(np.ceil(np.linalg.norm(rel, axis=2).max() * 16))
+        out.append((leaf, reach, cost, words))
+    return out, still
+
+
 def cell_sights(corners, mat, where, floors):
     """Each walkable cell's (column, row, level) and what it sees: its
     lists' numbers with a bit for each of their groups it sees, as
@@ -602,7 +633,9 @@ def cell_sights(corners, mat, where, floors):
 
 def main(argv=None):
     args = parse_args(argv)
-    corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump)
+    owner = []
+    corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump, owner)
+    owner = np.concatenate(owner)
     area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0],
                                    corners[:, 2] - corners[:, 0]),
                           axis=1) / 2
@@ -612,8 +645,8 @@ def main(argv=None):
     textured = (tex >= 0) & (tex < len(raw))
     lit = ((col[..., :3].max(axis=(1, 2)) > 0) | textured) & \
         (area > LEAST_AREA)
-    corners, uv, col, tex, mat = (a[lit] for a in (corners, uv, col, tex,
-                                                   mat))
+    corners, uv, col, tex, mat, owner = (
+        a[lit] for a in (corners, uv, col, tex, mat, owner))
     floors = map_nds.floors_of(args)
     blended = (mat & map_nds.BLENDED) != 0
     # a blended ground layer shows as much as its vertices' alpha, four
@@ -644,15 +677,20 @@ def main(argv=None):
     rgb = np.where(textured, lifted(col[..., :3]), col[..., :3])
     col5 = np.clip(np.rint(rgb / 128 * 31), 0, 31).astype(int)
     colours = col5[..., 0] | col5[..., 1] << 5 | col5[..., 2] << 10
-    lists, dropped, where = tile_lists(
-        (corners[keep], uv[keep], colours[keep], tex[keep], alpha31[keep]),
-        params, sizes)
+    moving = []
+    if args.game and args.zone is not None:
+        moving = doors_nds.find(args.game, args.image, args.zone, args.dump)
+    kept = (corners, uv, colours, tex, alpha31)
+    leaves, still = leaf_lists(moving, owner, keep, kept, params, sizes)
+    lists, dropped, where = tile_lists(tuple(a[still] for a in kept), params,
+                                       sizes)
     packed = sum(len(item[3]) for item in lists)
     print(f'{len(lists)} lists, {packed >> 10} KB, '
           f'{dropped} too far from their tile', flush=True)
-    cells = cell_sights(corners[keep], mat[keep], where, floors)
+    cells = cell_sights(corners[still], mat[still], where, floors)
     write_mesh(args.out, (SCALE, len(sizes), blob, start_place(floors)),
                lists, cells)
+    doors_nds.write(args.out, leaves)
 
 
 def write_mesh(out, head_parts, lists, cells):

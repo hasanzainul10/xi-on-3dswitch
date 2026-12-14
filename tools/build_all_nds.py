@@ -108,7 +108,8 @@ def steps_of(args, zone, nav, work, pack):
                       os.path.join(args.out, 'sd', 'xinds', 'npc'),
                       '--jobs', args.inner),
          os.path.join(pack, 'npcs.bin')),
-        ('mesh', tool('mesh_nds.py', dump, nav, '--out', pack, *where),
+        ('mesh', tool('mesh_nds.py', dump, nav, '--out', pack, *where,
+                      '--game', args.game, '--image', args.image),
          os.path.join(pack, 'mesh.bin')),
     ]
 

@@ -95,8 +95,8 @@ The tabs:
   there), Status, Trade and More. L or R held and a D-pad or face
   button over a list's row puts it on the cross bar. TP shows in Status.
   More has a second set of squares: Quests, Missions, Key Items,
-  Options, Party, Search, Linkshell, Bazaar, Synthesis, Fish and, in our
-  own Mog House, Delivery Box and Change Job.
+  Options, Party, Search, Linkshell, Bazaar, Synthesis, Fish, Records,
+  Unity and, in our own Mog House, Delivery Box and Change Job.
 - **Party.** The party list. A touch on it opens the Party page.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
@@ -193,6 +193,22 @@ Items. The first row starts it, the second changes the crystal, and the
 rest are what can go in, up to eight. A adds one, Y takes one out and B
 closes the page. The result shows on the top screen and in the Log.
 
+## Records and Unity
+
+`source/records.c` has the 3DS client's two pages.
+
+**Records** (More's Records) goes from the categories to a sub-category to
+an objective, with what is done of each, and the objectives we have set are
+listed under Current. On an objective's page A sets it or claims its
+reward and Y takes it off. L and R page a list. The page reads
+`chronicle_roe.bin`, which `tools/chronicle3ds.py` writes. The file is
+too big to load, so only the categories and each objective's conditions
+are held, about 27 KB while the page is open. The card build does not copy
+the file yet.
+
+**Unity** (More's Unity) has our Unity, its rankings, turning its chat on
+or off, and the list of its members, which is the Search page.
+
 ## Events and cutscenes
 
 An event that asks for text opens the keyboard (`source/dialog.c`). A or
@@ -247,7 +263,16 @@ These take the bottom screen until closed (`source/shop.c`).
 - **Mog House.** It has no room drawn. "Leave Mog House", the last row
   of More's Options, goes back to the town.
 
+## Status effects
+
+Our effects' icons are at the top right of the top screen, eight a row and
+16 at most, with the seconds left in an effect's last minute.
+`tools/status_nds.py` writes them to `effect_icons.bin`, in the HUD's
+colours, as no sprite palette is free. They use the last 2 KB of the
+HUD's part of bank E. The card build does not make the file yet.
+
 ## Not drawn yet
 
-Status effect, job and item icons need more sprite memory and
-converters for `item_icons.bin`, `status_icons.bin` and the job icons.
+A party member's effects, job icons and item icons. A list's rows are 8
+pixels and the bottom screen has no free sprite memory, so an item icon
+has no place in the lists.

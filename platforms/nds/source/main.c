@@ -1084,6 +1084,46 @@ struct tag {
 };
 
 /*
+ * The seconds until the next of our effects with this icon ends, or -1
+ * with no end; used marks the timers taken, as one effect may be on twice
+ */
+static int effect_left(const struct xi_zone *z, uint16_t icon, uint32_t *used)
+{
+	uint64_t now = xi_ms();
+	int j;
+
+	for (j = 0; j < XI_EFFECTS; j++) {
+		if (z->effect_icon[j] != icon || *used & 1u << j)
+			continue;
+		*used |= 1u << j;
+		if (!z->effect_end[j])
+			return -1;
+		return z->effect_end[j] > now ?
+			       (int)((z->effect_end[j] - now + 999) / 1000) :
+			       0;
+	}
+	return -1;
+}
+
+static void effects_show(const struct xi_zone *z)
+{
+	uint16_t effect[HUD_EFFECTS];
+	int left[HUD_EFFECTS];
+	uint32_t used = 0;
+	int i, n = 0;
+
+	for (i = 0; i < XI_EFFECTS && n < HUD_EFFECTS; i++) {
+		uint16_t e = z->effects[i];
+
+		if (!e || e == 0xFF)
+			continue;
+		effect[n] = e;
+		left[n++] = effect_left(z, e, &used);
+	}
+	hud_effects(effect, left, n);
+}
+
+/*
  * The HUD from the zone: names over heads, the target's first with its
  * HP, then the nearest others' that Options show; and the cross bar's
  * layer (1 L, 2 R, 0 none) while L or R is held
@@ -1131,6 +1171,7 @@ static void hud_online(const struct xi_zone *z, int layer)
 		hud_label(k, tag_name(z, tag[k].i), hpp, tag[k].x, tag[k].y);
 	}
 	crossbar_draw(z, layer);
+	effects_show(z);
 }
 
 /* the HUD with made-up values, to see it in the offline viewer */
@@ -1151,7 +1192,11 @@ static void hud_sample(int layer, int frames)
 	static const char *const npc =
 		"Welcome to my shop. The airship is late, so stock is low.";
 
+	static const uint16_t effect[] = { 40, 43, 251 };
+	const int left[] = { -1, 59 - frames / 60 % 60, -1 };
+
 	hud_cast("Cure II", frames % 120 * 100 / 120);
+	hud_effects(effect, left, 3);
 	hud_label(0, "Brunhilde", 100, SCREEN_WIDTH / 2, 70);
 	hud_bar(slot, layer);
 	if (frames % 1800 == 1) {

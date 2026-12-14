@@ -21,6 +21,7 @@
 #include "motion.h"
 #include "page.h"
 #include "pak.h"
+#include "records.h"
 #include "sound.h"
 
 /* a tap of L or R, not a hold for the cross bar */
@@ -165,8 +166,7 @@ int is_player(u32 id)
 
 const char *roe_name(u32 id)
 {
-	(void)id;
-	return "an objective";
+	return records_name(id);
 }
 
 int spell_element(u16 spell)

@@ -78,6 +78,14 @@ void hud_radar(const struct hud_mark *mark, int n, const char *time,
  * it, over screen pixel x, y; name NULL hides it
  */
 void hud_label(int k, const char *name, int hpp, int x, int y);
+/* how many of our status effects show */
+#define HUD_EFFECTS 16
+/*
+ * our status effects' icons at the top right, n of them by number, from
+ * tools/status_nds.py's effect_icons.bin; left the seconds until each
+ * ends, shown in its last minute, or -1
+ */
+void hud_effects(const uint16_t *effect, const int *left, int n);
 /* the HUD's OAM entries, once a frame after npc_draw() */
 void hud_draw(void);
 /* what changed since the last vertical blank, into VRAM */

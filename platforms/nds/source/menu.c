@@ -18,6 +18,7 @@
 #include "logs.h"
 #include "nametag.h"
 #include "page.h"
+#include "records.h"
 #include "shop.h"
 #include "sound.h"
 #include "ui_tabs.h"
@@ -62,8 +63,8 @@ static const char *const page_name[PAGES] = {
 };
 /*
  * The More page's squares: the logs first in enum log_kind's order, the
- * group pages in enum group_page's. The last two are there only in our
- * own Mog House.
+ * group pages in enum group_page's, the records' in enum records_page's.
+ * The last two are there only in our own Mog House.
  */
 enum {
 	MORE_OPTIONS = LOG_KEY_ITEMS + 1,
@@ -73,15 +74,17 @@ enum {
 	MORE_BAZAAR,
 	MORE_SYNTH,
 	MORE_FISH,
+	MORE_ROE,
+	MORE_UNITY,
 	/* these two only in our own Mog House */
 	MORE_DBOX,
 	MORE_JOB,
 	MORES
 };
 static const char *const more_name[MORES] = {
-	"Quests",    "Missions", "Key Items",	 "Options",
-	"Party",     "Search",	 "Linkshell",	 "Bazaar",
-	"Synthesis", "Fish",	 "Delivery Box", "Change Job",
+	"Quests",  "Missions",	"Key Items",	"Options",    "Party",
+	"Search",  "Linkshell", "Bazaar",	"Synthesis",  "Fish",
+	"Records", "Unity",	"Delivery Box", "Change Job",
 };
 /* the jobs, from 1 */
 #define JOBS 22
@@ -139,6 +142,13 @@ static int squares(void)
 static int grid_h(void)
 {
 	return squares() > SQUARES ? GRID_SHORT : GRID_H;
+}
+
+/* the squares' first row: a seventh row of them takes the title's */
+static int grid_y(void)
+{
+	return GRID_Y + (squares() + 1) / 2 * grid_h() > HINT_Y ? TAB_Y :
+								  GRID_Y;
 }
 
 /* a job's level (0x01B), 0 for one we do not have */
@@ -498,6 +508,8 @@ static void choose(int k, bool on_us)
 			fishing_cast(zone);
 		} else if (zone && k == MORE_DBOX)
 			shop_dbox(zone);
+		else if (zone && (k == MORE_ROE || k == MORE_UNITY))
+			records_open(zone, (enum records_page)(k - MORE_ROE));
 		else if (zone && k >= MORE_PARTY)
 			group_open(zone, (enum group_page)(k - MORE_PARTY));
 		else if (zone)
@@ -603,6 +615,7 @@ void menu_group(struct xi_zone *z, enum group_page to)
 	open = true;
 	tab_show(TAB_MENU);
 	logs_close();
+	records_close();
 	bags_close();
 	group_close();
 	craft_close();
@@ -615,9 +628,9 @@ static int square_at(int px, int py)
 {
 	int k;
 
-	if (py < GRID_Y * 8)
+	if (py < grid_y() * 8)
 		return -1;
-	k = (py - GRID_Y * 8) / (grid_h() * 8) * 2 + px / (GRID_W * 8);
+	k = (py - grid_y() * 8) / (grid_h() * 8) * 2 + px / (GRID_W * 8);
 	return k < squares() ? k : -1;
 }
 
@@ -646,6 +659,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		open = true;
 		tab_show(TAB_MENU);
 		logs_close();
+		records_close();
 		bags_close();
 		group_close();
 		craft_close();
@@ -659,10 +673,12 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	 * A log, bag, group or synthesis page has the buttons, but for X
 	 * which closes the menu
 	 */
-	if (logs_shown() || bags_shown() || group_shown() || craft_shown()) {
+	if (logs_shown() || records_shown() || bags_shown() || group_shown() ||
+	    craft_shown()) {
 		if (down & KEY_X && !(held & (KEY_L | KEY_R)) &&
 		    !group_typing()) {
 			logs_close();
+			records_close();
 			bags_close();
 			group_close();
 			craft_close();
@@ -671,6 +687,12 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 			sound_play(SOUND_CANCEL);
 		} else if (logs_shown()) {
 			logs_input(z, down, touch_y);
+		} else if (records_shown()) {
+			k = records_input(z, down, touch_y);
+			if (k) {
+				records_close();
+				group_unity(z, k);
+			}
 		} else if (group_shown()) {
 			group_input(z, down, touch_x, touch_y);
 		} else if (craft_shown()) {
@@ -811,9 +833,11 @@ static void draw_squares(int lit)
 	int k;
 
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
-	page_text(TAB_Y, 1, page == PAGE_MORE ? "More" : "Main Menu", GOLD);
+	if (grid_y() > TAB_Y)
+		page_text(TAB_Y, 1, page == PAGE_MORE ? "More" : "Main Menu",
+			  GOLD);
 	for (k = 0; k < squares(); k++) {
-		int x = k % 2 * GRID_W, y = GRID_Y + k / 2 * grid_h();
+		int x = k % 2 * GRID_W, y = grid_y() + k / 2 * grid_h();
 		const char *name = page == PAGE_MORE ? more_name[k] :
 				   k < LISTED	     ? page_name[k + 1] :
 				   k == SQUARE_TRADE ? "Trade" :
@@ -841,6 +865,10 @@ void menu_draw(void)
 	}
 	if (logs_shown()) {
 		logs_draw(zone);
+		return;
+	}
+	if (records_shown()) {
+		records_draw(zone);
 		return;
 	}
 	if (bags_shown()) {

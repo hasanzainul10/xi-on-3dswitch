@@ -15,6 +15,7 @@
 #include "data.h"
 #include "net.h"
 #include "page.h"
+#include "settings.h"
 
 #define VERSION "30251227_0"
 
@@ -134,6 +135,7 @@ struct xi_zone *net_start(void)
 		page_say("%s", zone->err);
 		return NULL;
 	}
+	zone->unity_chat_on = strcmp(settings_get("unity_chat", "1"), "0") != 0;
 	return zone;
 }
 

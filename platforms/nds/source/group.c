@@ -73,7 +73,7 @@ static int nfound, total;
 /* a search to run once "Searching..." has been drawn: frames to wait */
 static int pending;
 static char sought[16];
-static int sought_zone;
+static int sought_zone, sought_unity;
 
 /* the server's counts already seen */
 static struct {
@@ -375,9 +375,17 @@ static void seek(const char *name, int in)
 {
 	snprintf(sought, sizeof(sought), "%s", name);
 	sought_zone = in;
+	sought_unity = 0;
 	nfound = total = 0;
 	pending = 2;
 	go(RESULTS);
+}
+
+void group_unity(struct xi_zone *z, int leader)
+{
+	zone = z;
+	seek("", -1);
+	sought_unity = leader;
 }
 
 static void run_search(void)
@@ -385,8 +393,8 @@ static void run_search(void)
 	char err[96];
 
 	nfound = xi_search_players(zone->login, sought[0] ? sought : NULL,
-				   sought_zone, 0, found, FOUND, &total, err,
-				   sizeof(err));
+				   sought_zone, sought_unity, found, FOUND,
+				   &total, err, sizeof(err));
 	log_line("sea '%s' zone %d: %d of %d\n", sought, sought_zone, nfound,
 		 total);
 	if (nfound < 0) {

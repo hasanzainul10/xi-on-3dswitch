@@ -5,11 +5,11 @@
  * as a row of sprites of one shape. Behind the cast bar and the list of
  * names is a panel, half see-through over the map.
  *
- * Bank G holds most boxes. The talk window and the radar are too big for
- * it and take the character slots of bank E from BIG_SLOT, which npc.c
- * leaves free. Framed boxes use the window art's palette at OBJ 14, the
- * rest OBJ 15. Characters are drawn at priority 1, so the HUD at 0 is in
- * front of them.
+ * Bank G holds most boxes. The talk window, the radar and the status
+ * icons do not fit and take the character slots of bank E from BIG_SLOT,
+ * which npc.c leaves free. Framed boxes use the window art's palette at
+ * OBJ 14, the rest OBJ 15. Characters are drawn at priority 1, so the
+ * HUD at 0 is in front of them.
  */
 #include <stdio.h>
 #include <string.h>
@@ -17,6 +17,7 @@
 #include <nds.h>
 
 #include "../../3ds/hotbar.h"
+#include "data.h"
 #include "frame.h"
 #include "hud.h"
 #include "page.h"
@@ -91,7 +92,8 @@ enum box_id {
 	SLOT, /* L's D-pad and face buttons, then R's */
 	RADAR = SLOT + 2 * HB_SLOTS,
 	LABEL,
-	BOXES = LABEL + HUD_LABELS
+	EFFECT = LABEL + HUD_LABELS,
+	BOXES = EFFECT + HUD_EFFECTS
 };
 
 struct box {
@@ -143,10 +145,11 @@ static const struct {
 	SLOT_AT(210, 28, 16),
 	SLOT_AT(210, 14, 32),
 	[RADAR] = { 0, 128, 64, 64, 64, PAL },
-	[LABEL... BOXES - 1] = { 0, 0, 128, 32, 16, PAL },
+	[LABEL... EFFECT - 1] = { 0, 0, 128, 32, 16, PAL },
+	[EFFECT... BOXES - 1] = { 0, 0, 16, 16, 16, PAL },
 };
 /* the RAM copies, a half word each four pixels */
-#define BIG_TILES ((256 * 64 + 64 * 64) / 4)
+#define BIG_TILES ((256 * 64 + 64 * 64 + HUD_EFFECTS * 16 * 16) / 4)
 #define SMALL_TILES                                     \
 	((128 * 8 + 256 * 32 + 2 * HB_SLOTS * 16 * 16 + \
 	  HUD_LABELS * 128 * 16) /                      \
@@ -214,7 +217,8 @@ void hud_init(void)
 	for (i = 0; i < BOXES; i++) {
 		struct box *b = &boxes[i];
 		int size = places[i].w * places[i].sh / 4;
-		u16 **from = i == TALK || i == RADAR ? &big : &gfx;
+		u16 **from = i == TALK || i == RADAR || i >= EFFECT ? &big :
+								      &gfx;
 
 		b->x = places[i].x;
 		b->y = places[i].y;
@@ -660,6 +664,58 @@ void hud_label(int k, const char *name, int hpp, int x, int y)
 	if (hpp >= 0)
 		box_bar(b, (w - LABEL_BAR) / 2, 10, LABEL_BAR, hpp,
 			hpp > 25 ? GREEN : RED);
+}
+
+/* an effect's four tiles into b, false without them */
+static bool read_icon(struct box *b, int effect)
+{
+	static FILE *f;
+	static bool tried;
+	static uint32_t count;
+	char path[64], head[8];
+
+	if (!tried) {
+		tried = true;
+		snprintf(path, sizeof(path), "%s/effect_icons.bin", data_dir());
+		f = fopen(path, "rb");
+		if (f && fread(head, 1, 8, f) == 8 && !memcmp(head, "XNI1", 4))
+			memcpy(&count, head + 4, 4);
+	}
+	return (uint32_t)effect < count &&
+	       !fseek(f, 8 + 128 * effect, SEEK_SET) &&
+	       fread(b->tiles, 1, 128, f) == 128;
+}
+
+void hud_effects(const uint16_t *effect, const int *left, int n)
+{
+	static uint32_t was[HUD_EFFECTS];
+	char s[4];
+	int k;
+
+	for (k = 0; k < HUD_EFFECTS; k++) {
+		struct box *b = &boxes[EFFECT + k];
+		int seconds = k < n && left[k] < 60 ? left[k] : -1;
+		uint32_t now;
+
+		b->shown = k < n;
+		if (!b->shown)
+			continue;
+		now = effect[k] | (uint32_t)(seconds + 1) << 16;
+		if (was[k] == now)
+			continue;
+		was[k] = now;
+		/* 8 a row, from the right edge */
+		b->x = SCREEN_WIDTH - 4 - 16 - k % 8 * 17;
+		b->y = 4 + k / 8 * 17;
+		box_clear(b);
+		if (!read_icon(b, effect[k]))
+			continue;
+		b->used = b->w;
+		if (seconds >= 0) {
+			snprintf(s, sizeof(s), "%d", seconds);
+			box_edged(b, b->w - 8 * (int)strlen(s), 8, s, WHITE);
+		}
+	}
 }
 
 static SpriteSize shape(const struct box *b)

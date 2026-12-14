@@ -20,6 +20,8 @@ enum group_page {
 };
 
 void group_open(struct xi_zone *z, enum group_page page);
+/* the search's results: the members of the Unity led by leader */
+void group_unity(struct xi_zone *z, int leader);
 bool group_shown(void);
 void group_close(void);
 /* the keyboard has the whole bottom screen */

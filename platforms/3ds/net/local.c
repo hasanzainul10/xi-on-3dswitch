@@ -6,6 +6,7 @@
 #include "local.h"
 
 #include "account.h"
+#include "../datadir.h"
 
 #include <3ds.h>
 
@@ -13,6 +14,7 @@
 #include <string.h>
 
 /* weak, so absent when the server is not linked */
+#pragma weak xi_local_dialogue
 #pragma weak xi_local_start
 #pragma weak xi_local_state
 #pragma weak xi_local_status
@@ -36,13 +38,46 @@ int local_available(void)
 }
 
 static bool started;
+/* the data set the servers were started for */
+static char dialogue_set[16];
 
-int local_start(void)
+/*
+ * A zone's dialogue file, for the server threads. It does not use
+ * data_path(), whose set the game thread changes.
+ */
+static int dialogue_path(int zone, char *out, size_t n)
 {
+	FILE *f;
+
+	if (dialogue_set[0]) {
+		snprintf(out, n, DATA_DIR "/sets/%s/zones/%d.msg", dialogue_set,
+			 zone);
+		f = fopen(out, "rb");
+		if (f) {
+			fclose(f);
+			return 1;
+		}
+	}
+	snprintf(out, n, DATA_DIR "/zones/%d.msg", zone);
+	return 1;
+}
+
+int local_start(const char *set)
+{
+	if (!started) {
+		snprintf(dialogue_set, sizeof(dialogue_set), "%s", set);
+		if (xi_local_dialogue)
+			xi_local_dialogue(dialogue_path);
+	}
 	if (!xi_local_start || !xi_local_start(LOCAL_DIR))
 		return 0;
 	started = true;
 	return 1;
+}
+
+int local_set_fits(const char *set)
+{
+	return !started || !strcmp(set, dialogue_set);
 }
 
 void local_quit(void)

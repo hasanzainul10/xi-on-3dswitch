@@ -233,7 +233,8 @@ static void read_login(struct xi_zone *z, const uint8_t *m, size_t n)
 	z->mog_exit = z->in_mog_house && n >= 0xAF ? m[0xAE] : 0;
 	/* EventNum (+0x62) 0: the zone-in plays no event */
 	z->zonein_event = n >= 0x66 && rd16(m + 0x62) ? rd16(m + 0x64) : 0;
-	if (z->zonein_event) {
+	/* event 0 is one too: a new character's opening scene */
+	if (n >= 0x66 && rd16(m + 0x62)) {
 		/*
 		 * the event the zone-in plays (LandSandBoat's onZoneIn: an
 		 * arrival, a Mog House's), ours as the actor, run as 0x032's:

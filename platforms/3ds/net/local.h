@@ -19,6 +19,7 @@
  * The server's own functions (xilocal.h, of the xi3ds-lsb fork). Only
  * local.c calls them, through the local_ functions below.
  */
+void xi_local_dialogue(int (*path)(int zone, char *out, size_t n));
 int xi_local_start(const char *dir);
 int xi_local_state(void);
 const char *xi_local_status(void);
@@ -26,8 +27,14 @@ const char *xi_local_status(void);
 /* Whether this build has the server and the card has its data. */
 int local_available(void);
 
-/* Starts the servers: 1, or 0 when they cannot start. */
-int local_start(void);
+/*
+ * Starts the servers: 1, or 0 when they cannot start. Their text numbers
+ * follow the dialogue files of the named data set ("" for the main one).
+ */
+int local_start(const char *set);
+
+/* 0 when the servers were started for another data set than set. */
+int local_set_fits(const char *set);
 
 /*
  * The program's last call. Once the servers were started it ends the

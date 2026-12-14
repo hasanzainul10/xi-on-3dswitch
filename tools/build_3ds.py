@@ -415,8 +415,8 @@ def local_link():
         items = [line.strip() for line in f if line.strip()]
     # local.c refers to the server weakly, which pulls nothing from an
     # archive: -u does
-    return ([f'-Wl,-u,{f}' for f in ('xi_local_start', 'xi_local_state',
-                                     'xi_local_status')] +
+    return ([f'-Wl,-u,{f}' for f in ('xi_local_dialogue', 'xi_local_start',
+                                     'xi_local_state', 'xi_local_status')] +
             [i if i.startswith('-') else os.path.join(LOCAL, i)
              for i in items])
 

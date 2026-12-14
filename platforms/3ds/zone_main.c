@@ -10053,6 +10053,7 @@ static void ev_shown(int state)
  * its replies out
  */
 static void forget_said(void);
+static void keep_greeting(void);
 
 static void run_event(void)
 {
@@ -10235,6 +10236,14 @@ static void events(void)
 		way_known_load(g_login.character);
 		way_known_guides(ev->num + 3);
 		sg_open();
+		return;
+	}
+	/*
+	 * Event 0 of our own is the new character's opening scene, which is
+	 * not played here. Ending it lets the server go on.
+	 */
+	if (!ev->id && ev->npc == g_zone.login->character) {
+		xi_zone_event_reply(&g_zone, 0, 0);
 		return;
 	}
 	gather_motion(ev->npc);
@@ -10445,6 +10454,14 @@ static int g_said_page, g_said_pages;
 static void forget_said(void)
 {
 	g_said_first = g_said_end;
+	g_said_page = 0;
+}
+
+/* only the newest line stays: a shop's greeting, shown while it is open */
+static void keep_greeting(void)
+{
+	if (g_said_end - g_said_first > 1)
+		g_said_first = g_said_end - 1;
 	g_said_page = 0;
 }
 
@@ -21507,7 +21524,7 @@ static void guilds(void)
 					 "The guild is closed today." :
 					 "The guild is closed now.");
 		} else if (g_ui) {
-			forget_said();
+			keep_greeting();
 			g_menu = 0;
 			g_guild = 1;
 			g_zone.nguild_buy = g_zone.nguild_sell = 0;
@@ -21559,7 +21576,7 @@ static void guild_trade(void)
 static void shops(void)
 {
 	if (menus_poll(&g_zone, &g_login) && g_ui) {
-		forget_said();
+		keep_greeting();
 		g_menu = 0;
 		g_shop = SHOP_MENUS;
 		show_shop();
@@ -21571,7 +21588,7 @@ static void shops(void)
 		g_shop_opens = g_zone.shop_opens;
 		g_guild = 0;
 		log_line("shop: %u items\n", g_zone.nshop);
-		forget_said();
+		keep_greeting();
 		g_menu = 0;
 		shop_set(SHOP_BUY);
 	}
@@ -21616,6 +21633,7 @@ static void shop_pad(u32 down)
 	u32 most;
 
 	if (g_shop == SHOP_MENUS && !menus_pad(down)) {
+		forget_said();
 		g_shop = 0;
 		page_closed();
 	}
@@ -21667,6 +21685,7 @@ static void shop_pad(u32 down)
 		return;
 	}
 	if (down & KEY_B) {
+		forget_said();
 		g_shop = 0;
 		page_closed();
 		return;
@@ -28668,7 +28687,12 @@ static void title_offline(void)
 			 "The 3DS's network did not start.");
 		return;
 	}
-	local_start();
+	if (!local_set_fits(g_profiles[k].set)) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "Restart the app to play offline with other data.");
+		return;
+	}
+	local_start(g_profiles[k].set);
 	while (local_state() == 0 && aptMainLoop()) {
 		snprintf(doing, sizeof(doing), "Starting the offline world: %s",
 			 local_status());

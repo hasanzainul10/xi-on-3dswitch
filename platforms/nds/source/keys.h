@@ -23,6 +23,8 @@ enum {
 
 /* the letters, with nothing held */
 void keys_open(void);
+/* the page with the digits */
+void keys_digits(void);
 /* the buttons pressed, and the touch's place when one is KEY_TOUCH */
 int keys_input(uint32_t down, int x, int y);
 /*

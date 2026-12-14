@@ -13,6 +13,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "ahcats.h"
 #include "menus.h"
 #include "page.h"
 
@@ -21,7 +22,6 @@
 #define AH_SOLD 10
 /* the search server's count of stacks for an item that does not stack */
 #define NO_STACKS 0xFFFFFFFFu
-#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
 enum { M_SHUT, M_CUSTOM, M_AUCTION };
 
@@ -35,73 +35,6 @@ enum {
 	AUC_SELL, /* the inventory: an item to put up */
 	AUC_SALES, /* our goods on sale */
 };
-
-struct ah_cat {
-	const char *name;
-	u8 id;
-};
-
-struct ah_group {
-	const char *name;
-	const struct ah_cat *cat;
-	int n;
-};
-
-static const struct ah_cat ah_weapons[] = {
-	{ "Hand-to-Hand", 1 },	{ "Daggers", 2 },      { "Swords", 3 },
-	{ "Great Swords", 4 },	{ "Axes", 5 },	       { "Great Axes", 6 },
-	{ "Scythes", 7 },	{ "Polearms", 8 },     { "Katana", 9 },
-	{ "Great Katana", 10 }, { "Clubs", 11 },       { "Staves", 12 },
-	{ "Ranged", 13 },	{ "Instruments", 14 }, { "Ammunition", 15 },
-	{ "Fishing Gear", 47 }, { "Pet Items", 48 },   { "Grips", 62 },
-};
-
-static const struct ah_cat ah_armor[] = {
-	{ "Shields", 16 },  { "Head", 17 },  { "Body", 18 }, { "Hands", 19 },
-	{ "Legs", 20 },	    { "Feet", 21 },  { "Neck", 22 }, { "Waist", 23 },
-	{ "Earrings", 24 }, { "Rings", 25 }, { "Back", 26 },
-};
-
-static const struct ah_cat ah_scrolls[] = {
-	{ "White Magic", 28 }, { "Black Magic", 29 }, { "Summoning", 30 },
-	{ "Ninjutsu", 31 },    { "Songs", 32 },	      { "Geomancy", 45 },
-	{ "Dice", 60 },
-};
-
-static const struct ah_cat ah_medicines[] = { { "Medicines", 33 } };
-static const struct ah_cat ah_furnishings[] = { { "Furnishings", 34 } };
-static const struct ah_cat ah_crystals[] = { { "Crystals", 35 } };
-
-static const struct ah_cat ah_materials[] = {
-	{ "Smithing", 38 },	{ "Goldsmithing", 39 }, { "Clothcraft", 40 },
-	{ "Leathercraft", 41 }, { "Bonecraft", 42 },	{ "Woodworking", 43 },
-	{ "Alchemy", 44 },	{ "Alchemy 2", 63 },
-};
-
-static const struct ah_cat ah_food[] = {
-	{ "Fish", 51 },	      { "Meat & Eggs", 52 }, { "Seafood", 53 },
-	{ "Vegetables", 54 }, { "Soups", 55 },	     { "Breads & Rice", 56 },
-	{ "Sweets", 57 },     { "Drinks", 58 },	     { "Ingredients", 59 },
-};
-
-static const struct ah_cat ah_others[] = {
-	{ "Cards", 36 },       { "Cursed Items", 37 }, { "Misc.", 46 },
-	{ "Ninja Tools", 49 }, { "Beast-made", 50 },   { "Automaton", 61 },
-	{ "Misc. 2", 64 },     { "Misc. 3", 65 },
-};
-
-static const struct ah_group ah_groups[] = {
-	{ "Weapons", ah_weapons, (int)ARRAY_SIZE(ah_weapons) },
-	{ "Armor", ah_armor, (int)ARRAY_SIZE(ah_armor) },
-	{ "Scrolls", ah_scrolls, (int)ARRAY_SIZE(ah_scrolls) },
-	{ "Medicines", ah_medicines, (int)ARRAY_SIZE(ah_medicines) },
-	{ "Furnishings", ah_furnishings, (int)ARRAY_SIZE(ah_furnishings) },
-	{ "Materials", ah_materials, (int)ARRAY_SIZE(ah_materials) },
-	{ "Food", ah_food, (int)ARRAY_SIZE(ah_food) },
-	{ "Crystals", ah_crystals, (int)ARRAY_SIZE(ah_crystals) },
-	{ "Others", ah_others, (int)ARRAY_SIZE(ah_others) },
-};
-#define NGROUPS ((int)ARRAY_SIZE(ah_groups))
 
 static const char *const top_rows[] = { "Buy", "Sell", "Sales status" };
 

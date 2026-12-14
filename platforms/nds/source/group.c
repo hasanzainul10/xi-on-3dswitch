@@ -40,6 +40,7 @@ enum kind {
 	R_CHECK,
 	R_INVITE,
 	R_TRADE,
+	R_BAZAAR,
 	R_SEEK,
 	R_LEAVE,
 	R_POOL,
@@ -197,6 +198,8 @@ static void rows(void)
 			if (we_lead() && !target_in_party(zone, t))
 				add(R_INVITE, 0);
 			add(R_TRADE, 0);
+			if (zone->entity[t].bazaar)
+				add(R_BAZAAR, 0);
 		}
 	}
 	add(R_SEEK, 0);
@@ -240,11 +243,11 @@ static void jobs(char *out, size_t size, int job, int level, int sub,
 static void party_row(int k, struct row *r)
 {
 	static const char *const word[] = {
-		[R_CHECK] = "Check",	  [R_INVITE] = "Invite",
-		[R_TRADE] = "Trade with", [R_TELL] = "Tell",
-		[R_LOOK] = "Check",	  [R_LEADER] = "Make leader",
-		[R_KICK] = "Kick",	  [R_LEAVE] = "Leave Party",
-		[R_SEEK] = "Seek Party",
+		[R_CHECK] = "Check",	    [R_INVITE] = "Invite",
+		[R_TRADE] = "Trade with",   [R_TELL] = "Tell",
+		[R_BAZAAR] = "Bazaar of",   [R_LOOK] = "Check",
+		[R_LEADER] = "Make leader", [R_KICK] = "Kick",
+		[R_LEAVE] = "Leave Party",  [R_SEEK] = "Seek Party",
 	};
 	const struct xi_member *p;
 	int kind = list[k].kind;
@@ -263,7 +266,7 @@ static void party_row(int k, struct row *r)
 		return;
 	}
 	snprintf(r->left, sizeof(r->left), "%s", word[kind]);
-	if (kind <= R_TRADE && target() >= 0)
+	if (kind <= R_BAZAAR && target() >= 0)
 		snprintf(r->right, sizeof(r->right), "%.15s",
 			 name_of(zone->entity[target()].id));
 	else if (kind == R_SEEK)
@@ -305,6 +308,12 @@ static void choose(int k, bool pass)
 	case R_TRADE:
 		group_close();
 		shop_trade(zone);
+		break;
+	case R_BAZAAR:
+		if (t < 0)
+			break;
+		group_close();
+		shop_bazaar(zone, t);
 		break;
 	case R_SEEK:
 		seeking = !seeking;

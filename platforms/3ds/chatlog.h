@@ -14,6 +14,10 @@
 
 /* the Main tab's log, then the Chat, Party and LS tabs' */
 #define HIST 40
+/* the tabs that keep a history: a client with fewer pages sets this */
+#ifndef HIST_TABS
+#define HIST_TABS 4
+#endif
 #define LOG_COLOUR 0xE8E8F0FFu
 /* a speaker's name over the world, with its end */
 #define SAID_BY 24
@@ -47,7 +51,7 @@ struct hist_line {
 	struct log_mark mark;
 	u16 count;
 };
-extern struct hist_line g_hist[4][HIST];
+extern struct hist_line g_hist[HIST_TABS][HIST];
 extern u32 g_nhist[4];
 /* a tab's page to be made again: set by each line added */
 extern int g_tab_dirty;

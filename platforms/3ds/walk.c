@@ -14,7 +14,9 @@
 #include <math.h>
 #include <string.h>
 
+#ifndef WALKERS
 #define WALKERS 256
+#endif
 #define ENTITIES 4096
 /* enough for MOST_DELAY at the closest updates */
 #define SAMPLES 10

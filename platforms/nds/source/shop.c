@@ -9,6 +9,9 @@
 #include "../../3ds/items.h"
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
+#include "ask.h"
+#include "auction.h"
+#include "market.h"
 #include "page.h"
 #include "shop.h"
 #include "sound.h"
@@ -29,6 +32,9 @@ enum mode {
 	TRADE,
 	INVITE,
 	HOUSE,
+	/* market.c's and auction.c's pages */
+	MARKET,
+	AUCTION,
 	/* with another player: asked by them, asking them, the window */
 	ASKED,
 	WAIT,
@@ -134,8 +140,19 @@ static int rows(void)
 	}
 }
 
+/* what the page shown must undo before another takes its place */
+static void leave(void)
+{
+	if (mode == MARKET)
+		market_close();
+	else if (mode == AUCTION)
+		auction_close();
+}
+
 static void open_mode(enum mode to)
 {
+	if (mode != to)
+		leave();
 	/* another page over a player's trade ends it */
 	if (with_player(mode) && !with_player(to))
 		xi_zone_trade_answer(zone, XI_TRADE_CANCEL);
@@ -153,6 +170,7 @@ void shop_close(void)
 {
 	if (mode == SHUT)
 		return;
+	leave();
 	mode = SHUT;
 	tab_show(tab_shown());
 	g_tab_dirty = 1;
@@ -188,6 +206,27 @@ void shop_leave_house(struct xi_zone *z)
 {
 	zone = z;
 	open_mode(HOUSE);
+}
+
+void shop_dbox(struct xi_zone *z)
+{
+	zone = z;
+	open_mode(MARKET);
+	market_dbox(z);
+}
+
+void shop_bazaar(struct xi_zone *z, int index)
+{
+	zone = z;
+	open_mode(MARKET);
+	market_bazaar(z, index);
+}
+
+void shop_prices(struct xi_zone *z)
+{
+	zone = z;
+	open_mode(MARKET);
+	market_prices(z);
 }
 
 static void guild_came(void)
@@ -333,6 +372,9 @@ void shop_poll(struct xi_zone *z)
 	guild_came();
 	shop_came();
 	trade_came();
+	market_poll(z);
+	if (auction_poll(z))
+		open_mode(AUCTION);
 	if (z->bag_changes != seen.bags) {
 		seen.bags = z->bag_changes;
 		if (mode == SHOP || mode == GUILD) {
@@ -571,7 +613,7 @@ static void menu_keys(uint32_t down)
 	}
 }
 
-uint32_t shop_input(uint32_t down, int touch_y)
+uint32_t shop_input(uint32_t down, int touch_x, int touch_y)
 {
 	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_UP |
 			      KEY_DOWN | KEY_LEFT | KEY_RIGHT;
@@ -581,6 +623,27 @@ uint32_t shop_input(uint32_t down, int touch_y)
 		return down;
 	if (down & (mine | KEY_TOUCH))
 		g_tab_dirty = 1;
+	/* these two read their own touches and make their own sounds */
+	if (mode == MARKET || mode == AUCTION) {
+		if (down && ask_typing()) {
+			if (mode == MARKET)
+				market_input(down, touch_x, touch_y);
+			else
+				auction_input(down, touch_x, touch_y);
+		} else if (down) {
+			if (down & KEY_A)
+				sound_play(SOUND_CONFIRM);
+			else if (down & KEY_B)
+				sound_play(SOUND_CANCEL);
+			else if (down & (KEY_UP | KEY_DOWN))
+				sound_play(SOUND_MOVE);
+			if (!(mode == MARKET ?
+				      market_input(down, touch_x, touch_y) :
+				      auction_input(down, touch_x, touch_y)))
+				shop_close();
+		}
+		return down & ~(mine | KEY_TOUCH);
+	}
 	/* a touch picks a row, and a second on it is A */
 	if (down & KEY_TOUCH) {
 		k = page_row_at(touch_y, rows(), top);
@@ -759,6 +822,12 @@ static void shop_page(void)
 void shop_draw(void)
 {
 	switch (mode) {
+	case MARKET:
+		market_draw();
+		break;
+	case AUCTION:
+		auction_draw();
+		break;
 	case SHOP:
 	case GUILD:
 		shop_page();

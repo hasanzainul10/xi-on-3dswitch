@@ -95,8 +95,8 @@ The tabs:
   there), Status, Trade and More. L or R held and a D-pad or face
   button over a list's row puts it on the cross bar. TP shows in Status.
   More has a second set of squares: Quests, Missions, Key Items,
-  Options, Party, Search, Linkshell and, in our own Mog House, Change
-  Job.
+  Options, Party, Search, Linkshell, Bazaar and, in our own Mog House,
+  Delivery Box and Change Job.
 - **Party.** The party list. A touch on it opens the Party page.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
@@ -155,6 +155,26 @@ we have.
 - **Linkshell.** The message of the shell we wear, and Y sets it. A
   shell is put on or taken off with A in Items.
 
+## Economy
+
+Numbers (a count, a price) and names are typed on the keyboard
+(`source/ask.c`). `source/market.c` has the delivery box and the bazaars.
+
+- **Delivery Box**, in the Mog House. A takes a parcel out, X returns it
+  to its sender, Y changes to the box we send from and B closes it. In
+  that box A sends an item or takes a sent one back, and asks who for and
+  how many. Y goes back to the received box.
+- **Another player's bazaar.** Target them, open More's Party, and take
+  "Bazaar of". A buys, Left and Right set the count, B ends.
+- **Our bazaar**, More's Bazaar. A sets an item's price, Y takes it off
+  and B opens the bazaar.
+- **Auction house** (`source/auction.c`). Talk to its counter. Buy goes
+  through the categories to an item, which shows what is on sale as
+  singles and stacks and the last prices: A bids on one, Y on a stack.
+  Sell lists an item (A one, Y a stack) and asks a price, then the fee.
+  Sales status shows what we have up, and A takes one back. What sells
+  comes to the delivery box.
+
 ## Events and cutscenes
 
 An event that asks for text opens the keyboard (`source/dialog.c`). A or
@@ -182,6 +202,12 @@ what is left, so `source/reserve.c` keeps 96 KB that an event's script
 blocks and a game map's file are read into. Tables too large to keep
 (item names, `equip.bin`) are read from the card a row at a time. A
 DSi has 16 MB, and none of this is tight there.
+
+The heap also depends on what the program leaves out. The Makefile keeps
+mbedTLS's server side and unused ciphers out of the link
+(`source/tlstrim.c`), and sizes the tables shared with the 3DS to what
+the DS shows (`WALKERS`, `HIST_TABS`). The log's line at each zone says
+how much is free and the largest piece of it.
 
 The HUD's sprites are in VRAM bank G (16 KB), and the talk window and
 the radar in three of bank E's 4 KB character slots. A zone drawn as a

@@ -27,7 +27,29 @@ LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/maxmod \
 # 0x9FF is the highest entity index a server sends: the DS's 4 MB need the
 # rest
 # a dropped link is joined again (source/net.c), which takes some seconds
-DEFINES		:= -std=gnu11 -DXI_ENTITIES=2560 -DXI_SILENCE_MS=45000
+# WALKERS and HIST_TABS shrink the 3DS's shared tables to what the DS shows
+DEFINES		:= -std=gnu11 -DXI_ENTITIES=2560 -DXI_SILENCE_MS=45000 \
+		   -DWALKERS=128 -DHIST_TABS=1
 INCLUDEDIRS	:= shim
+
+# mbedTLS comes built with a server and every cipher: see source/tlstrim.c
+TLS_UNUSED	:= mbedtls_ssl_handshake_server_step \
+		   mbedtls_ssl_tls13_handshake_server_step \
+		   $(addprefix mbedtls_des_,crypt_cbc crypt_ecb free init \
+		     setkey_dec setkey_enc) \
+		   $(addprefix mbedtls_des3_,crypt_cbc crypt_ecb free init \
+		     set2key_dec set2key_enc set3key_dec set3key_enc) \
+		   $(foreach c,aria camellia,$(addprefix mbedtls_$(c)_,\
+		     crypt_cbc crypt_cfb128 crypt_ctr crypt_ecb free init \
+		     setkey_dec setkey_enc)) \
+		   $(addprefix mbedtls_ripemd160_,clone finish free init \
+		     starts update) \
+		   $(addprefix mbedtls_sha3_,clone finish free init starts \
+		     update) \
+		   $(addprefix mbedtls_ecjpake_,check derive_secret free \
+		     init read_round_one read_round_two set_point_format \
+		     setup write_round_one write_round_two write_shared_key)
+LDFLAGS		:= -Wl,--undefined=tls_absent $(foreach f,$(TLS_UNUSED),\
+		   -Wl,--wrap=$(f) -Wl,--defsym=__wrap_$(f)=tls_absent)
 
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile

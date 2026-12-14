@@ -7,7 +7,7 @@
 /* lines back a key's line is looked for, to take its place */
 #define KEY_REACH 8
 
-struct hist_line g_hist[4][HIST];
+struct hist_line g_hist[HIST_TABS][HIST];
 u32 g_nhist[4];
 int g_tab_dirty;
 struct log_mark g_mark;
@@ -16,8 +16,11 @@ int g_later_line;
 void hist_add(int which, const char *line, u32 colour)
 {
 	struct log_mark mark = which ? (struct log_mark){ 0 } : g_mark;
-	u32 n = g_nhist[which], k;
+	u32 n, k;
 
+	if (which < 0 || which >= HIST_TABS)
+		return;
+	n = g_nhist[which];
 	if (g_later_line)
 		mark.key = 0;
 	if (!which)

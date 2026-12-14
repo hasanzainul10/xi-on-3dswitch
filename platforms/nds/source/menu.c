@@ -27,6 +27,8 @@
 /* the first page's grid: two squares across, each this many characters */
 #define GRID_W (PAGE_COLS / 2)
 #define GRID_H 3
+/* a page with more squares than fit at that height */
+#define GRID_SHORT 2
 #define GRID_Y (TAB_Y + 1)
 
 enum {
@@ -58,20 +60,23 @@ static const char *const page_name[PAGES] = {
 };
 /*
  * The More page's squares: the logs first in enum log_kind's order, the
- * group pages in enum group_page's. The last, Change Job, is there only
- * in our own Mog House.
+ * group pages in enum group_page's. The last two are there only in our
+ * own Mog House.
  */
 enum {
 	MORE_OPTIONS = LOG_KEY_ITEMS + 1,
 	MORE_PARTY,
 	MORE_SEARCH,
 	MORE_LINKSHELL,
+	MORE_BAZAAR,
+	/* these two only in our own Mog House */
+	MORE_DBOX,
 	MORE_JOB,
 	MORES
 };
 static const char *const more_name[MORES] = {
-	"Quests", "Missions", "Key Items", "Options",
-	"Party",  "Search",   "Linkshell", "Change Job",
+	"Quests", "Missions",  "Key Items", "Options",	    "Party",
+	"Search", "Linkshell", "Bazaar",    "Delivery Box", "Change Job",
 };
 /* the jobs, from 1 */
 #define JOBS 22
@@ -122,8 +127,13 @@ static bool own_house(void)
 static int squares(void)
 {
 	if (page == PAGE_MORE)
-		return own_house() ? MORES : MORE_JOB;
+		return own_house() ? MORES : MORE_DBOX;
 	return page == PAGE_TOP ? SQUARES : 0;
+}
+
+static int grid_h(void)
+{
+	return squares() > SQUARES ? GRID_SHORT : GRID_H;
 }
 
 /* a job's level (0x01B), 0 for one we do not have */
@@ -473,6 +483,10 @@ static void choose(int k, bool on_us)
 			enter(PAGE_OPTIONS);
 		else if (k == MORE_JOB)
 			enter(PAGE_JOBS);
+		else if (zone && k == MORE_BAZAAR)
+			shop_prices(zone);
+		else if (zone && k == MORE_DBOX)
+			shop_dbox(zone);
 		else if (zone && k >= MORE_PARTY)
 			group_open(zone, (enum group_page)(k - MORE_PARTY));
 		else if (zone)
@@ -588,7 +602,7 @@ static int square_at(int px, int py)
 
 	if (py < GRID_Y * 8)
 		return -1;
-	k = (py - GRID_Y * 8) / (GRID_H * 8) * 2 + px / (GRID_W * 8);
+	k = (py - GRID_Y * 8) / (grid_h() * 8) * 2 + px / (GRID_W * 8);
 	return k < squares() ? k : -1;
 }
 
@@ -780,14 +794,15 @@ static void draw_squares(int lit)
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	page_text(TAB_Y, 1, page == PAGE_MORE ? "More" : "Main Menu", GOLD);
 	for (k = 0; k < squares(); k++) {
-		int x = k % 2 * GRID_W, y = GRID_Y + k / 2 * GRID_H;
+		int x = k % 2 * GRID_W, y = GRID_Y + k / 2 * grid_h();
 		const char *name = page == PAGE_MORE ? more_name[k] :
 				   k < LISTED	     ? page_name[k + 1] :
 				   k == SQUARE_TRADE ? "Trade" :
 						       "More";
 
-		page_frame(x, y, GRID_W, GRID_H, k == lit);
-		page_text(y + 1, x + (GRID_W - (int)strlen(name)) / 2, name,
+		page_frame(x, y, GRID_W, grid_h(), k == lit);
+		page_text(y + grid_h() - 2,
+			  x + (GRID_W - (int)strlen(name)) / 2, name,
 			  k == lit ? GOLD : WHITE);
 	}
 }

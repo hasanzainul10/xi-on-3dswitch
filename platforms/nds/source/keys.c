@@ -79,6 +79,11 @@ void keys_open(void)
 	lit_row = -1;
 }
 
+void keys_digits(void)
+{
+	numbers = true;
+}
+
 static int press(const struct key *k)
 {
 	char c;

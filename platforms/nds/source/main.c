@@ -9,6 +9,7 @@
  * monsters the server tells of show. Each zone the server moves us to
  * is opened from the data folder (data.h).
  */
+#include <malloc.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@
 #include "settings.h"
 #include "cutscene.h"
 #include "data.h"
+#include "ask.h"
 #include "battle.h"
 #include "chat.h"
 #include "crossbar.h"
@@ -690,11 +692,50 @@ static void log_parts(void)
 	parts_chars = 0;
 }
 
+/*
+ * What is kept between frames for a character drawn. Only those near are
+ * drawn, so these are a pool and not a slot for every entity index.
+ */
+#define POSES 128
+struct pose {
+	uint64_t died;
+	struct work work;
+	float phase;
+	uint32_t used; /* the frame it was last drawn in, 0 never */
+	uint16_t entity;
+};
+
+/* entity i's pose, taking over the one longest unused for a newcomer */
+static struct pose *pose_for(int i, uint32_t frame)
+{
+	static struct pose poses[POSES];
+	static uint8_t slot[XI_ENTITIES]; /* each one's pose, plus 1 */
+	struct pose *p = &poses[0];
+	int k;
+
+	if (slot[i]) {
+		p = &poses[slot[i] - 1];
+	} else {
+		for (k = 1; k < POSES; k++)
+			if (poses[k].used < p->used)
+				p = &poses[k];
+		if (p->used)
+			slot[p->entity] = 0;
+		memset(p, 0, sizeof(*p));
+		p->entity = (uint16_t)i;
+		slot[i] = (uint8_t)(p - poses + 1);
+	}
+	p->used = frame;
+	return p;
+}
+
 static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
-	static float phases[XI_ENTITIES], our_phase;
-	static uint64_t died[XI_ENTITIES], we_died;
-	static struct work works[XI_ENTITIES], our_work;
+	static float our_phase;
+	static uint64_t we_died;
+	static struct work our_work;
+	static uint32_t frame;
+	struct pose *pose;
 	struct gear_look look;
 	struct gear_look *dress = NULL;
 	int32_t at[3];
@@ -716,6 +757,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		npc_add(z->login->character, at, z->yaw, sprite, dress,
 			swing >= 0 ? swing : motion, phase, NULL);
 	part_end(PART_OURS);
+	frame++;
 	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
 		float place[3], their_pace, dx, dz;
@@ -749,11 +791,12 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		place[1] = e->pos[1];
 		to_fixed(place, at);
 		part_end(PART_WALK);
+		pose = pose_for(i, frame);
 		motion = gait(their_pace, e->speed_base, standing(e->status),
-			      sprite, dress, dt, &phases[i]);
-		phase = (uint16_t)(phases[i] * 65535);
-		motion = fallen(&died[i], motion, sprite, dress, &phase);
-		motion = worked(&works[i], e->status, motion, dress, &phase);
+			      sprite, dress, dt, &pose->phase);
+		phase = (uint16_t)(pose->phase * 65535);
+		motion = fallen(&pose->died, motion, sprite, dress, &phase);
+		motion = worked(&pose->work, e->status, motion, dress, &phase);
 		swing = battle_motion(e->id, &phase);
 		take_stance(dress, swing >= 0 ? swing : motion);
 		part_end(PART_GAIT);
@@ -851,6 +894,14 @@ static int largest_free_kb(void)
 	return lo;
 }
 
+/* all the heap has left, its holes and what it has yet to claim */
+static int total_free_kb(void)
+{
+	struct mallinfo m = mallinfo();
+
+	return (int)((m.fordblks + (getHeapLimit() - getHeapEnd())) >> 10);
+}
+
 /* a problem, on the Log tab and in the log file */
 static void say_problem(const char *fmt, int zone)
 {
@@ -878,8 +929,8 @@ static void open_zone(int zone)
 		say_problem("No NPCs in zone %d.", zone);
 	if (!move_open(zone))
 		say_problem("No collision for zone %d.", zone);
-	log_line("zone %d open, %d KB in one piece free\n", zone,
-		 largest_free_kb());
+	log_line("zone %d open, %d KB free, %d in one piece\n", zone,
+		 total_free_kb(), largest_free_kb());
 	lines_open(zone);
 	dialog_zone(zone);
 }
@@ -974,6 +1025,10 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 	}
 	if (group_typing()) {
 		group_draw(z);
+		return;
+	}
+	if (ask_typing()) {
+		ask_draw();
 		return;
 	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
@@ -1213,8 +1268,10 @@ int main(void)
 			second = now;
 			sky_now(z);
 			if (++seconds % 10 == 0) {
-				log_line("%d fps, %d KB in one piece free\n",
-					 fps, largest_free_kb());
+				log_line(
+					"%d fps, %d KB free, %d in one piece\n",
+					fps, total_free_kb(),
+					largest_free_kb());
 				log_line("music %lu frames short\n",
 					 (unsigned long)music_short());
 				log_steps();
@@ -1235,8 +1292,11 @@ int main(void)
 			chat_close();
 		if (dialog_open() || death_open() || shop_open())
 			group_type_end();
+		if (dialog_open() || death_open())
+			ask_close();
 		was_typing = chat_typing();
-		if (!chat_typing() && !dialog_typing() && !group_typing())
+		if (!chat_typing() && !dialog_typing() && !group_typing() &&
+		    !ask_typing())
 			tabs_input(down, touch.px, touch.py);
 		/* the last row of the map's screen is still the tabs' */
 		if (mapview_shown() && down & KEY_TOUCH &&
@@ -1246,7 +1306,7 @@ int main(void)
 		if (!chat_typing() && !dialog_open())
 			down = death_input(down);
 		if (!chat_typing() && !dialog_open() && !death_open())
-			down = shop_input(down, touch.py);
+			down = shop_input(down, touch.px, touch.py);
 		if (!chat_typing() && !dialog_open() && !death_open() &&
 		    !shop_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
@@ -1273,13 +1333,13 @@ int main(void)
 		if (held & (KEY_L | KEY_R))
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		layer = 0;
-		if (!chat_typing() && !group_typing())
+		if (!chat_typing() && !group_typing() && !ask_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
 		chat_input(z, down, touch.px, touch.py);
 		if (z) {
 			if (down & KEY_START && !chat_typing() &&
-			    !group_typing())
+			    !group_typing() && !ask_typing())
 				xi_zone_logout(z);
 			step_to(STEP_NET);
 			if (!net_poll())

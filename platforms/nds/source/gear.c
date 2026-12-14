@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * Characters put together from tools/gearpack_nds.py's layers: a file
- * for each race, slot and model, its pieces put down far to near. The
- * files are kept whole, and a missing one is remembered as missing, so
+ * for each race, slot and model, and in battle one for each kind too,
+ * its pieces put down far to near. The files are kept whole,
+ * and a missing one is remembered as missing, so
  * a look without its layers costs one look at the card.
  */
 #include <stdio.h>
@@ -18,7 +19,10 @@
 #include "pak.h"
 #include "motion.h"
 
-#define SLOTS 6
+/* the face and the five armour slots, then the weapons of the two hands */
+#define BODY 6
+#define SLOTS 8
+#define RACES 8
 /* the files kept: a DSi has 16 MB, a DS 4 */
 #define CACHED_DSI 256
 #define CACHED_DS 48
@@ -40,7 +44,7 @@
 #define SHADE 115
 
 struct file {
-	uint8_t race, slot;
+	uint8_t race, slot, kind;
 	uint16_t model;
 	unsigned int used;
 	int sets; /* the sets that hold it: it is not let go while any do */
@@ -55,11 +59,11 @@ struct piece {
 };
 
 /*
- * A look's six files, found once when it is first drawn: a character's
+ * A look's files, found once when it is first drawn: a character's
  * frames then need no file looked for. Looks worn by many share one.
  */
-#define SETS_DSI 40
-#define SETS_DS 8
+#define SETS_DSI 32
+#define SETS_DS 6
 /* the files a set holds stay: the cache keeps room for every set's */
 #if SETS_DSI * SLOTS > CACHED_DSI || SETS_DS * SLOTS > CACHED_DS
 #error "more sets than the file cache holds"
@@ -120,13 +124,36 @@ static bool sane(const uint8_t *d, long len)
 	       (uint32_t)len;
 }
 
+int gear_kind(int race, uint16_t main)
+{
+	static uint8_t *kinds[RACES + 1];
+	static size_t sizes[RACES + 1];
+	static bool read[RACES + 1];
+	uint16_t model = main & 0xfff;
+	char path[96];
+
+	if (race < 1 || race > RACES)
+		return -1;
+	if (!read[race]) {
+		read[race] = true;
+		snprintf(path, sizeof(path), "%s/battle/%d.xk", data_dir(),
+			 race);
+		kinds[race] = card_read(path, &sizes[race]);
+	}
+	if (!kinds[race] || model >= sizes[race])
+		return -1;
+	return kinds[race][model];
+}
+
 static void load(struct file *f)
 {
-	char path[96];
+	char path[96], kind[8] = "";
 	size_t len = 0;
 
-	snprintf(path, sizeof(path), "%s/g/%d/%d/%d.bin", data_dir(), f->race,
-		 f->slot, f->model);
+	if (f->kind)
+		snprintf(kind, sizeof(kind), ".k%u", f->kind);
+	snprintf(path, sizeof(path), "%s/g/%d/%d/%d%s.bin", data_dir(), f->race,
+		 f->slot, f->model, kind);
 	f->data = card_read(path, &len);
 	f->len = (long)len;
 	if (f->data && !sane(f->data, f->len)) {
@@ -135,8 +162,11 @@ static void load(struct file *f)
 	}
 }
 
-/* A slot's file, loaded if it is not kept; NULL when it is not there. */
-static struct file *file_of(int race, int slot, int model)
+/*
+ * A slot's file, loaded if it is not kept; its data is NULL when it is
+ * not there. NULL when this frame cannot read it.
+ */
+static struct file *file_of(int race, int slot, int model, int kind)
 {
 	struct file *f = NULL;
 	int i;
@@ -145,9 +175,9 @@ static struct file *file_of(int race, int slot, int model)
 		struct file *c = &cache[i];
 
 		if (c->known && c->race == race && c->slot == slot &&
-		    c->model == model) {
+		    c->model == model && c->kind == kind) {
 			c->used = ++ticks;
-			return c->data ? c : NULL;
+			return c;
 		}
 		if (!c->sets && (!f || c->used < f->used))
 			f = c;
@@ -159,14 +189,17 @@ static struct file *file_of(int race, int slot, int model)
 	f->race = race;
 	f->slot = slot;
 	f->model = model;
+	f->kind = kind;
 	f->known = true;
 	f->used = ++ticks;
 	load(f);
-	return f->data ? f : NULL;
+	return f;
 }
 
 static int model_of(const struct gear_look *look, int slot)
 {
+	if (slot >= BODY)
+		return look->weapon[slot - BODY] & 0xFFF;
 	return slot ? look->armour[slot - 1] & 0xFFF : look->face;
 }
 
@@ -186,8 +219,9 @@ bool gear_may_load(void)
 
 static bool same_look(const struct gear_look *a, const struct gear_look *b)
 {
-	return a->race == b->race && a->face == b->face &&
-	       !memcmp(a->armour, b->armour, sizeof(a->armour));
+	return a->race == b->race && a->face == b->face && a->kind == b->kind &&
+	       !memcmp(a->armour, b->armour, sizeof(a->armour)) &&
+	       (!a->kind || !memcmp(a->weapon, b->weapon, sizeof(a->weapon)));
 }
 
 static void let_go(struct set *t)
@@ -242,12 +276,19 @@ static struct set *set_of(const struct gear_look *look)
 	}
 	t->used = ++ticks;
 	for (s = 0; s < SLOTS && !t->full; s++) {
-		if (t->files[s])
+		struct file *f;
+
+		/* out of battle no weapon shows, and a hand may be empty */
+		if (t->files[s] ||
+		    (s >= BODY && (!look->kind || !model_of(look, s))))
 			continue;
-		t->files[s] = file_of(look->race, s, model_of(look, s));
-		if (!t->files[s])
+		f = file_of(look->race, s, model_of(look, s), look->kind);
+		if (!f || (!f->data && s < BODY))
 			return NULL;
-		t->files[s]->sets++;
+		if (!f->data)
+			continue;
+		t->files[s] = f;
+		f->sets++;
 	}
 	t->full = true;
 	return t;
@@ -398,12 +439,17 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 			d = k;
 	}
 	for (s = 0; s < SLOTS; s++)
-		hides |= u16_at(files[s]->data + 6);
+		if (files[s])
+			hides |= u16_at(files[s]->data + 6);
 	for (s = 0; s < SLOTS; s++) {
 		const uint8_t *end, *p;
 		int count;
 
+		if (!files[s])
+			continue;
 		p = view(files[s], motion, frame, facing, &end);
+		if (!p && s >= BODY)
+			continue;
 		if (!p)
 			return false;
 		count = *p++;
@@ -433,7 +479,7 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 	outline(pix);
 	memset(pal, 0, 256 * sizeof(*pal));
 	for (s = 0; s < SLOTS; s++) {
-		for (i = 1; i < 16; i++) {
+		for (i = 1; i < 16 && files[s]; i++) {
 			uint16_t c = u16_at(files[s]->data + 8 + 2 * i);
 
 			pal[s * 15 + i] = c;

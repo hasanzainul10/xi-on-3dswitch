@@ -6,15 +6,26 @@
 #include <stdint.h>
 
 /*
- * A character put together from layers: its race, face and armour. The
- * layers are tools/gearpack_nds.py's g/ folder, in the data folder.
+ * A character put together from layers: its race, face and armour, and
+ * its weapons while it fights. The layers are tools/gearpack_nds.py's g/
+ * folder, in the data folder. Zero the whole of one before filling it,
+ * as two are compared byte by byte.
  */
 struct gear_look {
 	uint8_t race, face;
+	/* the battle kind it holds (gear_kind()); 0 out of battle */
+	uint8_t kind, spare;
 	uint16_t armour[5]; /* head, body, hands, legs, feet models */
+	uint16_t weapon[2]; /* main and off hand, drawn in battle only */
 };
 
-/* Whether every layer of a look is there. */
+/*
+ * The battle kind of a main-hand model on a race (tools/gear3ds.py's
+ * battle/<race>.xk, a byte a model; model 0, none, is hand to hand),
+ * or -1 when it is not known.
+ */
+int gear_kind(int race, uint16_t main);
+
 /* each frame, first: the frame's budget of files read from the card */
 void gear_frame(void);
 /*
@@ -23,13 +34,18 @@ void gear_frame(void);
  * it)
  */
 bool gear_may_load(void);
+/*
+ * Whether every layer of a look is there. A weapon without a layer for
+ * the kind is left out.
+ */
 bool gear_ready(const struct gear_look *look);
 
 /*
  * Puts a look together in a motion's (motion.h) frame and a drawn
  * facing (0 s to 4 n) as 64 x 64 8-bit colour indexes, row by row, and
  * its 256 colours (BGR555, 0 unused). Each slot has 15 colours of its
- * own; a pixel just outside the character is its neighbour's colour plus
+ * own, eight slots at most;
+ * a pixel just outside the character is its neighbour's colour plus
  * GEAR_SHADE, a darker one. False when a layer is missing.
  */
 #define GEAR_SHADE 128

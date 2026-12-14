@@ -22,7 +22,9 @@ what it plays:
       (not for weapons, which show only in battle)
   <out>/g/<race>/<slot>/<model>.k<kind>.bin  BATTLE, as a main hand of
       that battle kind (tools/gear3ds.py battle_kind) holds them: with
-      --battle, for every kind a part of armour, a weapon for its own
+      --battle, for every kind a part of armour, a main weapon for its
+      own, an off-hand one for the one-handed kinds. Ranged weapons have
+      none: they show only while shooting.
 
 A file, little-endian:
   "XNG2", how many motions (u8, a pad byte), the classes this model hides
@@ -64,9 +66,12 @@ FACE = 0
 STILL = (('idl', 1), ('wlk', 8), ('run', 8), ('ded', 4), ('cor', 1),
          ('ma0', 2), ('ma1', 4), ('ma2', 2), ('si0', 3), ('si1', 1),
          ('si2', 3), ('lo0', 3), ('lo1', 1), ('lo2', 3))
-BATTLE = (('btl', 2), ('at0', 4), ('at1', 4), ('at2', 4), ('in', 3),
-          ('ot', 3), ('brn', 8))
+BATTLE = (('btl', 2), ('at0', 4), ('at1', 4), ('at2', 4))
 KINDS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 127)
+# the kinds with a hand free for the off-hand: sword, dagger, katana, and
+# axe or club
+ONE_HANDED = (1, 3, 7, 127)
+MAIN, SUB, RANGED = WEAPONS
 
 
 def needed(path):
@@ -212,7 +217,9 @@ def main():
             if slot not in WEAPONS:
                 todo.append((race, slot, model, STILL, None, ''))
             continue
-        if slot in WEAPONS:
+        if slot == RANGED:
+            continue
+        if slot == MAIN:
             if race not in kinds_of:
                 kinds_of[race] = gear3ds.battle_kinds(
                     xifiles.Files(args.game), xifiles.Client(args.image),
@@ -220,7 +227,7 @@ def main():
             kinds = kinds_of[race]
             own = [kinds[model]] if model < len(kinds) else []
         else:
-            own = KINDS
+            own = ONE_HANDED if slot == SUB else KINDS
         todo += [(race, slot, model, BATTLE, k, f'.k{k}') for k in own]
     jobs = [(args.game, args.image, race, slot, model, motions, kind)
             for race, slot, model, motions, kind, tail in todo

@@ -776,9 +776,22 @@ void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
 		nadded = 0;
 		fresh = false;
 	}
-	if (nadded == ADDED || (sprite < 0 && !(look && gear_ready(look))))
+	if (nadded == ADDED)
 		return;
-	n = &added[nadded++];
+	n = &added[nadded];
+	n->dressed = false;
+	if (look) {
+		n->look = *look;
+		n->dressed = gear_ready(&n->look);
+		/* out of the battle stance while its layers are read */
+		if (!n->dressed && n->look.kind) {
+			n->look.kind = 0;
+			n->dressed = gear_ready(&n->look);
+		}
+	}
+	if (sprite < 0 && !n->dressed)
+		return;
+	nadded++;
 	n->id = id;
 	memcpy(n->pos, pos, sizeof(n->pos));
 	n->facing = map_facing(yaw);
@@ -787,9 +800,6 @@ void npc_add(uint32_t id, const int32_t pos[3], float yaw, int sprite,
 	n->phase = phase;
 	n->feet = FEET_Y;
 	n->cols = 1;
-	n->dressed = look && gear_ready(look);
-	if (n->dressed)
-		n->look = *look;
 	snprintf(n->name, sizeof(n->name), "%s", name ? name : "");
 	map_project(n->pos, &n->x, &n->y, &n->depth);
 }
@@ -809,8 +819,12 @@ static int frame_of(struct npc *n)
 	int frames;
 
 	if (n->dressed) {
+		/* some kinds have fewer attacks, and battle layers no idle */
 		if (!gear_frames(&n->look, n->motion))
-			n->motion = MOTION_IDLE;
+			n->motion = !n->look.kind ? MOTION_IDLE :
+				    n->motion > MOTION_ATTACK0 ?
+						    MOTION_ATTACK0 :
+						    MOTION_BATTLE;
 		frames = gear_frames(&n->look, n->motion);
 		return frames ? n->phase * frames >> 16 : -1;
 	}

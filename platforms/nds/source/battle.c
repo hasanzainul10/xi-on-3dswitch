@@ -16,6 +16,7 @@
 #include "crossbar.h"
 #include "data.h"
 #include "fx.h"
+#include "gear.h"
 #include "hud.h"
 #include "motion.h"
 #include "page.h"
@@ -39,7 +40,6 @@
  * MELEE_FX + its weapon's battle kind times 2, plus 1 for a critical
  */
 #define MELEE_FX 20000
-#define RACES 8
 /* a main hand whose kind the game files do not say (tools/gear3ds.py) */
 #define KIND_UNKNOWN 127
 #define SWINGS 16
@@ -259,33 +259,6 @@ static void basics(struct xi_zone *z)
 	}
 }
 
-/*
- * The battle kind of a main-hand model on a race (tools/gear3ds.py's
- * battle/<race>.xk, a byte a model; model 0, none, is hand to hand),
- * or -1 when it is not known.
- */
-static int weapon_kind(int race, uint16_t main)
-{
-	static uint8_t *kinds[RACES + 1];
-	static size_t sizes[RACES + 1];
-	static bool read[RACES + 1];
-	uint16_t model = main & 0xfff;
-	char path[96];
-
-	if (race < 1 || race > RACES)
-		return -1;
-	if (!read[race]) {
-		read[race] = true;
-		snprintf(path, sizeof(path), "%s/battle/%d.xk", data_dir(),
-			 race);
-		kinds[race] = card_read(path, &sizes[race]);
-	}
-	if (!kinds[race] || model >= sizes[race] ||
-	    kinds[race][model] == KIND_UNKNOWN)
-		return -1;
-	return kinds[race][model];
-}
-
 /* A player's race and main hand, false for anyone else. */
 static bool player_weapon(const struct xi_zone *z, uint32_t id, int *race,
 			  uint16_t *main)
@@ -321,8 +294,8 @@ static bool spark(struct xi_zone *z, const struct xi_action *a)
 
 	if (a->actor >= FIRST_NPC || !player_weapon(z, a->actor, &race, &main))
 		return false;
-	kind = weapon_kind(race, main);
-	if (kind < 0)
+	kind = gear_kind(race, main);
+	if (kind < 0 || kind == KIND_UNKNOWN)
 		return false;
 	fx_play(MELEE_FX + kind * 2 + (a->crit || a->message == 67), a->actor,
 		a->target, NULL, NULL);

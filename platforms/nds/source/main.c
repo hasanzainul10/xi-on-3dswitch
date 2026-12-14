@@ -351,13 +351,28 @@ static int standing(int status)
 }
 
 /*
+ * Fighting, a character is drawn from the battle layers of its main
+ * hand's kind, with its weapons; else from its still layers.
+ */
+static void take_stance(struct gear_look *look, int motion)
+{
+	int kind = -1;
+
+	if (!look)
+		return;
+	if (motion == MOTION_BATTLE || motion >= MOTION_ATTACK0)
+		kind = gear_kind(look->race, look->weapon[0]);
+	look->kind = kind > 0 ? (uint8_t)kind : 0;
+}
+
+/*
  * A character's motion for going pace yalms a second, and its phase
  * (0 to 1) moved on by dt seconds. base is its motion speed base, and
  * still the motion it holds while it stands. The motion's length comes
  * from its layers (look) when they are there, else from its sprite.
  */
 static int gait(float pace, int base, int still, int sprite,
-		const struct gear_look *look, float dt, float *phase)
+		struct gear_look *look, float dt, float *phase)
 {
 	float rate = 1;
 	int motion, ms;
@@ -368,6 +383,7 @@ static int gait(float pace, int base, int still, int sprite,
 		motion = MOTION_WALK;
 	else
 		motion = MOTION_RUN;
+	take_stance(look, motion);
 	ms = look && gear_ready(look) ? gear_cycle_ms(look, motion) : 0;
 	if (!ms)
 		ms = npc_cycle_ms(sprite, motion);
@@ -398,20 +414,23 @@ static void add_offline_self(const float pos[3], float yaw, float pace,
 }
 
 /*
- * The race, face and armour of a player or an NPC dressed as one, or
- * NULL.
+ * The race, face, armour and weapons of a player or an NPC dressed as
+ * one, or NULL.
  */
-static const struct gear_look *look_of(const struct xi_entity *e,
-				       struct gear_look *look)
+static struct gear_look *look_of(const struct xi_entity *e,
+				 struct gear_look *look)
 {
 	int i;
 
 	if (!e->seen || (e->kind != XI_PLAYER && e->kind != XI_DRESSED))
 		return NULL;
+	memset(look, 0, sizeof(*look));
 	look->race = e->race;
 	look->face = e->look[0];
 	for (i = 0; i < 5; i++)
 		look->armour[i] = e->look[i + 1];
+	look->weapon[0] = e->look[6];
+	look->weapon[1] = e->look[7];
 	return look;
 }
 
@@ -436,8 +455,8 @@ static int sprite_of(const struct xi_entity *e)
  * Our own look: the server sends no 0x00D for us, so it is the last
  * 0x051's (after a change of gear), else the character list's
  */
-static const struct gear_look *our_look(const struct xi_zone *z,
-					struct gear_look *look)
+static struct gear_look *our_look(const struct xi_zone *z,
+				  struct gear_look *look)
 {
 	const struct xi_entity *e = z->self_index < XI_ENTITIES ?
 					    &z->entity[z->self_index] :
@@ -445,6 +464,7 @@ static const struct gear_look *our_look(const struct xi_zone *z,
 	const uint16_t *from = NULL;
 	int i;
 
+	memset(look, 0, sizeof(*look));
 	if (e && e->race) {
 		look->race = e->race;
 		from = e->look;
@@ -459,15 +479,18 @@ static const struct gear_look *our_look(const struct xi_zone *z,
 	look->face = from[0];
 	for (i = 0; i < 5; i++)
 		look->armour[i] = from[i + 1];
+	look->weapon[0] = from[6];
+	look->weapon[1] = from[7];
 	{
 		static struct gear_look was;
 
 		if (memcmp(&was, look, sizeof(was))) {
 			was = *look;
-			log_line("our look: race %d face %x %x %x %x %x %x\n",
+			log_line("our look: %d %x %x %x %x %x %x %x %x\n",
 				 look->race, look->face, look->armour[0],
 				 look->armour[1], look->armour[2],
-				 look->armour[3], look->armour[4]);
+				 look->armour[3], look->armour[4],
+				 look->weapon[0], look->weapon[1]);
 		}
 	}
 	return look;
@@ -542,7 +565,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	static float phases[XI_ENTITIES], our_phase;
 	static uint64_t died[XI_ENTITIES], we_died;
 	struct gear_look look;
-	const struct gear_look *dress = NULL;
+	struct gear_look *dress = NULL;
 	int32_t at[3];
 	int i, motion, sprite, swing;
 	uint16_t phase;
@@ -556,6 +579,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	phase = (uint16_t)(our_phase * 65535);
 	motion = fallen(&we_died, motion, sprite, dress, &phase);
 	swing = battle_motion(z->login->character, &phase);
+	take_stance(dress, swing >= 0 ? swing : motion);
 	npc_add(z->login->character, at, z->yaw, sprite, dress,
 		swing >= 0 ? swing : motion, phase, NULL);
 	part_end(PART_OURS);
@@ -595,6 +619,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		phase = (uint16_t)(phases[i] * 65535);
 		motion = fallen(&died[i], motion, sprite, dress, &phase);
 		swing = battle_motion(e->id, &phase);
+		take_stance(dress, swing >= 0 ? swing : motion);
 		part_end(PART_GAIT);
 		npc_add(e->id, at, e->yaw, sprite, dress,
 			swing >= 0 ? swing : motion, phase, e->name);

@@ -88,8 +88,8 @@ enum box_id {
 	TALK,
 	CAST,
 	NAMES,
-	SLOT, /* L's up, left, right and down, then R's */
-	RADAR = SLOT + 8,
+	SLOT, /* L's D-pad and face buttons, then R's */
+	RADAR = SLOT + 2 * HB_SLOTS,
 	LABEL,
 	BOXES = LABEL + HUD_LABELS
 };
@@ -107,11 +107,9 @@ struct box {
 
 static struct box boxes[BOXES];
 
-/* the radar at the left of the foot, L's slots and R's at the right */
+/* the radar at the left of the foot, then L's slots and R's */
 #define SLOTS_Y 144
-#define SLOTS_L 128
-#define SLOTS_R 200
-/* a slot's box, dx and dy from its side's left and SLOTS_Y */
+/* a slot's box, dx and dy from its diamond's left and SLOTS_Y */
 #define SLOT_AT(x, dx, dy) { (x) + (dx), SLOTS_Y + (dy), 16, 16, 16, PAL }
 
 static const struct {
@@ -121,22 +119,36 @@ static const struct {
 } places[BOXES] = {
 	[TALK] = { 0, 128, 256, 64, 64, FRAME_PAL },
 	[CAST] = { 64, 130, 128, 32, 8, PAL },
-	[NAMES] = { 128, SLOTS_Y - 48, 128, 64, 32, PAL },
-	[SLOT + 0] = SLOT_AT(SLOTS_L, 16, 0),
-	[SLOT + 1] = SLOT_AT(SLOTS_L, 0, 16),
-	[SLOT + 2] = SLOT_AT(SLOTS_L, 32, 16),
-	[SLOT + 3] = SLOT_AT(SLOTS_L, 16, 32),
-	[SLOT + 4] = SLOT_AT(SLOTS_R, 16, 0),
-	[SLOT + 5] = SLOT_AT(SLOTS_R, 0, 16),
-	[SLOT + 6] = SLOT_AT(SLOTS_R, 32, 16),
-	[SLOT + 7] = SLOT_AT(SLOTS_R, 16, 32),
+	[NAMES] = { 0, SLOTS_Y - 48, 256, 64, 32, PAL },
+	/*
+	 * each side's D-pad diamond, then its face buttons', each slot up,
+	 * left, right and down as its button sits
+	 */
+	[SLOT] = SLOT_AT(68, 14, 0),
+	SLOT_AT(68, 0, 16),
+	SLOT_AT(68, 28, 16),
+	SLOT_AT(68, 14, 32),
+	SLOT_AT(114, 14, 0),
+	SLOT_AT(114, 0, 16),
+	SLOT_AT(114, 28, 16),
+	SLOT_AT(114, 14, 32),
+	SLOT_AT(164, 14, 0),
+	SLOT_AT(164, 0, 16),
+	SLOT_AT(164, 28, 16),
+	SLOT_AT(164, 14, 32),
+	SLOT_AT(210, 14, 0),
+	SLOT_AT(210, 0, 16),
+	SLOT_AT(210, 28, 16),
+	SLOT_AT(210, 14, 32),
 	[RADAR] = { 0, 128, 64, 64, 64, PAL },
 	[LABEL... BOXES - 1] = { 0, 0, 128, 32, 16, PAL },
 };
 /* the RAM copies, a half word each four pixels */
 #define BIG_TILES ((256 * 64 + 64 * 64) / 4)
-#define SMALL_TILES \
-	((128 * 8 + 128 * 32 + 8 * 16 * 16 + HUD_LABELS * 128 * 16) / 4)
+#define SMALL_TILES                                     \
+	((128 * 8 + 256 * 32 + 2 * HB_SLOTS * 16 * 16 + \
+	  HUD_LABELS * 128 * 16) /                      \
+	 4)
 static u16 tiles[BIG_TILES + SMALL_TILES];
 
 /* what the talk window holds: an event's line, or what was said last */
@@ -444,19 +456,21 @@ static bool slot_changed(struct shown_slot *was, const struct hud_slot *s,
 	return true;
 }
 
-void hud_bar(const struct hud_slot slot[2][4], int held)
+void hud_bar(const struct hud_slot slot[2][HB_SLOTS], int held)
 {
-	static const char button[4] = { 'X', 'Y', 'A', 'B' };
-	static struct shown_slot was[8], listed[4];
+	static const char *const button[HB_SLOTS] = {
+		"Up", "Lf", "Rt", "Dn", "X", "Y", "A", "B",
+	};
+	static struct shown_slot was[2 * HB_SLOTS], listed[HB_SLOTS];
 	struct box *names = &boxes[NAMES];
 	bool changed = false;
 	char name[16];
 	int side, k;
 
 	for (side = 0; side < 2; side++)
-		for (k = 0; k < 4; k++) {
+		for (k = 0; k < HB_SLOTS; k++) {
 			const struct hud_slot *s = &slot[side][k];
-			int i = side * 4 + k;
+			int i = side * HB_SLOTS + k;
 			bool lit = held == side + 1;
 
 			boxes[SLOT + i].shown = true;
@@ -468,18 +482,19 @@ void hud_bar(const struct hud_slot slot[2][4], int held)
 		memset(listed, 0, sizeof(listed));
 		return;
 	}
-	for (k = 0; k < 4; k++)
+	for (k = 0; k < HB_SLOTS; k++)
 		changed |= slot_changed(&listed[k], &slot[held - 1][k], false);
 	if (!changed)
 		return;
 	box_clear(names);
-	for (k = 0; k < 4; k++) {
+	/* the D-pad's in the left column, the face buttons' in the right */
+	for (k = 0; k < HB_SLOTS; k++) {
 		const struct hud_slot *s = &slot[held - 1][k];
-		char letter[2] = { button[k], 0 };
+		int x = k / 4 * 128, y = k % 4 * 8;
 
-		box_text(names, 4, 8 * k, letter, GOLD);
+		box_text(names, x + 4, y, button[k], GOLD);
 		snprintf(name, sizeof(name), "%.13s", s->name ? s->name : "-");
-		box_text(names, 20, 8 * k, name, s->ready ? WHITE : GREY);
+		box_text(names, x + 24, y, name, s->ready ? WHITE : GREY);
 	}
 	/* the panel behind spans the box */
 	names->used = names->w;

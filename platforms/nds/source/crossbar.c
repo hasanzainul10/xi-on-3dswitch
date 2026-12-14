@@ -14,8 +14,11 @@
 
 #define BAD_COLOUR 0xE87070FFu
 
-/* the HUD's up, left, right and down: X, Y, A and B (hotbar.c's 4 to 7) */
-static const int shown_slot[4] = { 4, 7, 5, 6 };
+/*
+ * hotbar.c's slots in the HUD's order: the D-pad's up, left, right and
+ * down, then X, Y, A and B, which sit the same way
+ */
+static const int shown_slot[HB_SLOTS] = { 0, 3, 1, 2, 4, 7, 5, 6 };
 static struct hotbar bar;
 static char path[64];
 
@@ -27,10 +30,7 @@ void crossbar_init(void)
 
 int crossbar_slot(int layer, uint32_t down)
 {
-	int k = layer ? hb_button_slot(down & (KEY_A | KEY_B | KEY_X | KEY_Y)) :
-			-1;
-
-	return k >= 4 ? k : -1;
+	return layer ? hb_button_slot(down & XBAR_KEYS) : -1;
 }
 
 void crossbar_set(int layer, int k, struct hb_slot s)
@@ -64,19 +64,19 @@ void crossbar_use(struct xi_zone *z, int layer, int k)
 
 void crossbar_draw(const struct xi_zone *z, int held)
 {
-	static struct hud_slot slot[2][4];
+	static struct hud_slot slot[2][HB_SLOTS];
 	static unsigned int calls;
 	static int was_held = -1;
 	int side, k;
 
 	/* what is ready is asked a few times a second */
 	if (held == was_held && calls++ % 8) {
-		hud_bar((const struct hud_slot(*)[4])slot, held);
+		hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, held);
 		return;
 	}
 	was_held = held;
 	for (side = 0; side < 2; side++)
-		for (k = 0; k < 4; k++) {
+		for (k = 0; k < HB_SLOTS; k++) {
 			const struct hb_slot *s =
 				hb_slot(&bar, side, shown_slot[k]);
 			u32 wait;
@@ -86,5 +86,5 @@ void crossbar_draw(const struct xi_zone *z, int held)
 				z && s->kind && xbar_ready(z, &bar, s, &wait)
 			};
 		}
-	hud_bar((const struct hud_slot(*)[4])slot, held);
+	hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, held);
 }

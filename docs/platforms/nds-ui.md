@@ -17,7 +17,7 @@ what, and what is still missing.
 | Y held, and L or R | brings the camera closer (L) or further (R) |
 | B held, and up or down | brings the camera closer (up) or further (down) |
 | L or R tapped | the next target, the nearest first |
-| L or R held, and A, B, X or Y | uses a cross bar slot |
+| L or R held, and the D-pad or A, B, X or Y | uses a cross bar slot. The buttons do nothing else meanwhile |
 | SELECT | the next bottom-screen tab |
 | START | logs out |
 | touch | picks a list's row or a menu's square, and a second touch uses it; on the Log tab, opens the keyboard; on the Map tab, zooms |
@@ -54,9 +54,10 @@ Drift, Stay or Centred.
   Target, or Hidden (settings.txt's names_players and so on). Up to 8
   show, the target's and the nearest others'.
 - the cast bar
-- the cross bar at the right foot, always: L's four slots and R's. A
-  slot has its kind's colour and two letters, dim when not ready.
-  Holding L or R lights its side and lists its four names above.
+- the cross bar at the right of the foot, always: L's eight slots and
+  R's, each side a D-pad diamond and a face button diamond. A slot has
+  its kind's colour and two letters, dim when not ready. Holding L or R
+  lights its side and lists its eight names above.
 - the radar at the left foot (`source/radar.c`): north, east, south and
   west turning with the camera, and a dot for each one within 20 yalms
   (party purple, players blue, NPCs green, monsters red for the jobs
@@ -91,8 +92,8 @@ The tabs:
 - **Menu.** A grid of squares, as the 3DS client's Main Menu: Magic,
   Abilities and Weapon Skills (their kinds, then what we know with MP
   and recasts), Items, Equipment (each slot, and what may be worn
-  there), Status and Options. L or R held and a face button over a
-  list's row puts it on the cross bar. TP shows in Status.
+  there), Status and Options. L or R held and a D-pad or face button
+  over a list's row puts it on the cross bar. TP shows in Status.
 - **Party.** The party list.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place

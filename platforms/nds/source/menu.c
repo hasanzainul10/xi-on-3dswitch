@@ -438,7 +438,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	int k, *c;
 
 	zone = z;
-	if (down & KEY_X && !menu_open()) {
+	if (down & KEY_X && !(held & (KEY_L | KEY_R)) && !menu_open()) {
 		open = true;
 		tab_show(TAB_MENU);
 		enter(PAGE_TOP);

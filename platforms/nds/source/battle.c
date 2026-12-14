@@ -462,8 +462,8 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		since = xi_ms();
 		layer_used = false;
 	}
-	/* a face button with L or R held is the cross bar's */
-	if (held & lr && down & (KEY_A | KEY_B | KEY_X | KEY_Y)) {
+	/* the D-pad and face buttons with L or R held are the cross bar's */
+	if (held & lr && down & XBAR_KEYS) {
 		int layer = held & KEY_L ? 1 : 2;
 		int k = crossbar_slot(layer, down);
 

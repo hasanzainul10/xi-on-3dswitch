@@ -11,6 +11,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "../../3ds/hotbar.h"
+
 /* the sprite memory and palettes, after the video banks are set */
 void hud_init(void);
 /* the window art's palette, again once it is read (frame.h) */
@@ -44,7 +46,7 @@ struct hud_slot {
  * held 1 (L) or 2 (R) lights that side and lists its names above the
  * bar.
  */
-void hud_bar(const struct hud_slot slot[2][4], int held);
+void hud_bar(const struct hud_slot slot[2][HB_SLOTS], int held);
 
 /* the radar's dial: its middle and half sizes, in the radar's box */
 #define HUD_DIAL_X 32

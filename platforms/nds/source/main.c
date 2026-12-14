@@ -935,15 +935,17 @@ static void hud_online(const struct xi_zone *z, int layer)
 /* the HUD with made-up values, to see it in the offline viewer */
 static void hud_sample(int layer, int frames)
 {
-	static const struct hud_slot slot[2][4] = {
+	static const struct hud_slot slot[2][HB_SLOTS] = {
 		{ { "Cure", HB_MAGIC, true },
 		  { "Fire", HB_MAGIC, true },
 		  { "Provoke", HB_ABILITY, false },
-		  { "Berserk", HB_ABILITY, true } },
+		  { "Berserk", HB_ABILITY, true },
+		  { "Warcry", HB_ABILITY, true } },
 		{ { "Fast Blade", HB_SKILL, true },
 		  { "Potion", HB_ITEM, true },
 		  { NULL, HB_EMPTY, false },
-		  { "Pull", HB_MACRO, true } },
+		  { "Pull", HB_MACRO, true },
+		  { "Meditate", HB_ABILITY, false } },
 	};
 	static const char *const npc =
 		"Welcome to my shop. The airship is late, so stock is low.";
@@ -1103,6 +1105,9 @@ int main(void)
 			   camera_keys(&held, &down, keysUp(), dt)) {
 			turned = true;
 		}
+		/* with L or R held the D-pad is the cross bar's, not walking */
+		if (held & (KEY_L | KEY_R))
+			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		layer = 0;
 		if (!chat_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,

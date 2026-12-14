@@ -80,8 +80,9 @@
 /* pixels from the screen's middle to its top for a tangent of 1 */
 #define FOCAL (SCREEN_HEIGHT / 2 * 4096 / TAN_Y)
 /*
- * the vertices a frame sends at most, by threes: the 3D engine keeps 6144,
- * but those off the screen are not kept, and a group's box takes in some
+ * the groups' cost a frame sends at most: the 3D engine keeps 2048 polygons
+ * and 6144 vertices, but those off the screen are not kept, and a group's
+ * box takes in some
  */
 #define BUDGET 3500
 /* the groups a frame draws at most */
@@ -127,7 +128,7 @@ struct entry {
 	uint32_t at, n, whole;
 };
 
-/* a list's group: its cost, a third of its vertices, its box and list */
+/* a list's group: its cost (mesh_nds.py), its box and list */
 struct group {
 	uint16_t cost;
 	int16_t box[6];

@@ -6,11 +6,12 @@ Usage: mesh_nds.py <zone.xizd> <zone.nav> --out <dir>
 
 The camera turns and tilts freely, so every lit triangle is kept. Two
 that make a flat quad are sent as one, which the DS counts as one
-polygon (quads()). They go into world tiles of TILE_YALMS square by
-their middle, and by height in bands of BAND_YALMS. A tile's list is a
-group for each CELL_YALMS cube its triangles' middles are in, each with
-its box, so the client sends only those in view. Triangles of no size
-are left out; the rest show both sides, and fade into the fog
+polygon (quads()), and polygons side by side as strips, which share
+their vertices (strips()). They go into world tiles of TILE_YALMS square
+by their middle, and by height in bands of BAND_YALMS. A tile's list is
+a group for each CELL_YALMS cube its triangles' middles are in, each
+with its box, so the client sends only those in view. Triangles of no
+size are left out; the rest show both sides, and fade into the fog
 (POLYGON_ATTR).
 
 Most of a town's triangles in the camera's view are hidden behind
@@ -33,10 +34,11 @@ and the client sends only those.
     1/16 yalm, the game's y), where its list starts past the lists'
     table (u32), its bytes packed (u32) and unpacked (u32), 0 (u32)
   then the lists, LZ11 (tools/lz11.py). Unpacked, a list is how many
-  groups it has (u32), then each group: 0xFFFF (u16), its cost, a third
-  of its vertices (u16), its box (6 x s16: least x, y, z then most,
-  1/16 yalm from the tile's middle), then its own list: its length in
-  words (u32) then the words. Then for each walkable cell, by row (z),
+  groups it has (u32), then each group: 0xFFFF (u16), its cost, the more
+  of its polygons and a third of its vertices (u16), its box (6 x s16:
+  least x, y, z then most, 1/16 yalm from the tile's middle), then its
+  own list: its length in words (u32) then the words. Then for each
+  walkable cell, by row (z),
   column (x) and floor:
     its column and row (s16 each, pvs_nds.CELL_YALMS yalms), its floor
     (s16, 1/16 yalm, the game's y), 0 (u16), where what it sees starts
@@ -96,7 +98,7 @@ TEXCOORD_MOST = 32767
 COLOR, TEXCOORD, VTX_16 = 0x20, 0x22, 0x23
 POLYGON_ATTR, TEXIMAGE_PARAM, BEGIN_VTXS = 0x29, 0x2A, 0x40
 # BEGIN_VTXS's parameter
-TRIANGLES, QUADS = 0, 1
+TRIANGLES, QUADS, TRIANGLE_STRIP, QUAD_STRIP = 0, 1, 2, 3
 # each command's parameter words, by its id
 PARAMS = np.zeros(256, np.int64)
 PARAMS[[COLOR, TEXCOORD, VTX_16, POLYGON_ATTR, TEXIMAGE_PARAM,
@@ -241,8 +243,8 @@ def channels(colours):
 
 def quad_of(a, b, place, uvs, rgb, size):
     """The quad triangles a and b make, or None: its corners in order, as
-    (triangle, corner) each, and the whole repeats that move b's texture
-    coordinates onto a's."""
+    (triangle, corner) each, turning as a's do, and the whole repeats that
+    move b's texture coordinates onto a's."""
     at = {tuple(p): i for i, p in enumerate(place[a])}
     shared = [(at[tuple(p)], j) for j, p in enumerate(place[b])
               if tuple(p) in at]
@@ -274,7 +276,10 @@ def quad_of(a, b, place, uvs, rgb, size):
             t * (values[i1] - values[i2])
         if np.abs(run_on - got).max() > slack:
             return None
-    return ((a, i2), (a, i0), (b, j2), (a, i1)), off
+    ring = ((a, i2), (a, i0), (b, j2), (a, i1))
+    if (i0 - i2) % 3 != 1:
+        ring = ring[:1] + ring[:0:-1]
+    return ring, off
 
 
 def quads(place, uvs, rgb, size):
@@ -298,6 +303,130 @@ def quads(place, uvs, rgb, size):
                     used[a] = used[b] = True
                     out.append(quad)
     return out, np.flatnonzero(~used)
+
+
+def match(a, b, size):
+    """The texels of whole repeats that corner b's texture is past a's,
+    where the two look the same, else None. A corner is (place, colour,
+    texels, (triangle, corner))."""
+    if a[0] != b[0] or any(
+            abs(p - q) > COLOUR_SLACK // 2 for p, q in zip(a[1], b[1])):
+        return None
+    past = tuple(round((q - p) / s) * s for p, q, s in zip(a[2], b[2], size))
+    if any(abs(q - d - p) > TEXEL_SLACK / 2
+           for p, q, d in zip(a[2], b[2], past)):
+        return None
+    return past
+
+
+def added(ring, a, b, turn, size):
+    """The corners polygon ring adds to a strip that ends a, b, their
+    texture moved on to the strip's, or None where it has not that side.
+    turn is 1 where ring goes from a to b, -1 from b to a."""
+    n = len(ring)
+    for i in range(n):
+        past = match(a, ring[i], size)
+        if past is None:
+            continue
+        j = (i + turn) % n
+        if match(b, ring[j], size) != past:
+            continue
+        rest = [ring[(i - turn) % n]]
+        if n == 4:
+            rest.append(ring[(j + turn) % n])
+        return [(p, c, (t[0] - past[0], t[1] - past[1]), of)
+                for p, c, t, of in rest]
+    return None
+
+
+def strips(rings, size):
+    """Joins polygons of one shape, each its corners in order, into
+    strips, starting at those with the fewest neighbours. Each strip's
+    corners in the order sent, and how many polygons it is.
+
+    Every polygon keeps the way its corners turn: where two surfaces lie
+    on each other, the DS draws by which side faces the camera."""
+    sides = [[frozenset((r[k - 1][0], r[k][0])) for k in range(len(r))]
+             for r in rings]
+    edges = {}
+    for i, ring_sides in enumerate(sides):
+        for side in ring_sides:
+            edges.setdefault(side, []).append(i)
+    # a strip's texture coordinates all come from one start
+    reach = [TEXCOORD_MOST / TEXEL_UNIT - s for s in size]
+
+    def walk(strip, taken):
+        while True:
+            a, b = strip[-2], strip[-1]
+            # every second triangle of a strip is read backwards
+            turn = -1 if len(rings[0]) == 3 and len(strip) % 2 else 1
+            for j in edges.get(frozenset((a[0], b[0])), ()):
+                if j in taken:
+                    continue
+                more = added(rings[j], a, b, turn, size)
+                if more and all(
+                        max(v) - min(v) <= r for v, r in zip(
+                            zip(*(c[2] for c in strip + more)), reach)):
+                    strip += more
+                    taken.add(j)
+                    break
+            else:
+                return
+
+    used, out = set(), []
+    for i in sorted(range(len(rings)),
+                    key=lambda i: sum(len(edges[s]) for s in sides[i])):
+        if i in used:
+            continue
+        ring, best, most = rings[i], [], set()
+        order = (0, 1, 3, 2) if len(ring) == 4 else (0, 1, 2)
+        for k in range(len(ring)):
+            strip = [ring[(k + n) % len(ring)] for n in order]
+            taken = used | {i}
+            walk(strip, taken)
+            # a strip of an odd number of triangles turns over reversed
+            if len(ring) == 4 or not len(strip) % 2:
+                strip.reverse()
+                walk(strip, taken)
+            if len(taken) > len(most):
+                best, most = strip, taken
+        out.append((best, len(most - used)))
+        used = most
+    return out
+
+
+def batches(place, uvs, rgb, size):
+    """A texture's triangles as (BEGIN_VTXS's shape, triangles, corners,
+    texture coordinates), the last three a row for each run of vertices
+    whose texture coordinates start in one repeat."""
+    def corner(i, k, off=0):
+        return (tuple(place[i, k].tolist()), tuple(rgb[i, k].tolist()),
+                tuple(((uvs[i, k] - off) * size).tolist()), (int(i), k))
+
+    pairs, single = quads(place, uvs, rgb, size)
+    # the third corner is the second triangle's
+    quad_rings = [[corner(i, k, off if n == 2 else 0)
+                   for n, (i, k) in enumerate(c)] for c, off in pairs]
+    tri_rings = [[corner(i, k) for k in range(3)] for i in single]
+    out = []
+    for rings, alone_shape, strip_shape in (
+            (quad_rings, QUADS, QUAD_STRIP),
+            (tri_rings, TRIANGLES, TRIANGLE_STRIP)):
+        alone, joined = [], []
+        for strip, n in strips(rings, size.tolist()):
+            if n > 1:
+                joined.append((strip_shape, [strip]))
+            else:
+                # a quad's strip order crosses its last two corners
+                alone.append(strip[:2] + strip[:1:-1])
+        if alone:
+            out.append((alone_shape, alone))
+        out += joined
+    return [(shape,
+             np.array([[c[3][0] for c in row] for row in rows]),
+             np.array([[c[3][1] for c in row] for row in rows]),
+             np.array([[c[2] for c in row] for row in rows]) / size)
+            for shape, rows in out]
 
 
 def vertices(col, tc, xy, z, colour):
@@ -343,7 +472,7 @@ def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
     new = np.ones(len(t), bool)
     new[1:] = (attr[1:] != attr[:-1]) | (t[1:] != t[:-1])
     starts = list(np.flatnonzero(new)) + [len(t)]
-    cmds, words, last_attr, colour, sent = [], [], None, -1, 0
+    cmds, words, last_attr, colour, sent, polys = [], [], None, -1, 0, 0
     for a, b in zip(starts[:-1], starts[1:]):
         if attr[a] != last_attr:
             cmds.append(np.array([POLYGON_ATTR]))
@@ -351,32 +480,27 @@ def chunk_list(tris, place, uvs, colours, alphas, texs, params, sizes):
             last_attr = attr[a]
         cmds.append(np.array([TEXIMAGE_PARAM]))
         words.append(np.array([param_of[t[a]]]))
-        pairs, single = quads(place[a:b], uvs[a:b], rgb[a:b], size[a])
-        batches = []
-        if pairs:
-            who = np.array([[a + i for i, _ in c] for c, _ in pairs])
-            corner = np.array([[k for _, k in c] for c, _ in pairs])
-            uv = uvs[who, corner]
-            # the third corner is the second triangle's
-            uv[:, 2] -= np.array([off for _, off in pairs])
-            batches.append((QUADS, who, corner, uv))
-        if len(single):
-            who = np.repeat(a + single[:, None], 3, axis=1)
-            corner = np.tile(np.arange(3), (len(single), 1))
-            batches.append((TRIANGLES, who, corner, uvs[a + single]))
-        for shape, who, corner, uv in batches:
+        for shape, who, corner, uv in batches(place[a:b], uvs[a:b],
+                                              rgb[a:b], size[a]):
             n = len(who)
             tc = texcoords(uv, np.full(n, size[a, 0]), np.full(n, size[a, 1]))
+            who = a + who
             col = colours[who, corner].reshape(-1)
             c, p = vertices(col, tc.reshape(-1), xy[who, corner].reshape(-1),
                             z[who, corner].reshape(-1), colour)
             colour = col[-1]
             sent += len(col)
+            polys += {
+                TRIANGLES: len(col) // 3,
+                QUADS: len(col) // 4,
+                TRIANGLE_STRIP: len(col) - 2,
+                QUAD_STRIP: len(col) // 2 - 1,
+            }[shape]
             cmds += [np.array([BEGIN_VTXS]), c]
             words += [np.array([shape]), p]
     out = pack(np.concatenate(cmds), np.concatenate(words))
-    return (sent + 2) // 3, (struct.pack('<I', len(out)) +
-                             out.astype('<u4').tobytes())
+    return max(polys, (sent + 2) // 3), (struct.pack('<I', len(out)) +
+                                         out.astype('<u4').tobytes())
 
 
 def start_place(floors):

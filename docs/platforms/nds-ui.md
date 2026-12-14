@@ -92,8 +92,8 @@ The tabs:
 - **Menu.** A grid of squares, as the 3DS client's Main Menu: Magic,
   Abilities and Weapon Skills (their kinds, then what we know with MP
   and recasts), Items, Equipment (each slot, and what may be worn
-  there), Status and Options. L or R held and a D-pad or face button
-  over a list's row puts it on the cross bar. TP shows in Status.
+  there), Status, Options and Trade. L or R held and a D-pad or face
+  button over a list's row puts it on the cross bar. TP shows in Status.
 - **Party.** The party list.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
@@ -134,6 +134,18 @@ The HUD's sprites are in VRAM bank G (16 KB), and the talk window and
 the radar in three of bank E's 4 KB character slots. A zone drawn as a
 2D map therefore shows 9 characters at most, not 12. The bottom screen's
 font and window tiles share banks H and I with the console's two maps.
+
+## Pages the game opens
+
+These take the bottom screen until closed (`source/shop.c`).
+
+- **Shop and guild.** A buys or sells, Y changes between the two, Left
+  and Right set the count. A sale asks its price first.
+- **Server menu.** A custom NPC's question. A answers, B cancels.
+- **Trade.** For the NPC targeted. A offers an item, Y gives.
+- **Party invite.** Join or refuse.
+- **Mog House.** It has no room drawn. "Leave Mog House", the last row
+  of Options, goes back to the town.
 
 ## Not drawn yet
 

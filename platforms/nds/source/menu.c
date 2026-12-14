@@ -13,6 +13,7 @@
 #include "camera.h"
 #include "nametag.h"
 #include "page.h"
+#include "shop.h"
 #include "sound.h"
 #include "ui_tabs.h"
 
@@ -41,6 +42,8 @@ enum {
 };
 /* the pages the first lists */
 #define LISTED (PAGE_OPTIONS - PAGE_TOP)
+/* and one more square, to trade with an NPC */
+#define SQUARES (LISTED + 1)
 static const char *const page_name[PAGES] = {
 	"Menu",	     "Magic",  "Abilities", "Weapon Skills", "Items",
 	"Equipment", "Status", "Options",   "Equipment",
@@ -102,11 +105,12 @@ static void count(void)
 
 	n = 0;
 	if (page == PAGE_TOP) {
-		n = LISTED;
+		n = SQUARES;
 		return;
 	}
 	if (page == PAGE_OPTIONS) {
-		n = OPTIONS;
+		/* one more row, last, in our Mog House */
+		n = OPTIONS + (zone && zone->in_mog_house);
 		return;
 	}
 	if (!zone)
@@ -206,6 +210,10 @@ static void menu_row(int k, struct row *r)
 
 	switch (page) {
 	case PAGE_OPTIONS:
+		if (k == OPTIONS) {
+			snprintf(r->left, sizeof(r->left), "Leave Mog House");
+			return;
+		}
 		if (k >= OPTION_NAMES) {
 			snprintf(r->left, sizeof(r->left), "Names: %s",
 				 nametag_group_name(k - OPTION_NAMES));
@@ -327,11 +335,18 @@ static void use(int action, u16 id, bool on_us)
 static void choose(int k, bool on_us)
 {
 	if (page == PAGE_TOP) {
+		if (k == LISTED) {
+			if (zone)
+				shop_trade(zone);
+			return;
+		}
 		enter(k + 1);
 		return;
 	}
 	if (page == PAGE_OPTIONS) {
-		if (k == OPTION_CAMERA)
+		if (k == OPTIONS)
+			shop_leave_house(zone);
+		else if (k == OPTION_CAMERA)
 			camera_set_mode((camera_mode() + 1) % CAMERAS);
 		else if (k == OPTION_FOLLOW)
 			camera_set_follows(!camera_follows());
@@ -414,19 +429,19 @@ static int square_at(int px, int py)
 	if (py < GRID_Y * 8)
 		return -1;
 	k = (py - GRID_Y * 8) / (GRID_H * 8) * 2 + px / (GRID_W * 8);
-	return k < LISTED ? k : -1;
+	return k < SQUARES ? k : -1;
 }
 
 /* the D-pad over the squares, round at each edge */
 static void square_move(uint32_t down, int *c)
 {
-	int column = *c % 2, rows = (LISTED - column + 1) / 2;
+	int column = *c % 2, rows = (SQUARES - column + 1) / 2;
 
 	if (down & KEY_UP)
 		*c = (*c / 2 + rows - 1) % rows * 2 + column;
 	if (down & KEY_DOWN)
 		*c = (*c / 2 + 1) % rows * 2 + column;
-	if (down & (KEY_LEFT | KEY_RIGHT) && (*c ^ 1) < LISTED)
+	if (down & (KEY_LEFT | KEY_RIGHT) && (*c ^ 1) < SQUARES)
 		*c ^= 1;
 }
 
@@ -565,9 +580,9 @@ static void draw_squares(int lit)
 
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
 	page_text(TAB_Y, 1, "Main Menu", GOLD);
-	for (k = 0; k < LISTED; k++) {
+	for (k = 0; k < SQUARES; k++) {
 		int x = k % 2 * GRID_W, y = GRID_Y + k / 2 * GRID_H;
-		const char *name = page_name[k + 1];
+		const char *name = k < LISTED ? page_name[k + 1] : "Trade";
 
 		page_frame(x, y, GRID_W, GRID_H, k == lit);
 		page_text(y + 1, x + (GRID_W - (int)strlen(name)) / 2, name,

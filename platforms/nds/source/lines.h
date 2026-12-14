@@ -16,4 +16,7 @@ void lines_open(int zone);
  */
 void lines_check(struct xi_zone *z);
 
+/* Put somewhere: a line we stand in is not taken until left. */
+void lines_arrived(void);
+
 #endif

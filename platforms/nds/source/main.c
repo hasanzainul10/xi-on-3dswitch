@@ -50,6 +50,7 @@
 #include "page.h"
 #include "party.h"
 #include "radar.h"
+#include "shop.h"
 #include "ui_tabs.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -419,7 +420,6 @@ static void take_stance(struct gear_look *look, int motion)
 		look->work = motion >= MOTION_FISH_CAST ? GEAR_FISH :
 							  GEAR_CRAFT;
 }
-
 
 /*
  * A character's motion for going pace yalms a second, and its phase
@@ -947,7 +947,7 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 	bool asked = dialog_open() && !dialog_reading();
 
 	mapview_show(tab_shown() == TAB_MAP && !chat_typing() && !asked &&
-		     !death_open());
+		     !death_open() && !shop_open());
 	if (mapview_shown()) {
 		mapview_draw(zone, z ? z->pos : me, z);
 		return;
@@ -958,11 +958,13 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		return;
 	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
-	if (asked || death_open()) {
+	if (asked || death_open() || shop_open()) {
 		if (asked)
 			dialog_draw();
-		else
+		else if (death_open())
 			death_draw();
+		else
+			shop_draw();
 		party_draw(z);
 		tabs_draw(NULL);
 		return;
@@ -1101,6 +1103,8 @@ int main(void)
 	int x, y, cx, cy, vx, vy, depth, frames = 0, fps = 0, shown = 0;
 	int room = 0;
 	int zoom = 256, zone = 0, seconds = 0;
+	uint32_t changes = 0, moved = 0;
+	bool housed = false;
 	bool turned = false;
 	/* the character the offline viewer walks, in yalms */
 	float me[3] = { start[0] / 256.0f + OFFLINE_ASIDE, start[1] / 256.0f,
@@ -1207,7 +1211,8 @@ int main(void)
 		if (down & KEY_TOUCH)
 			touchRead(&touch);
 		/* an event or a Raise offer takes the screen from the keys */
-		if (chat_typing() && (dialog_open() || death_open()))
+		if (chat_typing() &&
+		    (dialog_open() || death_open() || shop_open()))
 			chat_close();
 		if (!chat_typing())
 			tabs_input(down, touch.px, touch.py);
@@ -1219,9 +1224,13 @@ int main(void)
 		if (!chat_typing() && !dialog_open())
 			down = death_input(down);
 		if (!chat_typing() && !dialog_open() && !death_open())
+			down = shop_input(down, touch.py);
+		if (!chat_typing() && !dialog_open() && !death_open() &&
+		    !shop_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.px, touch.py);
-		if (menu_open() || dialog_open() || death_open()) {
+		if (menu_open() || dialog_open() || death_open() ||
+		    shop_open()) {
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 			down &= ~KEY_TOUCH;
 		} else if (!chat_typing() &&
@@ -1247,6 +1256,23 @@ int main(void)
 				zone = z->zone;
 				open_zone(zone);
 			}
+			/* a new zone, or a place the server put us in it */
+			if (z->changes != changes || z->moved != moved) {
+				if (z->changes != changes) {
+					shop_close();
+					g_target = -1;
+					g_engaged = 0;
+				}
+				changes = z->changes;
+				moved = z->moved;
+				lines_arrived();
+			}
+			/* told once the login that says so has come */
+			if (z->logged_in && z->in_mog_house != housed) {
+				housed = z->in_mog_house;
+				if (housed)
+					chat_line(0, "Leave: Menu, Options.");
+			}
 			if (z->logged_in) {
 				uint64_t t = xi_ms();
 
@@ -1260,6 +1286,7 @@ int main(void)
 				battle_poll(z);
 				dialog_poll(z);
 				death_poll(z);
+				shop_poll(z);
 				macro_tick(z);
 				music_pick(z, death_open());
 			}

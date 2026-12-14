@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MIT */
+/*
+ * The bottom screen's pages for what is bought, traded and asked: NPC
+ * and guild shops, a server script's menu, trading to an NPC, a party
+ * invite and leaving the Mog House. While one is open the buttons are
+ * its own.
+ */
+#ifndef XINDS_SHOP_H
+#define XINDS_SHOP_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct xi_zone;
+
+/* Each frame: opens what the server asks for */
+void shop_poll(struct xi_zone *z);
+/* offers items to the targeted NPC, from the main menu */
+void shop_trade(struct xi_zone *z);
+/* asks whether to leave the Mog House, from the Options page */
+void shop_leave_house(struct xi_zone *z);
+/* a zone change: what was open is over */
+void shop_close(void);
+bool shop_open(void);
+/* returns down without the buttons the page took */
+uint32_t shop_input(uint32_t down, int touch_y);
+void shop_draw(void);
+
+#endif

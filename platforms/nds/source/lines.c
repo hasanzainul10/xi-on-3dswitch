@@ -46,6 +46,11 @@ static void load(void)
 	fclose(f);
 }
 
+void lines_arrived(void)
+{
+	in_line = true;
+}
+
 void lines_open(int zone)
 {
 	uint32_t n, i, *index;
@@ -53,7 +58,7 @@ void lines_open(int zone)
 	load();
 	lines = NULL;
 	nlines = 0;
-	in_line = false;
+	lines_arrived();
 	if (!bin)
 		return;
 	memcpy(&n, bin + 8, 4);

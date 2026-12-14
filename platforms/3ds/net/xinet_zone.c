@@ -313,6 +313,24 @@ static void ask_entity(struct xi_zone *z, uint16_t index)
 	queue(m, sizeof(m));
 }
 
+void xi_zone_entity(struct xi_zone *z, uint32_t id)
+{
+	/* an NPC's id ends in its index */
+	uint16_t index = id & 0xFFF;
+	const struct xi_entity *e;
+	uint8_t m[8];
+
+	if (index >= XI_ENTITIES || index == z->self_index)
+		return;
+	e = &z->entity[index];
+	if (e->seen && e->id == id && e->kind != XI_NONE)
+		return;
+	memset(m, 0, sizeof(m));
+	message(m, 0x016, sizeof(m), 0);
+	wr16(m + 4, index);
+	queue(m, sizeof(m));
+}
+
 /*
  * An entity's own scheduler run (0x038, LandSandBoat's
  * GP_SERV_COMMAND_SCHEDULOR): its id +4, a target's +8, the scheduler's

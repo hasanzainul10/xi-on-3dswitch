@@ -69,6 +69,8 @@ int ev_action(uint32_t *who, uint32_t *value, char name[4]);
  * more
  */
 int ev_hide(uint32_t *who, int *hidden);
+/* the next NPC the event uses, each once; 0 when there is no new one */
+int ev_cast(uint32_t *who);
 /* The viewer's: 1 while who plays an action (for 0x53) */
 int ev_actor_busy(uint32_t who);
 /*
@@ -104,6 +106,9 @@ struct ev_mark {
 
 /* The next place given: 1 with it, 0 when there are no more */
 int ev_mark(struct ev_mark *m);
+
+/* Where an actor stands and faces: 1 with it, 0 when unknown. The viewer's */
+int ev_actor_at(uint32_t who, float pos[3], float *yaw);
 
 /*
  * The next motion the script plays on an actor (0x63 on its own actor,

@@ -1096,6 +1096,8 @@ static float g_cut_time;
 static u32 g_cut_ticks; /* the schedule's paths' ticks in all */
 static u32 g_cut_key = CUT_KEY; /* its keys' bytes, by the file's version */
 static char g_cut_name[4]; /* the schedule's */
+/* 1 from an event's first camera path to its end: the HUD is put away */
+static int g_in_cutscene;
 
 /*
  * The screen's fades (cut<n>.bin's, since "XC3T0002"): each takes the
@@ -1124,8 +1126,16 @@ static struct {
 } g_cut_sound[SOUNDS_KEPT];
 static int g_ncut_sounds;
 
+/*
+ * A schedule's fades and sounds replace those still waiting. One with none,
+ * as a camera path's, leaves them: the event starts it right after a fade.
+ */
 static void cut_sounds(const u8 *f, u32 n)
 {
+	if (!n)
+		return;
+	if (!g_nfades)
+		g_fade_time = 0.0f;
 	g_ncut_sounds = 0;
 	for (u32 k = 0; k < n && k < SOUNDS_KEPT; ++k, f += CUT_SOUND) {
 		u16 start;
@@ -1133,7 +1143,7 @@ static void cut_sounds(const u8 *f, u32 n)
 
 		memcpy(&start, f, 2);
 		memcpy(&number, f + 4, 4);
-		g_cut_sound[k].start = start;
+		g_cut_sound[k].start = g_fade_time + start;
 		g_cut_sound[k].number = (int)number;
 		g_ncut_sounds = (int)k + 1;
 	}
@@ -1141,14 +1151,17 @@ static void cut_sounds(const u8 *f, u32 n)
 
 static void cut_fades(const u8 *f, u32 n)
 {
+	if (!n)
+		return;
+	if (!g_ncut_sounds)
+		g_fade_time = 0.0f;
 	g_nfades = 0;
-	g_fade_time = 0.0f;
 	for (u32 k = 0; k < n && k < FADES_KEPT; ++k, f += CUT_FADE) {
 		u16 start, ticks;
 
 		memcpy(&start, f, 2);
 		memcpy(&ticks, f + 2, 2);
-		g_fades[k].start = start;
+		g_fades[k].start = g_fade_time + start;
 		g_fades[k].ticks = ticks;
 		memcpy(g_fades[k].to, f + 4, 3);
 		g_nfades = (int)k + 1;
@@ -1285,6 +1298,7 @@ static void cut_start(int file, const char name[4])
 		g_cut_time = 0.0f;
 		g_cut_key = key_size;
 		memcpy(g_cut_name, name, 4);
+		g_in_cutscene = 1;
 		g_cut_ticks = 0;
 		for (u32 k = 0, at = first; k < paths; ++k) {
 			u16 ticks, keys;
@@ -1460,9 +1474,13 @@ static int event_camera(float dt)
 
 	while (ev_cutscene(&file, name))
 		cut_start(file, name);
+	while (ev_cast(&who))
+		xi_zone_entity(&g_zone, who);
 	keep_marks(ev_state() != EV_OFF);
 	event_hides(ev_state() != EV_OFF);
 	fade_step(dt, ev_state() != EV_OFF);
+	if (ev_state() == EV_OFF)
+		g_in_cutscene = 0;
 	if (ev_state() == EV_OFF && g_cut_paths) {
 		g_cut_paths = NULL;
 		held = 1;
@@ -7693,53 +7711,81 @@ static int g_nmarked;
 static int g_self_marked;
 static float g_self_was[3], g_self_was_yaw;
 
+/* puts an actor on its mark; 0 when the zone has not sent it yet */
+static int place_actor(const struct ev_mark *m)
+{
+	int i = -1, k;
+
+	for (int j = 0; j < XI_ENTITIES && i < 0; ++j)
+		if (g_zone.entity[j].seen && g_zone.entity[j].id == m->who)
+			i = j;
+	if (m->who == g_zone.login->character) {
+		if (!g_self_marked) {
+			g_self_marked = 1;
+			memcpy(g_self_was, g_me, sizeof(g_me));
+			g_self_was_yaw = g_me_yaw;
+		}
+		g_me[0] = m->pos[0];
+		g_me[1] = ground(m->pos[0], m->pos[1], m->pos[2]);
+		g_me[2] = m->pos[2];
+		if (m->turns)
+			g_me_yaw = m->yaw;
+		log_line("mark us at %.1f %.1f %.1f\n", m->pos[0], m->pos[1],
+			 m->pos[2]);
+		return 1;
+	}
+	if (i < 0)
+		return 0;
+	if (i == g_zone.self_index)
+		return 1;
+	for (k = 0; k < g_nmarked && g_marked[k].i != i; ++k)
+		;
+	if (k == g_nmarked) {
+		if (k == MARKED)
+			return 1;
+		++g_nmarked;
+		g_marked[k].i = i;
+		memcpy(g_marked[k].was, g_zone.entity[i].pos, 12);
+		g_marked[k].was_yaw = g_zone.entity[i].yaw;
+	}
+	memcpy(g_marked[k].pos, m->pos, 12);
+	g_marked[k].yaw = m->yaw;
+	g_marked[k].turns = m->turns;
+	/* put there at once, not walked: the next glide() snaps */
+	if (!m->walks)
+		g_shown_ok[i] = 0;
+	log_line("mark %lu at %.1f %.1f %.1f%s\n", (unsigned long)m->who,
+		 m->pos[0], m->pos[1], m->pos[2], m->walks ? ", walking" : "");
+	return 1;
+}
+
+/* marks of actors asked for (xi_zone_entity()) and not here yet */
+#define AWAITED 16
+static struct ev_mark g_awaited[AWAITED];
+static int g_nawaited;
+
 static void keep_marks(int running)
 {
 	struct ev_mark m;
 
+	for (int k = 0; k < g_nawaited;) {
+		if (place_actor(&g_awaited[k]))
+			g_awaited[k] = g_awaited[--g_nawaited];
+		else
+			++k;
+	}
 	while (ev_mark(&m)) {
-		int i = -1, k;
+		int k;
 
-		for (int j = 0; j < XI_ENTITIES && i < 0; ++j)
-			if (g_zone.entity[j].seen &&
-			    g_zone.entity[j].id == m.who)
-				i = j;
-		if (m.who == g_zone.login->character) {
-			if (!g_self_marked) {
-				g_self_marked = 1;
-				memcpy(g_self_was, g_me, sizeof(g_me));
-				g_self_was_yaw = g_me_yaw;
-			}
-			g_me[0] = m.pos[0];
-			g_me[1] = ground(m.pos[0], m.pos[1], m.pos[2]);
-			g_me[2] = m.pos[2];
-			if (m.turns)
-				g_me_yaw = m.yaw;
-			log_line("mark us at %.1f %.1f %.1f\n", m.pos[0],
-				 m.pos[1], m.pos[2]);
+		if (place_actor(&m))
 			continue;
-		}
-		if (i < 0 || i == g_zone.self_index)
-			continue;
-		for (k = 0; k < g_nmarked && g_marked[k].i != i; ++k)
+		for (k = 0; k < g_nawaited && g_awaited[k].who != m.who; ++k)
 			;
-		if (k == g_nmarked) {
-			if (k == MARKED)
-				continue;
-			++g_nmarked;
-			g_marked[k].i = i;
-			memcpy(g_marked[k].was, g_zone.entity[i].pos, 12);
-			g_marked[k].was_yaw = g_zone.entity[i].yaw;
-		}
-		memcpy(g_marked[k].pos, m.pos, 12);
-		g_marked[k].yaw = m.yaw;
-		g_marked[k].turns = m.turns;
-		/* put there at once, not walked: the next glide() snaps */
-		if (!m.walks)
-			g_shown_ok[i] = 0;
-		log_line("mark %lu at %.1f %.1f %.1f%s\n", (unsigned long)m.who,
-			 m.pos[0], m.pos[1], m.pos[2],
-			 m.walks ? ", walking" : "");
+		if (k == AWAITED)
+			continue;
+		g_awaited[k] = m;
+		if (k == g_nawaited)
+			++g_nawaited;
 	}
 	for (int k = 0; k < g_nmarked; ++k) {
 		struct xi_entity *e = &g_zone.entity[g_marked[k].i];
@@ -7760,7 +7806,7 @@ static void keep_marks(int running)
 		g_self_marked = 0;
 	}
 	if (!running)
-		g_nmarked = 0;
+		g_nmarked = g_nawaited = 0;
 }
 
 /* how fast each entity goes where it is drawn, units a second */
@@ -9889,6 +9935,31 @@ static const struct xi_entity *me(void)
 int ev_actor_busy(uint32_t who)
 {
 	return gear_busy(who);
+}
+
+int ev_actor_at(uint32_t who, float pos[3], float *yaw)
+{
+	if (who == g_zone.login->character) {
+		memcpy(pos, g_me, sizeof(g_me));
+		*yaw = g_me_yaw;
+		return 1;
+	}
+	for (int i = 0; i < XI_ENTITIES; ++i) {
+		if (!g_zone.entity[i].seen || g_zone.entity[i].id != who)
+			continue;
+		memcpy(pos, g_zone.entity[i].pos, 12);
+		*yaw = g_zone.entity[i].yaw;
+		/* a scene's mark holds over what the server says */
+		for (int k = 0; k < g_nmarked; ++k) {
+			if (g_marked[k].i != i)
+				continue;
+			memcpy(pos, g_marked[k].pos, 12);
+			if (g_marked[k].turns)
+				*yaw = g_marked[k].yaw;
+		}
+		return 1;
+	}
+	return 0;
 }
 
 /*
@@ -27590,11 +27661,17 @@ static void hud(void)
 	ui_screen(UI_TOP);
 	ui_clear();
 	fade_draw();
-	tag_cursors();
-	chr_pins_draw();
+	if (!g_in_cutscene) {
+		tag_cursors();
+		chr_pins_draw();
+	}
 	/* an event's item (0x93) shows over its talk */
 	if (talk_window()) {
 		item_window((u16)ev_item(), 4);
+		ui_screen(UI_BOTTOM);
+		return;
+	}
+	if (g_in_cutscene) {
 		ui_screen(UI_BOTTOM);
 		return;
 	}
@@ -30409,7 +30486,8 @@ int main(void)
 		u64 d0 = svcGetSystemTick();
 
 		dpart[0] += d0 - t2;
-		if (g_net && g_chars_on && !ev_camera_held() && !g_photo) {
+		if (g_net && g_chars_on && !ev_camera_held() &&
+		    !g_in_cutscene && !g_photo) {
 			names(&view);
 			draw_names(stereo ? &left : &proj, 0);
 		} else {

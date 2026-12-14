@@ -29,6 +29,7 @@
  * byte xor 0x80: offsets of its entries (the first, over 4, the count)
  * from just after the size, then the entries, each running to the next.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,6 +38,8 @@
 #include "event.h"
 
 #define ZONE_ACTOR 0x7FFFFFF0u
+#define FIRST_NPC_ID 0x01000000u /* a player's id is under it */
+#define CAST 64 /* NPCs one event uses */
 #define ANY_EVENT 0xFFFE
 #define LOCALS 80
 #define ZONE_WORDS 96
@@ -148,6 +151,9 @@ static struct {
 	/* actors hidden (1) or shown (0) for the event: who, which */
 	int nhides;
 	uint32_t hide[HIDES][2];
+	/* the NPCs the event uses, and how many ev_cast() has given */
+	int ncast, cast_given;
+	uint32_t cast[CAST];
 	/* the camera held (0x46), and who turns to whom, waiting */
 	int camera_held, nlooks;
 	uint32_t look[LOOKS][2];
@@ -495,6 +501,10 @@ static void decode(const uint8_t *s, int n, long (*num)(int k), char *out,
 		} else if ((b == 0x18 || b == 0x1C) && i + 1 < n) {
 			put(&o, g_line_name ? g_line_name : g_me.name);
 			i += 2;
+		} else if ((b == 0x02 || b == 0x03) && i + 2 < n &&
+			   s[i + 2] <= 1) {
+			/* where a narration's line sits, x or y, 16 bits */
+			i += 3;
 		} else if (b >= 0x0E && b < 0x20 && i + 1 < n) {
 			/* colours and other names, an argument each */
 			i += 2;
@@ -628,6 +638,18 @@ static void set_word(uint32_t at, int32_t value)
 	set_word_at(at, 0, value);
 }
 
+/* an NPC the event's scripts use, for ev_cast() */
+static void add_cast(uint32_t id)
+{
+	if (id < FIRST_NPC_ID || id >= ZONE_ACTOR)
+		return;
+	for (int k = 0; k < g_ev.ncast; ++k)
+		if (g_ev.cast[k] == id)
+			return;
+	if (g_ev.ncast < CAST)
+		g_ev.cast[g_ev.ncast++] = id;
+}
+
 /* the ids scripts give for us and for the event's NPC */
 static uint32_t actor(uint32_t id)
 {
@@ -635,7 +657,16 @@ static uint32_t actor(uint32_t id)
 		return g_me.id;
 	if (id == 0x7FFFFFF8u)
 		return g_ev.npc;
+	add_cast(id);
 	return id;
+}
+
+int ev_cast(uint32_t *who)
+{
+	if (g_ev.cast_given == g_ev.ncast)
+		return 0;
+	*who = g_ev.cast[g_ev.cast_given++];
+	return 1;
 }
 
 /*
@@ -1552,6 +1583,33 @@ static int step(void)
 	case 0xBA:
 		mark(actor(code32(1)), word(5), word(7), word(9), 1, word(11),
 		     0);
+		break;
+	case 0x3A: {
+		/* the heading of the actor at +1, to the word at +5 */
+		float at[3], yaw;
+
+		if (ev_actor_at(actor(code32(1)), at, &yaw))
+			set_word(5, (int32_t)(yaw / TURN) & 0xFFF);
+		break;
+	}
+	case 0x3B: {
+		/* its place, to the words at +5 (x), +7 (z) and +9 (y) */
+		float at[3], yaw;
+
+		if (ev_actor_at(actor(code32(1)), at, &yaw)) {
+			set_word(5, (int32_t)(at[0] / MILLI));
+			set_word(7, (int32_t)(at[2] / MILLI));
+			set_word(9, (int32_t)(at[1] / MILLI));
+		}
+		break;
+	}
+	case 0x16:
+		/* a step along z: distance at +5, heading at +3 */
+		set_word(1, (int32_t)(-sinf(word(3) * TURN) * word(5)));
+		break;
+	case 0x17:
+		/* the same step's x */
+		set_word(1, (int32_t)(cosf(word(3) * TURN) * word(5)));
 		break;
 	case 0x1F:
 	case 0x31:

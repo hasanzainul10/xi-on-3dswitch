@@ -1161,6 +1161,11 @@ void xi_zone_item(struct xi_zone *z, uint32_t id, uint16_t index, int bag,
  */
 void xi_zone_synth(struct xi_zone *z, uint16_t crystal, int crystal_slot, int n,
 		   const uint16_t *items, const uint8_t *slots);
+/*
+ * Asks for the NPC id (0x016) when the zone has not sent it: the server
+ * sends no cutscene-only NPC by itself.
+ */
+void xi_zone_entity(struct xi_zone *z, uint32_t id);
 /* A message that asks the server for something and says no more */
 void xi_zone_ask(struct xi_zone *z, uint16_t type);
 /* A Records of Eminence objective set (0x10C) or taken off (0x10D) */

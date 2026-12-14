@@ -683,6 +683,11 @@ bool map_set_yaw(float degrees)
 	return true;
 }
 
+bool map_camera_moved(void)
+{
+	return three_d && map3d_camera_moved();
+}
+
 void map_tilt(float degrees, int closer)
 {
 	if (!three_d)

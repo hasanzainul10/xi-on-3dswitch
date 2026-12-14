@@ -688,6 +688,20 @@ void map3d_camera(int16_t axes[9], int32_t origin[2], int *px_scale)
 	*px_scale = 16 << 8;
 }
 
+bool map3d_camera_moved(void)
+{
+	static int32_t was[3];
+	static float was_yaw, was_pitch;
+
+	if (yaw == was_yaw && pitch == was_pitch &&
+	    !memcmp(was, fine_eye, sizeof(was)))
+		return false;
+	was_yaw = yaw;
+	was_pitch = pitch;
+	memcpy(was, fine_eye, sizeof(was));
+	return true;
+}
+
 /* The first entry at or after (row, col), in the table's order. */
 static int first_at(int row, int col)
 {

@@ -47,6 +47,9 @@ void map_vblank(void);
  */
 bool map_set_yaw(float degrees);
 
+/* map3d_camera_moved() on a 3D map; a 2D map's camera never turns. */
+bool map_camera_moved(void);
+
 /* Tilts a 3D map's camera and brings it closer (map3d_tilt()). */
 void map_tilt(float degrees, int closer);
 

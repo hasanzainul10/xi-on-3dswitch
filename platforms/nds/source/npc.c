@@ -111,6 +111,8 @@ struct npc {
 	uint16_t phase;
 	/* a listed NPC's yaw, the game's, which its facing follows */
 	float yaw;
+	/* the value of views it was faced at */
+	uint32_t faced;
 	int sprite;
 	bool dressed;
 	struct gear_look look;
@@ -156,6 +158,10 @@ static struct npc added[ADDED];
 static struct kind *kinds;
 static int nlisted, nadded, nkinds, npc_kinds;
 static bool show_listed = true, fresh;
+/* the listed NPCs are not yet placed for the camera */
+static bool unplaced;
+/* counts the camera's places: a listed NPC is faced once for each */
+static uint32_t views = 1;
 static char folder[64];
 static struct cached cache[CACHED];
 static unsigned int ticks;
@@ -267,6 +273,7 @@ int npc_open(const char *dir)
 		map_project(n->pos, &n->x, &n->y, &n->depth);
 	}
 	nlisted = i;
+	unplaced = true;
 	fclose(f);
 	return 0;
 }
@@ -281,12 +288,16 @@ bool npc_listed_place(int i, int32_t pos[3])
 
 void npc_turned(void)
 {
+	bool moved = map_camera_moved();
 	int i;
 
+	if (!show_listed || (!moved && !unplaced))
+		return;
+	unplaced = false;
+	views++;
 	for (i = 0; i < nlisted; i++) {
 		struct npc *n = &listed[i];
 
-		n->facing = map_facing(n->yaw);
 		map_project(n->pos, &n->x, &n->y, &n->depth);
 	}
 }
@@ -894,6 +905,12 @@ void npc_draw(int x, int y, int zoom, bool remask)
 		struct npc *n = nth(seen[j]);
 		int frame = frame_of(n), k;
 		struct slot *s;
+
+		/* a listed NPC's turns with the camera; an added one is set */
+		if (three_d && seen[j] < total - nadded && n->faced != views) {
+			n->facing = map_facing(n->yaw);
+			n->faced = views;
+		}
 
 		for (k = 0; k < SHOWN; k++) {
 			if (slots[k].used && slots[k].id == n->id)

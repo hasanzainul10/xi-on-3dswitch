@@ -18,7 +18,10 @@
 int npc_open(const char *dir);
 
 /* Whether the pack's own list of NPCs is drawn: offline it is. */
-/* Places and faces the zone's own NPCs again after the camera turned. */
+/*
+ * On a 3D map, places the zone's listed NPCs again if the camera has
+ * moved. npc_draw() faces those it draws.
+ */
 void npc_turned(void);
 
 /*

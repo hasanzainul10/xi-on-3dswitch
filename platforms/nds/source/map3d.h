@@ -61,6 +61,9 @@ void map3d_view(void);
  */
 bool map3d_player(const int32_t pos[3]);
 
+/* Whether the camera has moved or turned since the last call. */
+bool map3d_camera_moved(void);
+
 /*
  * Tilts the camera down by degrees (within its limits) and brings it
  * closer by closer (1/16 yalm), in this zone and the next.

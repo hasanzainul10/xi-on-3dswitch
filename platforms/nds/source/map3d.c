@@ -35,6 +35,11 @@
 /* lists loaded at once, and a list's groups at most */
 #define CACHE 64
 #define CACHE_BYTES (512 * 1024)
+/*
+ * The heap the cache leaves the rest of the client, in one piece: gear,
+ * sounds and Wi-Fi fail without it, and a DS online has little.
+ */
+#define SPARE_BYTES (96 * 1024)
 #define GROUPS 128
 /*
  * the camera (1/16 yalm): what it sees, from NEAR to FAR, the place it
@@ -884,22 +889,29 @@ static struct {
 	uint64_t mask[CACHE][2];
 } pick;
 
+/* How far a list's tile is from the camera's target: yalms, squared. */
+static int list_away(const struct entry *e)
+{
+	int dx = e->col * tile + tile / 2 - floor_div(target[0], 16);
+	int dz = e->row * tile + tile / 2 - floor_div(target[2], 16);
+
+	return dx * dx + dz * dz;
+}
+
 /* Puts list i, its groups in mask, in the frame if it is in view. */
 static void consider(int i, const uint64_t mask[2])
 {
 	const struct entry *e = &entries[i];
 	int32_t mid[3] = { (e->col * tile * 2 + tile) * 8, e->height,
 			   (e->row * tile * 2 + tile) * 8 };
-	int dx = e->col * tile + tile / 2 - floor_div(target[0], 16);
-	int dz = e->row * tile + tile / 2 - floor_div(target[2], 16);
-	int c, k;
+	int c, k, far = list_away(e);
 
 	if (!in_view(mid, tile * 16))
 		return;
 	c = cached(i);
 	if (c < 0) {
-		if (dx * dx + dz * dz < pick.far) {
-			pick.far = dx * dx + dz * dz;
+		if (far < pick.far) {
+			pick.far = far;
 			pick.best = i;
 		}
 		return;
@@ -907,14 +919,14 @@ static void consider(int i, const uint64_t mask[2])
 	if (pick.n == CACHE)
 		return;
 	/* the budget leaves out the far */
-	for (k = pick.n++; k > 0 && pick.away[k - 1] > dx * dx + dz * dz; k--) {
+	for (k = pick.n++; k > 0 && pick.away[k - 1] > far; k--) {
 		pick.shown[k] = pick.shown[k - 1];
 		pick.away[k] = pick.away[k - 1];
 		pick.mask[k][0] = pick.mask[k - 1][0];
 		pick.mask[k][1] = pick.mask[k - 1][1];
 	}
 	pick.shown[k] = (uint8_t)c;
-	pick.away[k] = dx * dx + dz * dz;
+	pick.away[k] = far;
 	pick.mask[k][0] = mask[0];
 	pick.mask[k][1] = mask[1];
 }
@@ -1294,37 +1306,87 @@ void map3d_sprite(const struct map3d_sprite *s)
 	glLoadIdentity();
 }
 
+/* Whether the heap still has SPARE_BYTES in one piece. */
+static bool heap_spared(void)
+{
+	void *spare = malloc(SPARE_BYTES);
+	bool ok;
+
+	/* or GCC takes the pair out and answers yes */
+	__asm__ __volatile__("" : : "r"(spare) : "memory");
+	ok = spare != NULL;
+	free(spare);
+	return ok;
+}
+
+/*
+ * Lets one list go for e: the one drawn longest ago, or with all of them
+ * in this frame, the farthest one that is farther than e. False when
+ * there is none.
+ */
+static bool let_go(const struct entry *e)
+{
+	int i, old = -1, far = -1, most = list_away(e);
+
+	for (i = 0; i < CACHE; i++) {
+		if (cache[i].e < 0)
+			continue;
+		if (old < 0 || cache[i].drawn < cache[old].drawn)
+			old = i;
+		if (list_away(&entries[cache[i].e]) > most) {
+			far = i;
+			most = list_away(&entries[cache[i].e]);
+		}
+	}
+	if (old >= 0 && cache[old].drawn != frame)
+		far = old;
+	if (far < 0)
+		return false;
+	drop(far);
+	return true;
+}
+
+/*
+ * A free slot for e, and the memory to load it into, letting other lists
+ * go until it fits. A list read ahead takes only what is free.
+ */
+static bool make_room(const struct entry *e, int *c, uint8_t **packed,
+		      uint32_t **list)
+{
+	for (;;) {
+		int i, empty = -1;
+
+		for (i = 0; i < CACHE; i++)
+			if (cache[i].e < 0)
+				empty = i;
+		if (empty >= 0 && cache_bytes + e->whole <= CACHE_BYTES) {
+			*packed = malloc(e->n);
+			*list = malloc(e->whole);
+			if (*packed && *list && heap_spared()) {
+				*c = empty;
+				return true;
+			}
+			free(*packed);
+			free(*list);
+		}
+		if (wanted_ahead || !let_go(e))
+			return false;
+	}
+}
+
 bool map3d_work(void)
 {
 	const struct entry *e;
 	uint8_t *packed;
 	uint32_t *list;
-	int i, c;
+	int c;
 
 	if (!on || wanted < 0)
 		return false;
 	e = &entries[wanted];
-	/* room for it, by letting go of those drawn longest ago */
-	for (;;) {
-		int empty = -1, old = -1;
-
-		for (i = 0; i < CACHE; i++) {
-			if (cache[i].e < 0)
-				empty = i;
-			else if (old < 0 || cache[i].drawn < cache[old].drawn)
-				old = i;
-		}
-		if (empty >= 0 && cache_bytes + e->whole <= CACHE_BYTES) {
-			c = empty;
-			break;
-		}
-		if (old < 0 || cache[old].drawn == frame || wanted_ahead)
-			return false;
-		drop(old);
-	}
-	packed = malloc(e->n);
-	list = malloc(e->whole);
-	if (packed && list && !read_at(lists_at + e->at, e->n, packed) &&
+	if (!make_room(e, &c, &packed, &list))
+		return false;
+	if (!read_at(lists_at + e->at, e->n, packed) &&
 	    lz11_size(packed, e->n) == e->whole &&
 	    !lz11_decode(packed, e->n, (uint8_t *)list) &&
 	    find_groups(c, e, list)) {

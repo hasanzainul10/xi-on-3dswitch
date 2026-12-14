@@ -187,6 +187,8 @@ struct slot {
 	int ncalls, req;
 	float wait;
 	uint8_t priority, tag;
+	/* this entry has the 0x21 that ends the event */
+	uint8_t ends;
 };
 
 /* another actor's interpreter: its block and its entries */
@@ -1262,6 +1264,20 @@ static void op_table_call(void)
  * One opcode: 1 to go on, 0 when the script waits (for the player, the
  * server, or the next frame)
  */
+/*
+ * Only 0x21 ends an event in the PC client; 0x00 ends one script. A
+ * script that ends with 0x00 waits for the part that holds the 0x21.
+ */
+static int ender_running(void)
+{
+	for (int k = 0; k < g_nsides; ++k)
+		for (int j = 0; j < SLOTS; ++j)
+			if (g_side[k].slot[j].priority != IDLE_SLOT &&
+			    g_side[k].slot[j].ends)
+				return 1;
+	return 0;
+}
+
 static int step(void)
 {
 	uint8_t op = code8(0);
@@ -1282,6 +1298,9 @@ static int step(void)
 	}
 	switch (op) {
 	case 0x00:
+		if (ender_running())
+			return 0;
+		/* fall through */
 	case 0x21:
 		finish();
 		return 0;
@@ -2059,18 +2078,61 @@ static int find_set(uint32_t npc, uint16_t id)
 }
 
 /*
+ * The entry of the block's part in event id, -1 when it has none. ends is
+ * set when that entry has a 0x21, which ends the event.
+ */
+static int part_of(const uint8_t *b, uint16_t id, int *ends)
+{
+	uint32_t events = rd32(b + 4), k, at, end;
+	const uint8_t *starts = b + 8, *consts, *code = g_ev.code;
+	uint32_t size = g_ev.code_size, pc = g_ev.pc;
+	int len;
+
+	for (k = 0; k < events && k < 256; ++k)
+		if ((starts[2 * (events + k)] | starts[2 * (events + k) + 1]
+							<< 8) == id)
+			break;
+	if (k == events || k == 256)
+		return -1;
+	consts = b + 12 + 4 * events;
+	g_ev.code_size = rd32(consts + 4 * rd32(b + 8 + 4 * events));
+	g_ev.code = consts + 4 * rd32(b + 8 + 4 * events) + 4;
+	at = starts[2 * k] | starts[2 * k + 1] << 8;
+	end = g_ev.code_size;
+	for (uint32_t j = 0; j < events; ++j) {
+		uint32_t o = starts[2 * j] | starts[2 * j + 1] << 8;
+
+		if (o > at && o < end)
+			end = o;
+	}
+	*ends = 0;
+	for (g_ev.pc = at; !*ends && g_ev.pc < end; g_ev.pc += (uint32_t)len) {
+		len = length();
+		if (!len)
+			break;
+		*ends = code8(0) == 0x21;
+	}
+	g_ev.code = code;
+	g_ev.code_size = size;
+	g_ev.pc = pc;
+	return (int)k;
+}
+
+/*
  * The PC client runs an event in every actor's block that has its number,
- * side by side: the other actors' entries set them up for the scene.
+ * side by side: the other actors' entries set them up for the scene. Past
+ * PARTS of them, only the one that ends the event is taken.
  */
 static void start_parts(uint16_t id)
 {
 	uint32_t mine = rd32(g_ev.block), who, pc, len;
 	uint8_t head[4];
+	int parts = 0;
 
-	for (uint32_t i = 0; i < g_blocks && g_nsides < PARTS; ++i) {
+	for (uint32_t i = 0; i < g_blocks; ++i) {
 		struct side *s;
 		uint8_t *b;
-		int has;
+		int k = -1, ends = 0, at;
 
 		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
 		    fread(head, 4, 1, g_evt) != 1)
@@ -2079,18 +2141,18 @@ static void start_parts(uint16_t id)
 		if (who == mine || who == ZONE_ACTOR)
 			continue;
 		b = read_block(i);
-		has = b && event_in(b, g_block_size[i], id, 0, &pc, &len);
+		if (b && event_in(b, g_block_size[i], id, 0, &pc, &len))
+			k = part_of(b, id, &ends);
 		free(b);
-		s = has ? side_of(who) : NULL;
-		for (uint32_t k = 0; s && k < s->nevents && k < 256; ++k) {
-			const uint8_t *e = s->starts + 2 * (s->nevents + k);
-
-			if ((e[0] | e[1] << 8) != id)
-				continue;
-			req_set(who, (int)k, START_PRIORITY);
-			add_cast(who);
-			break;
-		}
+		if (k < 0 || (parts >= PARTS && !ends))
+			continue;
+		s = side_of(who);
+		if (!s || req_set(who, k, START_PRIORITY) != 1)
+			continue;
+		at = req_status(who, k);
+		s->slot[at].ends = (uint8_t)ends;
+		add_cast(who);
+		++parts;
 	}
 }
 

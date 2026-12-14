@@ -8300,6 +8300,10 @@ static void check_submap(void)
 	log_line("sub-map %d\n", now);
 }
 
+/*
+ * An event moves our character about, some onto a zone line, and the PC
+ * client crosses none of them. One we are left in stays uncrossed.
+ */
 static void check_lines(void)
 {
 	int in = 0;
@@ -8308,7 +8312,7 @@ static void check_lines(void)
 		const struct zone_line *l = &g_zlines[i];
 
 		in = in_box(l);
-		if (in && !g_in_line) {
+		if (in && !g_in_line && ev_state() == EV_OFF) {
 			xi_zone_line(&g_zone, l->name);
 			log_line("zone line %.4s\n", l->name);
 		}
@@ -10331,14 +10335,6 @@ static void events(void)
 		way_known_load(g_login.character);
 		way_known_guides(ev->num + 3);
 		sg_open();
-		return;
-	}
-	/*
-	 * Event 0 of our own is the new character's opening scene, which is
-	 * not played here. Ending it lets the server go on.
-	 */
-	if (!ev->id && ev->npc == g_zone.login->character) {
-		xi_zone_event_reply(&g_zone, 0, 0);
 		return;
 	}
 	gather_motion(ev->npc);

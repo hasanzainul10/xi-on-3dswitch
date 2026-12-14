@@ -99,13 +99,43 @@ static void setup_video(void)
  */
 static volatile int step;
 static volatile uint32_t loops;
+/* the main loop's steps, in the order it takes them */
+enum {
+	STEP_NONE,
+	STEP_INPUT,
+	STEP_NET,
+	STEP_ZONE,
+	STEP_WALK,
+	STEP_EVENTS,
+	STEP_EYE,
+	STEP_CHARS,
+	STEP_CAMERA,
+	STEP_TURN,
+	STEP_VIEW,
+	STEP_DOORS,
+	STEP_NPC,
+	STEP_FX,
+	STEP_MAP,
+	STEP_HUD,
+	STEP_TAB,
+	STEP_LOAD,
+	STEP_IDLE, /* waiting for the vertical blank */
+	STEP_VBLANK,
+	STEPS
+};
+static const char *const step_name[STEPS] = {
+	"",	 "input", "net",  "zone", "walk",  "events", "eye",
+	"chars", "cam",	  "turn", "view", "doors", "npc",    "fx",
+	"map",	 "hud",	  "tab",  "load", "idle",  "vblank",
+};
 /*
- * The milliseconds each step took, summed, and its longest once, for
- * the log: a stutter is a long frame that a sum hides.
+ * The system counter's ticks each step took, summed, and its longest
+ * once, for the log: a stutter is a long frame that a sum hides.
  */
-#define STEPS 13
-static uint32_t step_ms[STEPS], step_most[STEPS];
+static uint32_t step_ticks[STEPS], step_most[STEPS], steps_frames;
 static uint64_t step_at;
+/* a frame's time, in us */
+#define FRAME_US 16715
 /* frames longer than LONG_MS, and the longest, since the last log */
 #define LONG_MS 20
 static uint32_t long_frames, frame_most;
@@ -113,34 +143,52 @@ static uint32_t long_frames, frame_most;
 /* the step begun: the last one's time added to its sum */
 static void step_to(int next)
 {
-	uint64_t now = xi_ms();
+	uint64_t now = systemCounterGetTicks();
 	uint32_t took = (uint32_t)(now - step_at);
 
-	step_ms[step] += took;
+	step_ticks[step] += took;
 	if (took > step_most[step])
 		step_most[step] = took;
 	step_at = now;
 	step = next;
 }
 
-/* the sums and longest ones to the log, and begun again */
+static unsigned long ticks_us(uint32_t ticks, uint32_t frames)
+{
+	return (unsigned long)((uint64_t)ticks * 1000000 / (BUS_CLOCK / 64) /
+			       frames);
+}
+
+/* a line naming each step's ticks as us, shared over the frames */
+static void log_ticks(const char *what, const uint32_t *ticks, uint32_t frames)
+{
+	char line[320];
+	int i, n = 0;
+
+	for (i = 1; i < STEPS; i++)
+		n += snprintf(line + n, sizeof(line) - n, " %s:%lu",
+			      step_name[i], ticks_us(ticks[i], frames));
+	log_line("%s:%s\n", what, line);
+}
+
+/* the steps' times to the log, and begun again */
 static void log_steps(void)
 {
-	char line[160], most[160];
-	int i, n = 0, m = 0;
+	uint32_t busy = 0, frames = steps_frames ? steps_frames : 1;
+	int i;
 
-	for (i = 1; i < STEPS; i++) {
-		n += snprintf(line + n, sizeof(line) - n, " %d:%lu", i,
-			      (unsigned long)step_ms[i]);
-		m += snprintf(most + m, sizeof(most) - m, " %d:%lu", i,
-			      (unsigned long)step_most[i]);
-	}
-	log_line("ms a step:%s\n", line);
-	log_line("longest once:%s\n", most);
+	for (i = 1; i < STEPS; i++)
+		if (i != STEP_IDLE)
+			busy += step_ticks[i];
+	log_line("busy %lu of %d us a frame, %lu frames\n",
+		 ticks_us(busy, frames), FRAME_US, (unsigned long)steps_frames);
+	log_ticks("us a frame", step_ticks, frames);
+	log_ticks("longest once, us", step_most, 1);
 	log_line("frames over %d ms: %lu, longest %lu ms\n", LONG_MS,
 		 (unsigned long)long_frames, (unsigned long)frame_most);
-	memset(step_ms, 0, sizeof(step_ms));
+	memset(step_ticks, 0, sizeof(step_ticks));
 	memset(step_most, 0, sizeof(step_most));
+	steps_frames = 0;
 	long_frames = frame_most = 0;
 }
 
@@ -968,7 +1016,8 @@ int main(void)
 		int32_t at[3];
 
 		loops++;
-		step_to(1);
+		step_to(STEP_INPUT);
+		steps_frames++;
 		gear_frame();
 		before = now;
 		now = xi_ms();
@@ -1031,10 +1080,10 @@ int main(void)
 		if (z) {
 			if (down & KEY_START && !chat_typing())
 				xi_zone_logout(z);
-			step_to(2);
+			step_to(STEP_NET);
 			if (!net_poll())
 				stop("The zone ended");
-			step_to(3);
+			step_to(STEP_ZONE);
 			if (z->zone && z->zone != zone) {
 				zone = z->zone;
 				open_zone(zone);
@@ -1042,11 +1091,11 @@ int main(void)
 			if (z->logged_in) {
 				uint64_t t = xi_ms();
 
-				step_to(4);
+				step_to(STEP_WALK);
 				went = walk(z, held, dt);
 				walk_ms = xi_ms() - t;
 				doors_tick(z, dt, z->pos);
-				step_to(5);
+				step_to(STEP_EVENTS);
 				lines_check(z);
 				chat_poll(z);
 				battle_poll(z);
@@ -1055,11 +1104,13 @@ int main(void)
 				macro_tick(z);
 				music_pick(z, death_open());
 			}
-			step_to(6);
+			step_to(STEP_EYE);
 			to_fixed(z->pos, at);
 			map_player(at);
+			step_to(STEP_CHARS);
 			map_project(at, &cx, &cy, &depth);
 			add_characters(z, dt > 0 ? went / dt : 0, dt);
+			step_to(STEP_CAMERA);
 			room = room_for(at);
 			/* the camera follows us as the settings say */
 			if (turned)
@@ -1068,16 +1119,17 @@ int main(void)
 			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		} else {
 			/* the steps as online's: walking, then placing */
-			step_to(4);
+			step_to(STEP_WALK);
 			went = walk_at(me, &me_yaw, OFFLINE_SPEED, held, dt);
 			doors_tick(NULL, dt, me);
-			step_to(5);
+			step_to(STEP_EYE);
 			to_fixed(me, at);
 			map_player(at);
-			step_to(6);
+			step_to(STEP_CHARS);
 			map_project(at, &cx, &cy, &depth);
 			add_offline_self(me, me_yaw, dt > 0 ? went / dt : 0,
 					 dt);
+			step_to(STEP_CAMERA);
 			room = room_for(at);
 			if (turned)
 				camera_snap(cx, cy);
@@ -1087,7 +1139,6 @@ int main(void)
 
 		if (map_is_3d() && camera_follows() && went > 0)
 			follow(z ? z->yaw : me_yaw, dt);
-		step_to(7);
 		changed = map_show_room(room);
 		zoom = zoom_toward(zoom, room ? INDOOR_ZOOM : 256);
 		if (room && dark < 12)
@@ -1100,17 +1151,22 @@ int main(void)
 			/* the screen is the camera's */
 			x = y = 0;
 			zoom = 256;
+			step_to(STEP_TURN);
 			npc_turned();
 		}
+		step_to(STEP_VIEW);
 		changed |= map_view(x, y, zoom);
+		step_to(STEP_DOORS);
 		doors_draw();
-		step_to(8);
+		step_to(STEP_NPC);
 		npc_draw(x, y, zoom, changed);
 		if (!z)
 			demo_effects(at);
+		step_to(STEP_FX);
 		fx_draw(z && z->logged_in ? z : NULL, x, y);
+		step_to(STEP_MAP);
 		map_flush();
-		step_to(9);
+		step_to(STEP_HUD);
 		if (z)
 			hud_online(z, layer);
 		else
@@ -1122,16 +1178,16 @@ int main(void)
 		frames++;
 		if (keysDown() || g_tab_dirty || !(frames & 15)) {
 			g_tab_dirty = 0;
-			step_to(10);
+			step_to(STEP_TAB);
 			near = npc_near(cx, cy, 24);
 			draw_tab(z, me, zone, fps, (int)walk_ms, cx, cy, room,
 				 near);
 		}
-		step_to(7);
+		step_to(STEP_LOAD);
 		map_work();
-		step_to(11);
+		step_to(STEP_IDLE);
 		cothread_yield_irq(IRQ_VBLANK);
-		step_to(12);
+		step_to(STEP_VBLANK);
 		npc_vblank();
 		fx_vblank();
 		map_vblank();

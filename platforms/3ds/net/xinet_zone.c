@@ -1975,6 +1975,23 @@ static void read_bazaar_item(struct xi_zone *z, const uint8_t *m)
 	++z->bazaar_changes;
 }
 
+/* a linkshell's name, 6 bits a letter, high bit first: 1-26 a-z, 27-52 A-Z */
+static void read_ls_name(char out[17], const uint8_t p[16])
+{
+	int k;
+
+	for (k = 0; k < 16; ++k) {
+		int code = 0;
+
+		for (int b = k * 6; b < k * 6 + 6; ++b)
+			code = code << 1 | (p[b >> 3] >> (7 - (b & 7)) & 1);
+		if (code < 1 || code > 52)
+			break;
+		out[k] = (char)(code <= 26 ? 'a' + code - 1 : 'A' + code - 27);
+	}
+	out[k] = 0;
+}
+
 /*
  * A player checked (0x0C9): their id +4 and the mode +0x0A. Mode 1: the
  * linkshell's name +0x10, jobs +0x22 and +0x23, levels +0x24 and +0x25.
@@ -1990,8 +2007,7 @@ static void read_inspect(struct xi_zone *z, const uint8_t *m, size_t n)
 		t->id = rd32(m + 4);
 	}
 	if (m[0x0A] == 1 && n >= 0x26) {
-		memcpy(t->linkshell, m + 0x10, 16);
-		t->linkshell[16] = 0;
+		read_ls_name(t->linkshell, m + 0x10);
 		t->job = m[0x22];
 		t->sub_job = m[0x23];
 		t->level = m[0x24];

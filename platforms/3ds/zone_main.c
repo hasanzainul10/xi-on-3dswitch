@@ -1698,7 +1698,12 @@ static int event_camera(float dt)
 
 		/* an action the script plays on an actor (0x66, 0x2C) */
 		while (ev_action(&who, &value, name)) {
-			int motion = gear_action(value, name);
+			int motion;
+
+			if (value & EV_SCENE_ACTION &&
+			    !gear_has_action(value, name))
+				continue;
+			motion = gear_action(value, name);
 
 			log_line("action %lu: %lu %.4s%s\n", (unsigned long)who,
 				 (unsigned long)value, name,

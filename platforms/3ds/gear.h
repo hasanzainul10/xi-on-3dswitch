@@ -120,6 +120,8 @@ int gear_set(u32 id, int race, const u16 look[9], const float at[3], float yaw,
  */
 int gear_set_model(u32 id, int model, const float at[3], float yaw, int motion,
 		   float rate);
+/* whether evactions.pak has an action of value and name for any key */
+int gear_has_action(u32 value, const char name[4]);
 /* draws a character size times as large as its model; 0 as it is */
 void gear_size(u32 id, float size);
 /*

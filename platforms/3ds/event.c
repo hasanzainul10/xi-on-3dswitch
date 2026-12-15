@@ -523,6 +523,10 @@ static void decode(const uint8_t *s, int n, long (*num)(int k), char *out,
 		} else if (b == 0x07) {
 			putc_(&o, '\n');
 			++i;
+		} else if (b == 0x08) {
+			/* our name, with no argument */
+			put(&o, g_me.name);
+			++i;
 		} else if (b == 0x0B) {
 			putc_(&o, '\v');
 			++i;
@@ -1028,6 +1032,23 @@ static int cut_playing(const char name[4])
 }
 
 /*
+ * A schedule of cutscene file may move the actor at +3: offered to the
+ * viewer as an action, which 0x2C does not play again.
+ */
+static void scene_action(int file)
+{
+	uint32_t name = code32(11);
+	uint32_t who = actor(code32(3));
+
+	if (!name || g_ev.nactions == ACTIONS)
+		return;
+	g_ev.action[g_ev.nactions].who = who;
+	g_ev.action[g_ev.nactions].value = (uint32_t)file | EV_SCENE_ACTION |
+					   EV_MODEL_ACTION;
+	memcpy(g_ev.action[g_ev.nactions++].name, &name, 4);
+}
+
+/*
  * A schedule of opcode set's files: the viewer plays its sounds and
  * fades. The script does not wait for it, as its name may be one a
  * camera's schedule has.
@@ -1041,6 +1062,7 @@ static void queue_effects(int set)
 		return;
 	g_ev.cut_file[g_ev.ncuts] = set * CUT_SET + n;
 	memcpy(g_ev.cut_name[g_ev.ncuts++], &name, 4);
+	scene_action(set * CUT_SET + n);
 }
 
 /* the 16 bytes of text in the four work values the operand at names */
@@ -1840,6 +1862,8 @@ static int step(void)
 			g_ev.cut_file[g_ev.ncuts] = word(1);
 			memcpy(g_ev.cut_name[g_ev.ncuts++], &name, 4);
 		}
+		if (word(1) >= 0 && word(1) < CUT_SET)
+			scene_action(word(1));
 		note_shown();
 		cut_ended((const char *)&name);
 		if (g_ev.nplaying < CUTS)

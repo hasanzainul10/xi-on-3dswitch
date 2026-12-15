@@ -17,6 +17,11 @@ mode byte decides are kept here by hand (by_mode). Each action a
 script plays on a known NPC is made for that NPC's skeleton, its
 scheduler's motions one after another (gear3ds.scheduler_motions).
 
+A schedule's load (0x45, 0x62 and the like: cutscenes3ds.py) may move
+the actor at +3 too, by the motions its schedule names, in that file or
+in the actor's own, so those are made as well. Their value is SCENE with
+the cutscene file's number. A player's are made for every race.
+
   <out>/evactions.pak   "XEAP0001", the count, then each action by key,
                         value and name: its key (a body 1 to 11, or
                         MODEL + a model), its value, its name (4 bytes),
@@ -32,6 +37,7 @@ import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cutscenes3ds  # noqa: E402  pylint: disable=wrong-import-position
 import events3ds  # noqa: E402  pylint: disable=wrong-import-position
 import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
 import model3ds  # noqa: E402  pylint: disable=wrong-import-position
@@ -41,6 +47,10 @@ import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 MAGIC = b'XEAP0001'
 MODEL = 0x10000000
 ACTION = 0x5B
+# the schedules' loads, in the order of cutscenes3ds.SETS
+LOADS = (0x45, 0x62, 0x9F, 0xBB, 0xC5, 0xCD, 0xD0, 0xD5)
+SCENE = 0x40000000  # event.h's EV_SCENE_ACTION
+PLAYER = (0x7FFFFFC0, 0x7FFFFFF0, 0x7FFFFFF9)
 SELF = 0x7FFFFFF8  # the script's own NPC
 NO_ACTION = b'xxxx'
 # (values up to, the first file)
@@ -50,6 +60,8 @@ EVENT_C = os.path.join(xifiles.ROOT, 'platforms', '3ds', 'event.c')
 
 
 def file_of(value):
+    if value & SCENE:
+        return cutscenes3ds.file_of(*divmod(value & ~SCENE, cutscenes3ds.MOST))
     for top, first in BASES:
         if value < top:
             return first + value
@@ -158,7 +170,8 @@ def blocks(data):
 
 
 def played(files):
-    """Each (actor, value, name) a 0x5B of any zone plays."""
+    """Each (actor, value, name) a 0x5B or a schedule's load of any zone
+    may play."""
     fixed = lengths()
     out = set()
     for zone in range(events3ds.ZONES):
@@ -172,7 +185,7 @@ def played(files):
             for start in starts:
                 end = min([s for s in starts if s > start] + [len(code)])
                 for op, b in ops_of(code, start, end, fixed):
-                    if op != ACTION or len(b) < 15:
+                    if op != ACTION and op not in LOADS or len(b) < 15:
                         continue
                     word = struct.unpack_from('<H', b, 1)[0]
                     who = struct.unpack_from('<I', b, 3)[0]
@@ -180,9 +193,15 @@ def played(files):
                         continue
                     if who == SELF:
                         who = actor
+                    value = consts[word & 0x7FFF]
+                    if op in LOADS:
+                        if value >= cutscenes3ds.MOST:
+                            continue
+                        value += LOADS.index(op) * cutscenes3ds.MOST
+                        value |= SCENE
                     name = bytes(b[11:15])
                     if name.strip(b'\0') and name != NO_ACTION:
-                        out.add((who, consts[word & 0x7FFF], name))
+                        out.add((who, value, name))
     return out
 
 
@@ -211,22 +230,24 @@ def looks(sql):
     return out
 
 
-def skeleton(files, client, key):
+def actor_file(files, client, key):
+    """The bytes of key's own model or race file, or b''."""
     if key >= MODEL:
         number = model3ds.model_file(key - MODEL)
     else:
         number = client.race_files[key]
     path = files.path(number) if number is not None else None
     if not path or not os.path.exists(path):
-        return None
-    return gear3ds.skeleton_of(gear3ds.read(path))
+        return b''
+    return gear3ds.read(path)
 
 
-def action(data, name, skel):
+def action(data, name, skel, own=b''):
     """A scheduler's motions one after another, as a race file's motion;
-    None when it plays none."""
+    None when it plays none. A motion data lacks is looked for in own."""
     # pylint: disable=protected-access
-    found = [[gear3ds._motion(data, f'{m}{layer}') for layer in (0, 1, 2)]
+    found = [[gear3ds._motion(data, f'{m}{layer}') or
+              gear3ds._motion(own, f'{m}{layer}') for layer in (0, 1, 2)]
              for m in gear3ds.scheduler_motions(data, name)]
     found = [layers for layers in found if any(layers)]
     if not found:
@@ -253,10 +274,15 @@ def main():
     for who, value, name in played(files):
         if who in keys:
             wanted.setdefault((keys[who], value), set()).add(name)
-    made, skels, cache = [], {}, {}
+        elif value & SCENE and who in PLAYER:
+            for race in range(1, xifiles.RACES + 1):
+                wanted.setdefault((race, value), set()).add(name)
+    made, skels, owns, cache = [], {}, {}, {}
     for (key, value), names in sorted(wanted.items()):
         if key not in skels:
-            skels[key] = skeleton(files, client, key)
+            owns[key] = actor_file(files, client, key)
+            skels[key] = (gear3ds.skeleton_of(owns[key])
+                          if owns[key] else None)
         number = file_of(value)
         if not skels[key] or number is None:
             continue
@@ -271,7 +297,9 @@ def main():
         schedulers = {n.encode('latin-1') for _, n, typ, _ in
                       xidat.chunks(data) if typ == 0x07}
         for name in sorted(names & schedulers):
-            blob = action(data, name.decode('latin-1'), skels[key])
+            # a schedule's load plays the actor's own motions too
+            blob = action(data, name.decode('latin-1'), skels[key],
+                          owns[key] if value & SCENE else b'')
             if blob:
                 made.append((key, value, name, blob))
     at = len(MAGIC) + 4 + 20 * len(made)

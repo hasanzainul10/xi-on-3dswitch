@@ -64,6 +64,12 @@ int ev_action(uint32_t *who, uint32_t *value, char name[4]);
  */
 #define EV_MODEL_ACTION 0x80000000u
 /*
+ * Set too when a schedule's load played it (0x45, 0x62 and the like):
+ * the rest of the value is its cutscene file's number. Most such
+ * schedules move no one.
+ */
+#define EV_SCENE_ACTION 0x40000000u
+/*
  * The next actor the script hides for the event (0x22, 0x4E, or a fade
  * to nothing, 0x6C) or shows again: 1 with one, 0 when there are no
  * more

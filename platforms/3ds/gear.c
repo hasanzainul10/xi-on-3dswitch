@@ -866,6 +866,18 @@ int gear_named(const char *name)
 	return GEAR_MOTIONS + g_extra_names++;
 }
 
+int gear_has_action(u32 value, const char name[4])
+{
+	value &= ~MODEL_ACTION;
+	for (u32 i = 0; g_aindex && i < g_nactions; ++i) {
+		const u8 *e = g_aindex + PAK_ENTRY * i;
+
+		if (!memcmp(e + 4, &value, 4) && !memcmp(e + 8, name, 4))
+			return 1;
+	}
+	return 0;
+}
+
 int gear_action(u32 value, const char name[4])
 {
 	for (int i = 0; i < g_extra_names; ++i)

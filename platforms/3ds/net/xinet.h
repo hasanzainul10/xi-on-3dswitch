@@ -62,6 +62,11 @@ struct xi_server {
 	int loader[3];
 	/* the game's version, as patch.ver carries it ("30251226_0") */
 	char client_version[16];
+	/*
+	 * no TLS on any port: the offline server inside this program
+	 * (local.h), whose bytes never leave it
+	 */
+	int plain;
 };
 
 struct xi_character {
@@ -88,10 +93,18 @@ struct xi_login {
 	uint32_t character;
 	/* the lobby's key counter (xinet_lobby.c), and its connections */
 	uint32_t counter;
+	/* a character was made in this sign-in: the zone key moves on 6 */
+	int made;
 	void *data, *view;
 };
 
 /* Signs in and lists the characters, if any; 1, or 0 with a message */
+/*
+ * Makes an account on the server (the lobby's create command): 1, or 0
+ * with a message in err ("taken" when the name is in use).
+ */
+int xi_create_account(const struct xi_server *s, const char *user,
+		      const char *password, char *err, size_t errn);
 int xi_signin(struct xi_login *l, const char *user, const char *password,
 	      char *err, size_t errn);
 /* Picks a character; 1, or 0 with a message */
@@ -900,6 +913,8 @@ struct xi_zone {
 	struct xi_entity entity[XI_ENTITIES];
 	/* packets the server sent, and those our key could not open */
 	uint32_t received, unreadable;
+	/* the sizes of the last unreadable packet and of the largest read */
+	uint32_t unreadable_size, largest_read;
 	/* the largest packet, and the reads that failed and their error */
 	uint32_t largest, recv_failed;
 	int recv_error;
@@ -1151,6 +1166,11 @@ void xi_zone_item(struct xi_zone *z, uint32_t id, uint16_t index, int bag,
  */
 void xi_zone_synth(struct xi_zone *z, uint16_t crystal, int crystal_slot, int n,
 		   const uint16_t *items, const uint8_t *slots);
+/*
+ * Asks for the NPC id (0x016) when the zone has not sent it: the server
+ * sends no cutscene-only NPC by itself.
+ */
+void xi_zone_entity(struct xi_zone *z, uint32_t id);
 /* A message that asks the server for something and says no more */
 void xi_zone_ask(struct xi_zone *z, uint16_t type);
 /* A Records of Eminence objective set (0x10C) or taken off (0x10D) */

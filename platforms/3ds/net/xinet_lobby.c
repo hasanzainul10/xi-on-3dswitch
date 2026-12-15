@@ -96,12 +96,12 @@ static long read_reply(struct xi_conn *c, char *out, size_t n)
 }
 
 /* xi_connect's login request (command 16), its fields in order */
-static void auth_request(char *out, size_t n, const char *password,
+static void auth_request(char *out, size_t n, int command, const char *password,
 			 const char *user, const int version[3])
 {
 	size_t o = 0;
 
-	o += snprintf(out + o, n - o, "{\"command\":16,");
+	o += snprintf(out + o, n - o, "{\"command\":%d,", command);
 	o += snprintf(out + o, n - o, "\"new_password\":\"\",\"otp\":\"\",");
 	o += snprintf(out + o, n - o, "\"password\":%s,", password);
 	o += snprintf(out + o, n - o, "\"trust_this_computer\":false,");
@@ -125,8 +125,9 @@ static int auth(struct xi_login *l, const char *user, const char *password,
 		struct xi_conn c;
 		int want[3];
 
-		auth_request(req, sizeof(req), p, u, s->loader);
-		if (!xi_conn_open(&c, s->ip, s->auth_port, 1, err, errn))
+		auth_request(req, sizeof(req), 0x10, p, u, s->loader);
+		if (!xi_conn_open(&c, s->ip, s->auth_port, !s->plain, err,
+				  errn))
 			return 0;
 		if (!xi_conn_send(&c, req, strlen(req)) ||
 		    read_reply(&c, reply, sizeof(reply)) <= 0) {
@@ -374,6 +375,45 @@ static int list_characters(struct xi_login *l, char *err, size_t errn)
 	return 1;
 }
 
+int xi_create_account(const struct xi_server *s, const char *user,
+		      const char *password, char *err, size_t errn)
+{
+	char u[200], p[200], req[700], reply[512], msg[300];
+	struct xi_conn c;
+	long long result = 0;
+
+	json_string(u, sizeof(u), user);
+	json_string(p, sizeof(p), password);
+	auth_request(req, sizeof(req), 0x20, p, u, s->loader);
+	memset(p, 0, sizeof(p));
+	if (!xi_conn_open(&c, s->ip, s->auth_port, !s->plain, err, errn)) {
+		memset(req, 0, sizeof(req));
+		return 0;
+	}
+	if (!xi_conn_send(&c, req, strlen(req)) ||
+	    read_reply(&c, reply, sizeof(reply)) <= 0) {
+		xi_conn_close(&c);
+		memset(req, 0, sizeof(req));
+		snprintf(err, errn, "the login server did not answer");
+		return 0;
+	}
+	xi_conn_close(&c);
+	memset(req, 0, sizeof(req));
+	if (json_str(reply, "error_message", msg, sizeof(msg)) && msg[0]) {
+		snprintf(err, errn, "the server says: %s", msg);
+		return 0;
+	}
+	/* 3: made; 4: the name is taken */
+	if (!json_int(reply, "result", &result) || result != 3) {
+		snprintf(err, errn,
+			 result == 4 ? "taken" :
+				       "the login server answered %lld",
+			 result);
+		return 0;
+	}
+	return 1;
+}
+
 int xi_signin(struct xi_login *l, const char *user, const char *password,
 	      char *err, size_t errn)
 {
@@ -391,7 +431,7 @@ int xi_signin(struct xi_login *l, const char *user, const char *password,
 	opened = 1;
 	if (!auth(l, user, password, err, errn))
 		return 0;
-	tls = l->server.loader[0] >= 3;
+	tls = l->server.loader[0] >= 3 && !l->server.plain;
 	if (!xi_conn_open(&data, l->server.ip, l->server.data_port, tls, err,
 			  errn))
 		return 0;
@@ -479,6 +519,7 @@ int xi_char_create(struct xi_login *l, const struct xi_new_character *c,
 	info[29] = 1;
 	if (!lobby_done(l, 0x21, p, sizeof(p), err, errn))
 		return 0;
+	l->made = 1;
 	return list_characters(l, err, errn);
 }
 
@@ -527,6 +568,9 @@ int xi_select(struct xi_login *l, int which, char *err, size_t errn)
 	xi_md5(l->hash, 16, v);
 	memcpy(l->zone_key, v, 16);
 	wr32(l->zone_key + 16, l->counter + 2);
+	/* LandSandBoat data_session.cpp: justCreatedNewChar */
+	if (l->made)
+		l->zone_key[16] += 6;
 	xi_conn_close(l->view);
 	l->view = NULL;
 	return 1;

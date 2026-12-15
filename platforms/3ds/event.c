@@ -29,6 +29,7 @@
  * byte xor 0x80: offsets of its entries (the first, over 4, the count)
  * from just after the size, then the entries, each running to the next.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,14 +38,26 @@
 #include "event.h"
 
 #define ZONE_ACTOR 0x7FFFFFF0u
+#define FIRST_NPC_ID 0x01000000u /* a player's id is under it */
+#define CAST 64 /* NPCs one event uses */
 #define ANY_EVENT 0xFFFE
 #define LOCALS 80
 #define ZONE_WORDS 96
 #define CALLS 8
 #define TEXT 1024
 #define ROWS 32 /* rows of a list of 0xD4's */
-#define LOOKS 8 /* turns towards another, waiting for the viewer */
-#define MARKS 8 /* places given actors, waiting for the viewer */
+#define LOOKS 16 /* turns, waiting for the viewer */
+#define MARKS 16 /* places given actors, waiting for the viewer */
+/* actors given a walking speed (0x32), and changes waiting for the viewer */
+#define SPEEDS 8
+#define CHANGES 8
+/* units a second for one the viewer knows no speed of */
+#define WALK_SPEED 4.0f
+/* a walk longer than this is a jump */
+#define WALK_FAR 200.0f
+/* ticks at most a script waits on an actor's motion (0x99), or for one */
+#define BUSY_TICKS (10.0f * TICKS)
+#define LOAD_TICKS (3.0f * TICKS)
 #define MILLI 0.001f /* a place's numbers are thousandths of a unit */
 #define TURN (6.283f / 4096.0f) /* a heading's, 4096 a turn */
 #define CHOICES 32
@@ -57,11 +70,17 @@
 /* the client's ticks a second, which waits count */
 #define TICKS 60.0f
 /* other actors running the event's scripts, and entries each */
-#define SIDES 4
+#define SIDES 16
+#define PARTS 8 /* sides an event starts with, of SIDES */
 #define SLOTS 16
 #define IDLE_SLOT 255 /* an entry's priority when it is free */
+#define START_PRIORITY 16 /* of the entries an event starts with */
+/* ticks the part that ends the event may show nothing before it is left */
+#define ENDER_TICKS (20.0f * TICKS)
 /* cutscenes started and not yet taken, and those playing */
-#define CUTS 4
+#define CUTS 16
+/* cut<n>.bin's numbers for each opcode's files (cutscenes3ds.py) */
+#define CUT_SET 1000
 /* actions played on actors (0x66, 0x2C), waiting for the viewer */
 #define ACTIONS 8
 /* the actors whose action files an event loaded (0x66) */
@@ -117,6 +136,20 @@ static struct {
 	/* waiting on another actor's entry it started (0x29) */
 	int req;
 	int text_open, ask_open, picked, waiting, wait_frames;
+	/*
+	 * the zone's own block is the main one, and it has shown nothing;
+	 * and ticks since anything showed while it waits on the ender
+	 */
+	int zone_main, shown;
+	float quiet;
+	/*
+	 * the walk (0x1F, 0x31, 0x5A): whether a place is given, it (x, z,
+	 * height in thousandths) and the ticks 0x31 gives to get there; and
+	 * where the walker is, with the ticks left, 0 before it sets off
+	 */
+	int has_goal;
+	int32_t goal[3];
+	float goal_ticks, move_at[3], move_left;
 	/* a number asked for (0x71): its digits, and the one given */
 	int number_open, digits;
 	long given;
@@ -148,9 +181,16 @@ static struct {
 	/* actors hidden (1) or shown (0) for the event: who, which */
 	int nhides;
 	uint32_t hide[HIDES][2];
+	/* the NPCs the event uses, and how many ev_cast() has given */
+	int ncast, cast_given;
+	uint32_t cast[CAST];
 	/* the camera held (0x46), and who turns to whom, waiting */
 	int camera_held, nlooks;
-	uint32_t look[LOOKS][2];
+	/* who turns, and to whom, or to the heading when that is 0 */
+	struct {
+		uint32_t who, at;
+		float yaw;
+	} look[LOOKS];
 	/* motions played on actors (0x63, 0x6E): who, the emote, waiting */
 	int nemotes;
 	uint32_t emote[LOOKS][2];
@@ -175,6 +215,12 @@ struct slot {
 	int ncalls, req;
 	float wait;
 	uint8_t priority, tag;
+	/* this entry narrates and has the 0x21 that ends the event */
+	uint8_t ends;
+	/* this entry's walk, as g_ev's */
+	int has_goal;
+	int32_t goal[3];
+	float goal_ticks, move_at[3], move_left;
 };
 
 /* another actor's interpreter: its block and its entries */
@@ -191,6 +237,33 @@ static int g_nsides;
 static struct side *g_in_side;
 /* this frame's ticks, for the waits */
 static float g_ticks;
+
+/* what a script changes for the viewer: cleared as an event starts */
+static struct {
+	int nspeeds, hour, weather, volume, hud;
+	struct {
+		uint32_t who;
+		float speed;
+	} speed[SPEEDS];
+	/* songs for the zone's music slots (0x5C), waiting */
+	int nmusic, music[CHANGES][2];
+	/* doors opened or shut (0x4C, 0x4D), waiting */
+	int ndoors;
+	uint32_t door[CHANGES][2];
+	/* actors whose motion ends (0x5E, 0x6B), waiting */
+	int nstops;
+	uint32_t stop[CHANGES];
+	/* looks changed (0xB6), spells cast (0x73) and markers (0x8B) */
+	int nlooks, ncasts, nmarkers;
+	struct ev_wear look[CHANGES];
+	struct ev_magic magic[CHANGES];
+	struct ev_marker marker[CHANGES];
+	/* the map to open (0x89, 0x8D): its zone (0 none) and number */
+	int map_zone, map_number;
+	int area; /* 0x34's and 0x35's zone */
+	uint32_t mute[8]; /* actors whose mouths do not move (0x94) */
+	int nmute;
+} g_set_by;
 
 static struct {
 	uint32_t option;
@@ -453,6 +526,10 @@ static void decode(const uint8_t *s, int n, long (*num)(int k), char *out,
 		} else if (b == 0x07) {
 			putc_(&o, '\n');
 			++i;
+		} else if (b == 0x08) {
+			/* our name, with no argument */
+			put(&o, g_me.name);
+			++i;
 		} else if (b == 0x0B) {
 			putc_(&o, '\v');
 			++i;
@@ -495,6 +572,10 @@ static void decode(const uint8_t *s, int n, long (*num)(int k), char *out,
 		} else if ((b == 0x18 || b == 0x1C) && i + 1 < n) {
 			put(&o, g_line_name ? g_line_name : g_me.name);
 			i += 2;
+		} else if ((b == 0x02 || b == 0x03) && i + 2 < n &&
+			   s[i + 2] <= 1) {
+			/* where a narration's line sits, x or y, 16 bits */
+			i += 3;
 		} else if (b >= 0x0E && b < 0x20 && i + 1 < n) {
 			/* colours and other names, an argument each */
 			i += 2;
@@ -628,6 +709,18 @@ static void set_word(uint32_t at, int32_t value)
 	set_word_at(at, 0, value);
 }
 
+/* an NPC the event's scripts use, for ev_cast() */
+static void add_cast(uint32_t id)
+{
+	if (id < FIRST_NPC_ID || id >= ZONE_ACTOR)
+		return;
+	for (int k = 0; k < g_ev.ncast; ++k)
+		if (g_ev.cast[k] == id)
+			return;
+	if (g_ev.ncast < CAST)
+		g_ev.cast[g_ev.ncast++] = id;
+}
+
 /* the ids scripts give for us and for the event's NPC */
 static uint32_t actor(uint32_t id)
 {
@@ -635,7 +728,16 @@ static uint32_t actor(uint32_t id)
 		return g_me.id;
 	if (id == 0x7FFFFFF8u)
 		return g_ev.npc;
+	add_cast(id);
 	return id;
+}
+
+int ev_cast(uint32_t *who)
+{
+	if (g_ev.cast_given == g_ev.ncast)
+		return 0;
+	*who = g_ev.cast[g_ev.cast_given++];
+	return 1;
 }
 
 /*
@@ -654,8 +756,17 @@ static long event_number(int k)
 static void turn_to(uint32_t who, uint32_t at)
 {
 	if (g_ev.nlooks < LOOKS && who != at) {
-		g_ev.look[g_ev.nlooks][0] = who;
-		g_ev.look[g_ev.nlooks++][1] = at;
+		g_ev.look[g_ev.nlooks].who = who;
+		g_ev.look[g_ev.nlooks++].at = at;
+	}
+}
+
+static void face(uint32_t who, int32_t heading)
+{
+	if (g_ev.nlooks < LOOKS) {
+		g_ev.look[g_ev.nlooks].who = who;
+		g_ev.look[g_ev.nlooks].at = 0;
+		g_ev.look[g_ev.nlooks++].yaw = heading * TURN;
 	}
 }
 
@@ -686,6 +797,14 @@ static void mark(uint32_t who, int32_t x, int32_t z, int32_t y, int turns,
 	m->walks = walks;
 }
 
+/* something showed; the main script's own doing when no side runs */
+static void note_shown(void)
+{
+	g_ev.quiet = 0.0f;
+	if (!g_in_side)
+		g_ev.shown = 1;
+}
+
 static void show_line(int message, uint32_t speaker)
 {
 	uint8_t raw[TEXT];
@@ -700,6 +819,7 @@ static void show_line(int message, uint32_t speaker)
 	g_ev.speaker = speaker;
 	g_ev.text_open = 1;
 	g_ev.state = EV_TEXT;
+	note_shown();
 }
 
 /* choices from the line: hidden has a bit set for each not shown */
@@ -745,6 +865,7 @@ static void show_choices(int message, int32_t first, uint32_t hidden)
 	g_ev.ask_open = 1;
 	g_ev.picked = 0;
 	g_ev.state = EV_ASK;
+	note_shown();
 }
 
 static void reply(uint32_t option, int update)
@@ -913,6 +1034,153 @@ static int cut_playing(const char name[4])
 	return 0;
 }
 
+/*
+ * A schedule of cutscene file may move the actor at +3: offered to the
+ * viewer as an action, which 0x2C does not play again.
+ */
+static void scene_action(int file)
+{
+	uint32_t name = code32(11);
+	uint32_t who = actor(code32(3));
+
+	if (!name || g_ev.nactions == ACTIONS)
+		return;
+	g_ev.action[g_ev.nactions].who = who;
+	g_ev.action[g_ev.nactions].value = (uint32_t)file | EV_SCENE_ACTION |
+					   EV_MODEL_ACTION;
+	memcpy(g_ev.action[g_ev.nactions++].name, &name, 4);
+}
+
+/*
+ * A schedule of opcode set's files: the viewer plays its sounds and
+ * fades. The script does not wait for it, as its name may be one a
+ * camera's schedule has.
+ */
+static void queue_effects(int set)
+{
+	uint32_t name = code32(11);
+	int n = word(1);
+
+	if (n < 0 || n >= CUT_SET || g_ev.ncuts >= CUTS)
+		return;
+	g_ev.cut_file[g_ev.ncuts] = set * CUT_SET + n;
+	memcpy(g_ev.cut_name[g_ev.ncuts++], &name, 4);
+	scene_action(set * CUT_SET + n);
+}
+
+/* the 16 bytes of text in the four work values the operand at names */
+static char *text_at(uint32_t at)
+{
+	uint32_t v = code16(at);
+	int32_t *p = place(v);
+
+	return p && place(v + 3) == p + 3 ? (char *)p : NULL;
+}
+
+/*
+ * 0xB4: text stored in work values, from the script (modes 0 and 0x13,
+ * the latter with '@' for a space) or from an event string (1), or one
+ * of those made an event string (4)
+ */
+static void move_text(int mode)
+{
+	char *p = text_at(2);
+	int32_t k;
+
+	if (!p)
+		return;
+	switch (mode) {
+	case 0x00:
+	case 0x13:
+		for (int i = 0; i < 16; ++i) {
+			p[i] = (char)code8(4 + i);
+			if (mode == 0x13 && p[i] == '@')
+				p[i] = ' ';
+		}
+		p[15] = 0;
+		break;
+	case 0x01:
+	case 0x04:
+		k = word(4);
+		if (k < 0 || k >= 4)
+			k = 0;
+		if (mode == 0x01) {
+			memcpy(p, g_strings[k], 16);
+			p[15] = 0;
+		} else {
+			memcpy(g_strings[k], p, 16);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * 0xB5: the event's actor takes the name stored in work values.
+ */
+static void rename_actor(void)
+{
+	const char *p = text_at(2);
+	struct ev_wear *l;
+
+	if (!p || !p[0] || g_set_by.nlooks >= CHANGES)
+		return;
+	l = &g_set_by.look[g_set_by.nlooks++];
+	l->who = g_ev.npc;
+	l->slot = EV_WEAR_NAME;
+	memcpy(l->name, p, 16);
+	l->name[15] = 0;
+}
+
+/*
+ * 0xB6: the event's actor wears another look. Mode 0 is its face, 1 its
+ * race, 2 to 10 one slot of its look, 11 the race and all but ranged,
+ * 15 its size.
+ */
+static void change_look(int mode)
+{
+	/* each value's place in the opcode and the slot it sets */
+	int n = mode == 11 ? 9 : 1;
+
+	if (mode > 11 && mode != 15)
+		return;
+	for (int k = 0; k < n && g_set_by.nlooks < CHANGES; ++k) {
+		struct ev_wear *l = &g_set_by.look[g_set_by.nlooks++];
+
+		l->who = g_ev.npc;
+		l->value = word(2 + 2 * k);
+		if (mode == 11)
+			l->slot = k ? k - 1 : EV_WEAR_RACE;
+		else if (mode == 15)
+			l->slot = EV_WEAR_SIZE;
+		else if (mode >= 2)
+			l->slot = mode - 2;
+		else
+			l->slot = mode ? EV_WEAR_RACE : 0;
+	}
+}
+
+/* 0x8B: a named place marked on the map of the zone at +1 */
+static void add_marker(void)
+{
+	struct ev_marker *m;
+
+	if (g_set_by.nmarkers >= CHANGES)
+		return;
+	m = &g_set_by.marker[g_set_by.nmarkers++];
+	m->zone = word(1);
+	m->index = word(3);
+	m->x = word(5) / 1000.0f;
+	m->z = word(7) / 1000.0f;
+	for (int k = 0; k < 16; ++k) {
+		char c = (char)code8(9 + k);
+
+		m->name[k] = c == '_' ? ' ' : c;
+	}
+	m->name[16] = '\0';
+}
+
 /* the cutscene named so no longer playing */
 static void cut_ended(const char name[4])
 {
@@ -965,6 +1233,150 @@ static int64_t loaded_of(uint32_t who)
 static int req_set(uint32_t who, int tag, int priority);
 static int req_status(uint32_t who, int tag);
 static int req_busy(uint32_t who, int priority);
+
+static float speed_of(uint32_t who)
+{
+	float speed;
+
+	for (int k = 0; k < g_set_by.nspeeds; ++k)
+		if (g_set_by.speed[k].who == who)
+			return g_set_by.speed[k].speed;
+	speed = ev_actor_speed(who);
+	return speed > 0.0f ? speed : WALK_SPEED;
+}
+
+static void set_speed(uint32_t who, float speed)
+{
+	int k;
+
+	for (k = 0; k < g_set_by.nspeeds && g_set_by.speed[k].who != who; ++k)
+		;
+	if (k == SPEEDS || speed <= 0.0f)
+		return;
+	if (k == g_set_by.nspeeds)
+		++g_set_by.nspeeds;
+	g_set_by.speed[k].who = who;
+	g_set_by.speed[k].speed = speed;
+}
+
+/* a walker's next place; only the last of them waits when the queue fills */
+static void walk_mark(const float pos[3], const float *yaw)
+{
+	struct ev_mark *m;
+	int k;
+
+	for (k = 0; k < g_ev.nmarks; ++k)
+		if (g_ev.mark[k].walks && g_ev.mark[k].who == g_ev.actor)
+			break;
+	if (k == MARKS)
+		return;
+	if (k == g_ev.nmarks)
+		++g_ev.nmarks;
+	m = &g_ev.mark[k];
+	m->who = g_ev.actor;
+	memcpy(m->pos, pos, sizeof(m->pos));
+	m->turns = yaw != NULL;
+	m->yaw = yaw ? *yaw : 0.0f;
+	m->walks = 1;
+}
+
+/*
+ * Mode 1 of a walk: the script's actor goes to its place at its speed
+ * and the script waits, as the PC client does. 1 when it is there.
+ */
+static int walk_on(void)
+{
+	const float to[3] = { g_ev.goal[0] * MILLI, g_ev.goal[2] * MILLI,
+			      g_ev.goal[1] * MILLI };
+	float speed = speed_of(g_ev.actor), at[3], d[3], far, step, yaw;
+
+	if (g_ev.move_left <= 0.0f) {
+		if (!ev_actor_at(g_ev.actor, at, &yaw))
+			memcpy(at, to, sizeof(at));
+		memcpy(g_ev.move_at, at, sizeof(at));
+		far = hypotf(to[0] - at[0], to[2] - at[2]);
+		g_ev.move_left = g_ev.goal_ticks > 0.0f ?
+					 g_ev.goal_ticks :
+					 1.5f * TICKS * far / speed + 1.0f;
+		if (far > WALK_FAR)
+			g_ev.move_left = 1.0f;
+	}
+	for (int i = 0; i < 3; ++i)
+		d[i] = to[i] - g_ev.move_at[i];
+	far = hypotf(d[0], d[2]);
+	step = speed * g_ticks / TICKS;
+	g_ev.move_left -= g_ticks;
+	if (far <= step || g_ev.move_left <= 0.0f) {
+		walk_mark(to, NULL);
+		g_ev.move_left = 0.0f;
+		return 1;
+	}
+	for (int i = 0; i < 3; ++i)
+		g_ev.move_at[i] += d[i] * step / far;
+	yaw = atan2f(-d[2], d[0]);
+	walk_mark(g_ev.move_at, &yaw);
+	return 0;
+}
+
+/*
+ * Waits until done, most ticks at the longest: 1 to go on, 0 to stop
+ * this frame
+ */
+static int wait_until(int done, float most)
+{
+	if (!done) {
+		if (g_ev.wait < 0.0f)
+			g_ev.wait = most;
+		g_ev.wait -= g_ticks;
+		if (g_ev.wait >= 0.0f)
+			return 0;
+	}
+	g_ev.wait = -1.0f;
+	return 1;
+}
+
+/* the distance between two actors in thousandths, 0 when one is unknown */
+static int32_t apart(uint32_t a, uint32_t b)
+{
+	float p[3], q[3], yaw;
+
+	if (!ev_actor_at(a, p, &yaw) || !ev_actor_at(b, q, &yaw))
+		return 0;
+	return (int32_t)(sqrtf((q[0] - p[0]) * (q[0] - p[0]) +
+			       (q[1] - p[1]) * (q[1] - p[1]) +
+			       (q[2] - p[2]) * (q[2] - p[2])) /
+			 MILLI);
+}
+
+static void queue_door(uint32_t who, uint32_t status)
+{
+	if (g_set_by.ndoors < CHANGES) {
+		g_set_by.door[g_set_by.ndoors][0] = who;
+		g_set_by.door[g_set_by.ndoors++][1] = status;
+	}
+}
+
+static void queue_stop(uint32_t who)
+{
+	if (g_set_by.nstops < CHANGES)
+		g_set_by.stop[g_set_by.nstops++] = who;
+}
+
+/*
+ * 0x5C: mode 0 to 7, or 0x80 to 0x87 with a fade, gives that music slot
+ * the song at +2; 0xA0 and 0xA1 set the volume
+ */
+static void op_music(void)
+{
+	int mode = code8(1);
+
+	if ((mode < 8 || (mode & 0xF8) == 0x80) && g_set_by.nmusic < CHANGES) {
+		g_set_by.music[g_set_by.nmusic][0] = mode & 7;
+		g_set_by.music[g_set_by.nmusic++][1] = word(2);
+	} else if (mode == 0xA0 || mode == 0xA1) {
+		g_set_by.volume = word(2);
+	}
+}
 
 /*
  * A wait of ticks (0x1C, 0x6F): it yields each frame until they have
@@ -1213,9 +1625,28 @@ static void op_table_call(void)
 }
 
 /*
+ * Only 0x21 ends an event in the PC client; 0x00 ends one script. A zone
+ * script that ends having shown nothing waits for a narrating part that
+ * holds the 0x21, as an opening's does. One stuck on things not done here
+ * is left after ENDER_TICKS of showing nothing.
+ */
+static int ender_waited(void)
+{
+	if (!g_ev.zone_main || g_ev.shown || g_ev.quiet > ENDER_TICKS)
+		return 0;
+	for (int k = 0; k < g_nsides; ++k)
+		for (int j = 0; j < SLOTS; ++j)
+			if (g_side[k].slot[j].priority != IDLE_SLOT &&
+			    g_side[k].slot[j].ends)
+				return 1;
+	return 0;
+}
+
+/*
  * One opcode: 1 to go on, 0 when the script waits (for the player, the
  * server, or the next frame)
  */
+
 static int step(void)
 {
 	uint8_t op = code8(0);
@@ -1236,6 +1667,9 @@ static int step(void)
 	}
 	switch (op) {
 	case 0x00:
+		if (ender_waited())
+			return 0;
+		/* fall through */
 	case 0x21:
 		finish();
 		return 0;
@@ -1431,11 +1865,87 @@ static int step(void)
 			g_ev.cut_file[g_ev.ncuts] = word(1);
 			memcpy(g_ev.cut_name[g_ev.ncuts++], &name, 4);
 		}
+		if (word(1) >= 0 && word(1) < CUT_SET)
+			scene_action(word(1));
+		note_shown();
 		cut_ended((const char *)&name);
 		if (g_ev.nplaying < CUTS)
 			memcpy(g_ev.playing[g_ev.nplaying++], &name, 4);
 		break;
 	}
+	case 0xB4:
+		move_text(code8(1));
+		break;
+	case 0xB5:
+		if (!code8(1))
+			rename_actor();
+		break;
+	case 0xB6:
+		change_look(code8(1));
+		break;
+	case 0x73: {
+		/* the actor at +3 casts the spell at +1 on the one at +7 */
+		struct ev_magic c = { actor(code32(3)), actor(code32(7)),
+				      word(1) };
+
+		if (g_set_by.ncasts < CHANGES)
+			g_set_by.magic[g_set_by.ncasts++] = c;
+		break;
+	}
+	case 0x89:
+		/* the map of the zone at +1 */
+		g_set_by.map_zone = word(1);
+		g_set_by.map_number = 0;
+		break;
+	case 0x94: {
+		/* the actor at +2's mouth moves while it talks, or not */
+		uint32_t who = actor(code32(2));
+		int k = 0;
+
+		while (k < g_set_by.nmute && g_set_by.mute[k] != who)
+			++k;
+		if (code8(1) && k < g_set_by.nmute)
+			g_set_by.mute[k] = g_set_by.mute[--g_set_by.nmute];
+		else if (!code8(1) && k == g_set_by.nmute && k < 8)
+			g_set_by.mute[g_set_by.nmute++] = who;
+		break;
+	}
+	case 0x34:
+	case 0x35:
+		/* the scene moves to the zone at +1, 0 back to ours */
+		g_set_by.area = word(1);
+		break;
+	case 0x8D:
+		/* as 0x89, its map +3; below 0 the client's region maps */
+		if (word(1) > 0) {
+			g_set_by.map_zone = word(1);
+			g_set_by.map_number = word(3);
+		}
+		break;
+	case 0x8B:
+		add_marker();
+		break;
+	case 0x62:
+		queue_effects(1);
+		break;
+	case 0x9F:
+		queue_effects(2);
+		break;
+	case 0xBB:
+		queue_effects(3);
+		break;
+	case 0xC5:
+		queue_effects(4);
+		break;
+	case 0xCD:
+		queue_effects(5);
+		break;
+	case 0xD0:
+		queue_effects(6);
+		break;
+	case 0xD5:
+		queue_effects(7);
+		break;
 	case 0x66:
 		/*
 		 * an action of a player race's character (at +3) from the
@@ -1544,6 +2054,12 @@ static int step(void)
 		else if (code8(1) == 3)
 			g_ev.actor = g_ev.npc;
 		break;
+	case 0x39:
+		face(g_ev.actor, word(1));
+		break;
+	case 0x4B:
+		face(actor(code32(1)), word(5));
+		break;
 	case 0x36:
 	case 0x37:
 		mark(g_ev.actor, word(1), word(3), word(5), op == 0x37,
@@ -1553,12 +2069,121 @@ static int step(void)
 		mark(actor(code32(1)), word(5), word(7), word(9), 1, word(11),
 		     0);
 		break;
+	case 0x3A: {
+		/* the heading of the actor at +1, to the word at +5 */
+		float at[3], yaw;
+
+		if (ev_actor_at(actor(code32(1)), at, &yaw))
+			set_word(5, (int32_t)(yaw / TURN) & 0xFFF);
+		break;
+	}
+	case 0x3B: {
+		/* its place, to the words at +5 (x), +7 (z) and +9 (y) */
+		float at[3], yaw;
+
+		if (ev_actor_at(actor(code32(1)), at, &yaw)) {
+			set_word(5, (int32_t)(at[0] / MILLI));
+			set_word(7, (int32_t)(at[2] / MILLI));
+			set_word(9, (int32_t)(at[1] / MILLI));
+		}
+		break;
+	}
+	case 0x16:
+		/* a step along z: distance at +5, heading at +3 */
+		set_word(1, (int32_t)(-sinf(word(3) * TURN) * word(5)));
+		break;
+	case 0x17:
+		/* the same step's x */
+		set_word(1, (int32_t)(cosf(word(3) * TURN) * word(5)));
+		break;
 	case 0x1F:
 	case 0x31:
 	case 0x5A:
-		/* mode 0 gives the place; mode 1 walks there, done here */
-		if (code8(1) == 0)
-			mark(g_ev.actor, word(2), word(4), word(6), 0, 0, 1);
+		/* mode 0 gives the place, mode 1 walks there */
+		if (code8(1) == 0) {
+			g_ev.goal[0] = word(2);
+			g_ev.goal[1] = word(4);
+			g_ev.goal[2] = word(6);
+			g_ev.goal_ticks = op == 0x31 ? (float)word(8) * MILLI :
+						       0.0f;
+			g_ev.has_goal = 1;
+			g_ev.move_left = 0.0f;
+		} else if (code8(1) == 1 && g_ev.has_goal) {
+			if (!walk_on())
+				return 0;
+			g_ev.has_goal = 0;
+		}
+		break;
+	case 0x32:
+		set_speed(g_ev.actor, (float)word(1) * 0.1f);
+		break;
+	case 0x99:
+		if (!wait_until(!ev_actor_busy(actor(code32(1))), BUSY_TICKS))
+			return 0;
+		break;
+	case 0x9B:
+		if (!wait_until(!ev_actor_busy(g_ev.actor), BUSY_TICKS))
+			return 0;
+		break;
+	case 0x80: {
+		/* until the actor at +1 is here */
+		uint32_t who = actor(code32(1));
+		float at[3], yaw;
+
+		if (!wait_until(ev_actor_at(who, at, &yaw), LOAD_TICKS))
+			return 0;
+		break;
+	}
+	case 0x18:
+		set_word(1, (int32_t)(atan2(-(double)word(3), (double)word(5)) *
+				      4096.0 * 0.31831926));
+		break;
+	case 0x57:
+		/* the word at +1 counts on by the frame's ticks */
+		set_word(1, word(1) + (int32_t)(g_ticks + 0.5f));
+		break;
+	case 0x64: {
+		float x = (float)(word(7) - word(3));
+		float z = (float)(word(9) - word(5));
+
+		set_word(1, (int32_t)sqrtf(x * x + z * z));
+		break;
+	}
+	case 0x65:
+		set_word(1, apart(actor(code32(3)), actor(code32(7))));
+		break;
+	case 0x77:
+		/* the event's hour and weather; 255 leaves either as it is */
+		if (word(1) != 255)
+			g_set_by.hour = word(1);
+		if (word(3) != 255)
+			g_set_by.weather = word(3);
+		break;
+	case 0x78:
+		g_set_by.hour = g_set_by.weather = -1;
+		break;
+	case 0xC9:
+		g_set_by.hour = -1;
+		break;
+	case 0x5C:
+		op_music();
+		break;
+	case 0x5D:
+		g_set_by.volume = word(1);
+		break;
+	case 0x4C:
+	case 0x4D:
+		queue_door(g_ev.actor, op == 0x4C ? 8 : 9);
+		break;
+	case 0x5E:
+		queue_stop(g_ev.actor);
+		break;
+	case 0x6B:
+		queue_stop(actor(code32(5)));
+		break;
+	case 0x67:
+	case 0x68:
+		g_set_by.hud = op == 0x67;
 		break;
 	default:
 		break;
@@ -1743,6 +2368,9 @@ struct frame {
 	int ncalls, req;
 	float wait;
 	int32_t local[LOCALS];
+	int has_goal;
+	int32_t goal[3];
+	float goal_ticks, move_at[3], move_left;
 };
 
 static void frame_save(struct frame *f)
@@ -1759,6 +2387,11 @@ static void frame_save(struct frame *f)
 	f->req = g_ev.req;
 	f->wait = g_ev.wait;
 	memcpy(f->local, g_ev.local, sizeof(f->local));
+	f->has_goal = g_ev.has_goal;
+	memcpy(f->goal, g_ev.goal, sizeof(f->goal));
+	f->goal_ticks = g_ev.goal_ticks;
+	memcpy(f->move_at, g_ev.move_at, sizeof(f->move_at));
+	f->move_left = g_ev.move_left;
 }
 
 static void frame_load(const struct frame *f)
@@ -1775,6 +2408,11 @@ static void frame_load(const struct frame *f)
 	g_ev.req = f->req;
 	g_ev.wait = f->wait;
 	memcpy(g_ev.local, f->local, sizeof(g_ev.local));
+	g_ev.has_goal = f->has_goal;
+	memcpy(g_ev.goal, f->goal, sizeof(g_ev.goal));
+	g_ev.goal_ticks = f->goal_ticks;
+	memcpy(g_ev.move_at, f->move_at, sizeof(g_ev.move_at));
+	g_ev.move_left = f->move_left;
 }
 
 /* each side's most urgent entry, run until it yields */
@@ -1804,6 +2442,11 @@ static void run_sides(void)
 		f.req = e->req;
 		f.wait = e->wait;
 		memcpy(f.local, s->local, sizeof(f.local));
+		f.has_goal = e->has_goal;
+		memcpy(f.goal, e->goal, sizeof(f.goal));
+		f.goal_ticks = e->goal_ticks;
+		memcpy(f.move_at, e->move_at, sizeof(f.move_at));
+		f.move_left = e->move_left;
 		frame_load(&f);
 		g_in_side = s;
 		for (int i = 0; i < OPS_A_FRAME && g_ev.state != EV_OFF; ++i)
@@ -1816,6 +2459,11 @@ static void run_sides(void)
 		e->req = g_ev.req;
 		e->wait = g_ev.wait;
 		memcpy(s->local, g_ev.local, sizeof(s->local));
+		e->has_goal = g_ev.has_goal;
+		memcpy(e->goal, g_ev.goal, sizeof(e->goal));
+		e->goal_ticks = g_ev.goal_ticks;
+		memcpy(e->move_at, g_ev.move_at, sizeof(e->move_at));
+		e->move_left = g_ev.move_left;
 		/* the entry ended (0x00, 0x21): free again */
 		if (e->ncalls < 0)
 			e->priority = IDLE_SLOT;
@@ -1979,12 +2627,95 @@ static int find_set(uint32_t npc, uint16_t id)
 	return g_evt && find_event(ZONE_ACTOR, id, 1);
 }
 
+/*
+ * The entry of the block's part in event id, -1 when it has none. ends is
+ * set when that entry narrates (0x48, 0x49) and has the 0x21 that ends the
+ * event.
+ */
+static int part_of(const uint8_t *b, uint16_t id, int *ends)
+{
+	uint32_t events = rd32(b + 4), k, at, end;
+	const uint8_t *starts = b + 8, *consts, *code = g_ev.code;
+	uint32_t size = g_ev.code_size, pc = g_ev.pc;
+	int len, narrates = 0, has_end = 0;
+
+	for (k = 0; k < events && k < 256; ++k)
+		if ((starts[2 * (events + k)] | starts[2 * (events + k) + 1]
+							<< 8) == id)
+			break;
+	if (k == events || k == 256)
+		return -1;
+	consts = b + 12 + 4 * events;
+	g_ev.code_size = rd32(consts + 4 * rd32(b + 8 + 4 * events));
+	g_ev.code = consts + 4 * rd32(b + 8 + 4 * events) + 4;
+	at = starts[2 * k] | starts[2 * k + 1] << 8;
+	end = g_ev.code_size;
+	for (uint32_t j = 0; j < events; ++j) {
+		uint32_t o = starts[2 * j] | starts[2 * j + 1] << 8;
+
+		if (o > at && o < end)
+			end = o;
+	}
+	for (g_ev.pc = at; g_ev.pc < end; g_ev.pc += (uint32_t)len) {
+		len = length();
+		if (!len)
+			break;
+		has_end |= code8(0) == 0x21;
+		narrates |= code8(0) == 0x48 || code8(0) == 0x49;
+	}
+	*ends = has_end && narrates;
+	g_ev.code = code;
+	g_ev.code_size = size;
+	g_ev.pc = pc;
+	return (int)k;
+}
+
+/*
+ * The PC client runs an event in every actor's block that has its number,
+ * side by side: the other actors' entries set them up for the scene. Past
+ * PARTS of them, only the one that ends the event is taken.
+ */
+static void start_parts(uint16_t id)
+{
+	uint32_t mine = rd32(g_ev.block), who, pc, len;
+	uint8_t head[4];
+	int parts = 0;
+
+	for (uint32_t i = 0; i < g_blocks; ++i) {
+		struct side *s;
+		uint8_t *b;
+		int k = -1, ends = 0, at;
+
+		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
+		    fread(head, 4, 1, g_evt) != 1)
+			continue;
+		who = rd32(head);
+		if (who == mine || who == ZONE_ACTOR)
+			continue;
+		b = read_block(i);
+		if (b && event_in(b, g_block_size[i], id, 0, &pc, &len))
+			k = part_of(b, id, &ends);
+		free(b);
+		if (k < 0 || (parts >= PARTS && !ends))
+			continue;
+		s = side_of(who);
+		if (!s || req_set(who, k, START_PRIORITY) != 1)
+			continue;
+		at = req_status(who, k);
+		s->slot[at].ends = (uint8_t)ends;
+		add_cast(who);
+		++parts;
+	}
+}
+
 int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 {
 	free(g_ev.block);
 	free_sides();
 	memset(&g_ev, 0, sizeof(g_ev));
 	g_ev.wait = -1.0f;
+	memset(&g_set_by, 0, sizeof(g_set_by));
+	g_set_by.hour = g_set_by.weather = g_set_by.volume = -1;
 	if (!g_evt)
 		return 0;
 	g_ev.npc = npc;
@@ -1997,6 +2728,8 @@ int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 	for (int i = 0; i < 8; ++i)
 		g_zone_w[2 + i] = num[i];
 	g_ev.state = EV_RUN;
+	g_ev.zone_main = rd32(g_ev.block) == ZONE_ACTOR;
+	start_parts(id);
 	return 1;
 }
 
@@ -2005,6 +2738,8 @@ int ev_run(float dt)
 	if (g_ev.state == EV_OFF)
 		return EV_OFF;
 	g_ticks = dt * TICKS;
+	if (g_ev.state == EV_RUN && !g_ev.nplaying)
+		g_ev.quiet += g_ticks;
 	if (g_ev.waiting && ++g_ev.wait_frames > SERVER_FRAMES)
 		g_ev.waiting = 0;
 	for (int i = 0; i < OPS_A_FRAME && g_ev.state != EV_OFF; ++i)
@@ -2020,6 +2755,117 @@ void ev_abort(void)
 		return;
 	g_zone_w[0] = 254;
 	finish_as(CANCELLED);
+}
+
+int ev_hour(void)
+{
+	return g_ev.state == EV_OFF ? -1 : g_set_by.hour;
+}
+
+int ev_weather(void)
+{
+	return g_ev.state == EV_OFF ? -1 : g_set_by.weather;
+}
+
+int ev_volume(void)
+{
+	return g_ev.state == EV_OFF ? -1 : g_set_by.volume;
+}
+
+int ev_hud_hidden(void)
+{
+	return g_ev.state != EV_OFF && g_set_by.hud;
+}
+
+int ev_music(int *slot, int *song)
+{
+	if (!g_set_by.nmusic)
+		return 0;
+	*slot = g_set_by.music[0][0];
+	*song = g_set_by.music[0][1];
+	--g_set_by.nmusic;
+	memmove(g_set_by.music[0], g_set_by.music[1],
+		sizeof(g_set_by.music[0]) * (size_t)g_set_by.nmusic);
+	return 1;
+}
+
+int ev_door(uint32_t *who, int *status)
+{
+	if (!g_set_by.ndoors)
+		return 0;
+	*who = g_set_by.door[0][0];
+	*status = (int)g_set_by.door[0][1];
+	--g_set_by.ndoors;
+	memmove(g_set_by.door[0], g_set_by.door[1],
+		sizeof(g_set_by.door[0]) * (size_t)g_set_by.ndoors);
+	return 1;
+}
+
+int ev_wear(struct ev_wear *l)
+{
+	if (!g_set_by.nlooks)
+		return 0;
+	*l = g_set_by.look[0];
+	--g_set_by.nlooks;
+	memmove(g_set_by.look, g_set_by.look + 1,
+		sizeof(*l) * (size_t)g_set_by.nlooks);
+	return 1;
+}
+
+int ev_magic(struct ev_magic *c)
+{
+	if (!g_set_by.ncasts)
+		return 0;
+	*c = g_set_by.magic[0];
+	--g_set_by.ncasts;
+	memmove(g_set_by.magic, g_set_by.magic + 1,
+		sizeof(*c) * (size_t)g_set_by.ncasts);
+	return 1;
+}
+
+int ev_marker(struct ev_marker *m)
+{
+	if (!g_set_by.nmarkers)
+		return 0;
+	*m = g_set_by.marker[0];
+	--g_set_by.nmarkers;
+	memmove(g_set_by.marker, g_set_by.marker + 1,
+		sizeof(*m) * (size_t)g_set_by.nmarkers);
+	return 1;
+}
+
+int ev_mouth_off(uint32_t who)
+{
+	for (int k = 0; k < g_set_by.nmute; ++k)
+		if (g_set_by.mute[k] == who)
+			return g_ev.state != EV_OFF;
+	return 0;
+}
+
+int ev_area(void)
+{
+	return g_ev.state == EV_OFF ? 0 : g_set_by.area;
+}
+
+int ev_map(int *zone, int *number)
+{
+	if (!g_set_by.map_zone)
+		return 0;
+	*zone = g_set_by.map_zone;
+	*number = g_set_by.map_number;
+	g_set_by.map_zone = 0;
+	return 1;
+}
+
+int ev_stop(uint32_t *who)
+{
+	if (!g_set_by.nstops)
+		return 0;
+	*who = g_set_by.stop[0];
+	--g_set_by.nstops;
+	memmove(g_set_by.stop, g_set_by.stop + 1,
+		sizeof(g_set_by.stop[0]) * (size_t)g_set_by.nstops);
+	return 1;
 }
 
 int ev_mark(struct ev_mark *m)
@@ -2079,12 +2925,13 @@ int ev_camera_held(void)
 	return g_ev.state != EV_OFF && g_ev.camera_held;
 }
 
-int ev_look(uint32_t *who, uint32_t *at)
+int ev_look(uint32_t *who, uint32_t *at, float *yaw)
 {
 	if (!g_ev.nlooks)
 		return 0;
-	*who = g_ev.look[0][0];
-	*at = g_ev.look[0][1];
+	*who = g_ev.look[0].who;
+	*at = g_ev.look[0].at;
+	*yaw = g_ev.look[0].yaw;
 	memmove(g_ev.look, g_ev.look + 1, sizeof(g_ev.look[0]) * --g_ev.nlooks);
 	return 1;
 }

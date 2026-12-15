@@ -34,6 +34,17 @@
 #define SEND_EVERY_MS 100
 /* with nothing from the server this long, the zone is gone */
 #define SILENCE_MS 15000
+/*
+ * the offline server inside this app (local.h) loads a zone as the
+ * character comes, which takes the 3DS seconds: its first answer may be
+ * this late
+ */
+#define LOCAL_FIRST_MS 120000
+/*
+ * the same server loads the next zone for a zone change before it
+ * answers again, which took 20 s of the 3DS's time
+ */
+#define LOCAL_SILENCE_MS 90000
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -227,7 +238,8 @@ static void read_login(struct xi_zone *z, const uint8_t *m, size_t n)
 	z->mog_exit = z->in_mog_house && n >= 0xAF ? m[0xAE] : 0;
 	/* EventNum (+0x62) 0: the zone-in plays no event */
 	z->zonein_event = n >= 0x66 && rd16(m + 0x62) ? rd16(m + 0x64) : 0;
-	if (z->zonein_event) {
+	/* event 0 is one too: a new character's opening scene */
+	if (n >= 0x66 && rd16(m + 0x62)) {
 		/*
 		 * the event the zone-in plays (LandSandBoat's onZoneIn: an
 		 * arrival, a Mog House's), ours as the actor, run as 0x032's:
@@ -300,6 +312,24 @@ static void ask_entity(struct xi_zone *z, uint16_t index)
 		return;
 	e->asked = now;
 	++e->asks;
+	memset(m, 0, sizeof(m));
+	message(m, 0x016, sizeof(m), 0);
+	wr16(m + 4, index);
+	queue(m, sizeof(m));
+}
+
+void xi_zone_entity(struct xi_zone *z, uint32_t id)
+{
+	/* an NPC's id ends in its index */
+	uint16_t index = id & 0xFFF;
+	const struct xi_entity *e;
+	uint8_t m[8];
+
+	if (index >= XI_ENTITIES || index == z->self_index)
+		return;
+	e = &z->entity[index];
+	if (e->seen && e->id == id && e->kind != XI_NONE)
+		return;
 	memset(m, 0, sizeof(m));
 	message(m, 0x016, sizeof(m), 0);
 	wr16(m + 4, index);
@@ -2217,8 +2247,11 @@ static int take(struct xi_zone *z, uint8_t *p, size_t n)
 	++z->received;
 	if (memcmp(sum, p + n - 16, 16)) {
 		++z->unreadable; /* another key, or damaged */
+		z->unreadable_size = (uint32_t)n;
 		return 1;
 	}
+	if (n > z->largest_read)
+		z->largest_read = (uint32_t)n;
 	taken(rd16(p + 2));
 	if (z->got && (int16_t)(id - z->got) <= 0)
 		return 1; /* one we have, sent again */
@@ -2540,7 +2573,10 @@ int xi_zone_poll(struct xi_zone *z, int wait_ms)
 		g_heard = xi_ms();
 		return change_zone(z);
 	}
-	if (xi_ms() - g_heard > SILENCE_MS) {
+	if (xi_ms() - g_heard >
+	    (z->login->server.plain ?
+		     (z->answered ? LOCAL_SILENCE_MS : LOCAL_FIRST_MS) :
+		     SILENCE_MS)) {
 		if (z->not_sent_in_a_row)
 			snprintf(z->err, sizeof(z->err),
 				 "packets do not go (error %d)", z->send_error);

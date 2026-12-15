@@ -120,6 +120,10 @@ int gear_set(u32 id, int race, const u16 look[9], const float at[3], float yaw,
  */
 int gear_set_model(u32 id, int model, const float at[3], float yaw, int motion,
 		   float rate);
+/* whether evactions.pak has an action of value and name for any key */
+int gear_has_action(u32 value, const char name[4]);
+/* draws a character size times as large as its model; 0 as it is */
+void gear_size(u32 id, float size);
 /*
  * As gear_set_model, for a mount (0x00D's mount number, 0 the chocobo),
  * from mounts.pak, drawn size times as large
@@ -162,6 +166,10 @@ float gear_top(u32 id);
 int gear_play(u32 id, int motion);
 /* 1 while a motion gear_play started is still playing */
 int gear_busy(u32 id);
+/* ends a motion that plays once, or holds, on id */
+void gear_still(u32 id);
+/* the character's mouth moves for cycles of about two seconds each */
+void gear_talk(u32 id, int cycles);
 /* Hides a character, or shows it again */
 void gear_hide(u32 id, int hidden);
 /*

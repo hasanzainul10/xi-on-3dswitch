@@ -470,6 +470,9 @@ def extra_file(files, client, race):
     first = read(files.path(base_number))
     rod = read(files.path(rod_number(race)))
     more = [('rx2', [_motion(first, f'rx2{layer}') for layer in (0, 1, 2)])]
+    # the face's: the jaw and the eyelids, played over the body's motion
+    more += [('mou', [_motion(first, 'mou4'), None, None]),
+             ('eye', [_motion(first, 'eye3'), None, None])]
     more += [(name, [_motion(rod, f'{name}{layer}') for layer in (0, 1, 2)])
              for name in sorted({n[:3] for _, n, typ, _ in xidat.chunks(rod)
                                  if typ == 0x2b and n.startswith('fh')})]

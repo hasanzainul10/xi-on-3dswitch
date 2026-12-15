@@ -6,6 +6,9 @@ An event script starts a cutscene with opcode 0x45: a schedule, by its
 four letters, from file 30704 + n (n past 300 is 25937 more, past 600
 39643 more), where n is the script's operand. In that file each
 schedule is a chunk of type 0x07 and each camera path one of type 0x06.
+Opcodes 0x62, 0x9F, 0xBB, 0xC5, 0xCD, 0xD0 and 0xD5 start a schedule
+the same way from their own files (SETS' from the second), mostly of
+effects, of which the viewer plays the sounds and fades.
 
 A schedule (from +0x10): where its commands start, two words, and how
 long it runs in ticks. Its commands are in 4-byte units, each a kind
@@ -32,7 +35,8 @@ where the camera is (3 floats), its focal length (in pixels of a screen
 floats), one not used, and when the key is, from 0 at the path's start
 to 1 at its end.
 
-  <out>/zones/cut<n>.bin   "XC3T0004", the schedules (32 bits), then
+  <out>/zones/cut<k>.bin   k is n, plus 1000 times the opcode's place
+                           in SETS; "XC3T0004", the schedules (32 bits), then
                            each: its four letters, its paths, its fades
                            and its sounds (32 bits each), then each
                            path: its ticks and keys (16 bits each), then
@@ -54,9 +58,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xidat  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 
-BASE = 30704
+# each opcode's first file, 0x45's first (event.c's CUT_SET is the place)
+SETS = (30704, 5012, 51183, 56685, 67355, 70435, 70691, 102449)
 SCHEDULE, CAMERA, SOUND = 0x07, 0x06, 0x3D
-PLAY, END = 0x04, 0x00
+PLAY, RUN, END = 0x04, 0x03, 0x00
 FADES = (0x0F, 0x51, 0x72)
 SOUNDS = (0x0A, 0x57, 0x60)
 MOST = 1000
@@ -64,16 +69,19 @@ MOST = 1000
 DEPTH = 4
 
 
-def file_of(n):
-    if n >= 600:
-        return BASE + n + 39643
-    if n >= 300:
-        return BASE + n + 25937
-    return BASE + n
+def file_of(which, n):
+    """The file of SETS[which]'s schedule number n."""
+    if which == 0 and n >= 600:
+        n += 39643
+    elif which == 0 and n >= 300:
+        n += 25937
+    return SETS[which] + n
 
 
 def camera_path(b):
     """A camera chunk's keys: (eye, at, when, focal length)."""
+    if len(b) < 0x14:
+        return []
     count = struct.unpack_from('<I', b, 0x10)[0]
     keys = []
     for k in range(count):
@@ -104,7 +112,7 @@ def schedule(b):
             break
         if at + 12 <= len(b):
             after, ticks = struct.unpack_from('<2H', b, at + 4)
-            if kind in SOUNDS or kind == PLAY:
+            if kind in SOUNDS or kind in (PLAY, RUN):
                 plays.append((now, kind, bytes(b[at + 8:at + 12])))
             if kind == PLAY:
                 paths.append((bytes(b[at + 8:at + 12]), ticks))
@@ -125,7 +133,7 @@ def sounds_of(schedules, sounds, name, start=0, depth=0):
     for at, kind, what in schedules[name][2]:
         if kind in SOUNDS and what in sounds:
             out.append((min(start + at, 0xFFFF), sounds[what]))
-        elif kind == PLAY and what in schedules and what != name:
+        elif kind in (PLAY, RUN) and what in schedules and what != name:
             out += sounds_of(schedules, sounds, what, start + at, depth + 1)
     return out
 
@@ -181,17 +189,18 @@ def main():
     out = os.path.join(args.out, 'zones')
     os.makedirs(out, exist_ok=True)
     made = scenes = 0
-    for n in range(MOST):
-        path = files.path(file_of(n))
-        if not path or not os.path.exists(path):
-            continue
-        with open(path, 'rb') as f:
-            found = cutscenes(f.read())
-        if not found:
-            continue
-        write(os.path.join(out, f'cut{n}.bin'), found)
-        made += 1
-        scenes += len(found)
+    for which in range(len(SETS)):
+        for n in range(MOST):
+            path = files.path(file_of(which, n))
+            if not path or not os.path.exists(path):
+                continue
+            with open(path, 'rb') as f:
+                found = cutscenes(f.read())
+            if not found:
+                continue
+            write(os.path.join(out, f'cut{which * MOST + n}.bin'), found)
+            made += 1
+            scenes += len(found)
     print(f'{scenes} cutscenes in {made} files, in {out}')
 
 

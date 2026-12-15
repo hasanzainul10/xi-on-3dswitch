@@ -54,6 +54,7 @@
 #include "homepoint.h"
 #include "net/account.h"
 #include "net/json.h"
+#include "net/local.h"
 #include "net/session.h"
 #include "iolock.h"
 #include "hotbar.h"
@@ -97,8 +98,17 @@
  * memory, for the GPU, the zone's textures and the cells near (as many
  * as fit) and the characters' meshes
  */
+#ifdef XI_LOCAL_SERVER
+/*
+ * The offline server (net/local.h) shares the heap. With its code (about
+ * 21 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
+ */
+u32 __ctru_heap_size = 68u << 20;
+u32 __ctru_linear_heap_size = 32u << 20;
+#else
 u32 __ctru_heap_size = 20u << 20;
 u32 __ctru_linear_heap_size = 40u << 20;
+#endif
 
 static unsigned long heap_free_kb(void)
 {
@@ -1087,6 +1097,8 @@ static float g_cut_time;
 static u32 g_cut_ticks; /* the schedule's paths' ticks in all */
 static u32 g_cut_key = CUT_KEY; /* its keys' bytes, by the file's version */
 static char g_cut_name[4]; /* the schedule's */
+/* 1 from an event's first camera path to its end: the HUD is put away */
+static int g_in_cutscene;
 
 /*
  * The screen's fades (cut<n>.bin's, since "XC3T0002"): each takes the
@@ -1115,31 +1127,43 @@ static struct {
 } g_cut_sound[SOUNDS_KEPT];
 static int g_ncut_sounds;
 
+/*
+ * A camera schedule's fades and sounds replace those still waiting. One
+ * with none, as a camera path's, leaves them: the event starts it right
+ * after a fade. The other sets' (cut<n>.bin from CUT_SET) add to them.
+ */
+#define CUT_SET 1000
 static void cut_sounds(const u8 *f, u32 n)
 {
-	g_ncut_sounds = 0;
-	for (u32 k = 0; k < n && k < SOUNDS_KEPT; ++k, f += CUT_SOUND) {
+	if (!n)
+		return;
+	if (!g_nfades && !g_ncut_sounds)
+		g_fade_time = 0.0f;
+	for (u32 k = 0; k < n && g_ncut_sounds < SOUNDS_KEPT;
+	     ++k, f += CUT_SOUND) {
 		u16 start;
 		u32 number;
 
 		memcpy(&start, f, 2);
 		memcpy(&number, f + 4, 4);
-		g_cut_sound[k].start = start;
-		g_cut_sound[k].number = (int)number;
-		g_ncut_sounds = (int)k + 1;
+		g_cut_sound[g_ncut_sounds].start = g_fade_time + start;
+		g_cut_sound[g_ncut_sounds++].number = (int)number;
 	}
 }
 
 static void cut_fades(const u8 *f, u32 n)
 {
+	if (!n)
+		return;
+	if (!g_ncut_sounds)
+		g_fade_time = 0.0f;
 	g_nfades = 0;
-	g_fade_time = 0.0f;
 	for (u32 k = 0; k < n && k < FADES_KEPT; ++k, f += CUT_FADE) {
 		u16 start, ticks;
 
 		memcpy(&start, f, 2);
 		memcpy(&ticks, f + 2, 2);
-		g_fades[k].start = start;
+		g_fades[k].start = g_fade_time + start;
 		g_fades[k].ticks = ticks;
 		memcpy(g_fades[k].to, f + 4, 3);
 		g_nfades = (int)k + 1;
@@ -1215,6 +1239,8 @@ static void fade_draw(void)
 			rgb | (u32)(a * 255.0f));
 }
 
+static void rfx_play(int number, u32 caster, u32 id, const float *at);
+
 static void cut_start(int file, const char name[4])
 {
 	char path[64];
@@ -1232,7 +1258,8 @@ static void cut_start(int file, const char name[4])
 	key_size = v3 ? CUT_KEY3 : CUT_KEY;
 	if (!cut || size < 12 || (!v2 && memcmp(cut, "XC3T0001", 8))) {
 		free(cut);
-		ev_cut_done(name);
+		if (file < CUT_SET)
+			ev_cut_done(name);
 		return;
 	}
 	memcpy(&n, cut + 8, 4);
@@ -1261,8 +1288,15 @@ static void cut_start(int file, const char name[4])
 		log_line("cutscene %d %.4s: %lu paths, %lu fades, %lu sounds\n",
 			 file, name, (unsigned long)paths, (unsigned long)fades,
 			 (unsigned long)sounds);
+		if (sounds && file < CUT_SET)
+			g_ncut_sounds = 0;
 		cut_fades(cut + end, fades);
 		cut_sounds(cut + end + CUT_FADE * fades, sounds);
+		/* only the camera's set has paths the viewer plays */
+		if (file >= CUT_SET) {
+			free(cut);
+			return;
+		}
 		/* a schedule of fades alone leaves the camera's playing */
 		if (!paths) {
 			free(cut);
@@ -1276,6 +1310,7 @@ static void cut_start(int file, const char name[4])
 		g_cut_time = 0.0f;
 		g_cut_key = key_size;
 		memcpy(g_cut_name, name, 4);
+		g_in_cutscene = 1;
 		g_cut_ticks = 0;
 		for (u32 k = 0, at = first; k < paths; ++k) {
 			u16 ticks, keys;
@@ -1289,7 +1324,8 @@ static void cut_start(int file, const char name[4])
 	}
 	free(cut);
 	log_line("cutscene %d %.4s: not found\n", file, name);
-	ev_cut_done(name);
+	if (file < CUT_SET)
+		ev_cut_done(name);
 }
 
 static float catmull(float p0, float p1, float p2, float p3, float t)
@@ -1390,6 +1426,7 @@ static int fishing(int status)
 }
 
 static void keep_marks(int running);
+static void mark_turned(u32 who, float yaw);
 static int status_of(u32 id);
 
 /*
@@ -1440,6 +1477,201 @@ static void event_hides(int running)
 	g_self_hidden = 0;
 }
 
+float ev_actor_speed(uint32_t who)
+{
+	if (who == g_zone.login->character)
+		return g_me_speed / 10.0f;
+	for (int i = 0; i < XI_ENTITIES; ++i)
+		if (g_zone.entity[i].seen && g_zone.entity[i].id == who)
+			return g_zone.entity[i].speed / 10.0f;
+	return 0.0f;
+}
+
+/* the Config page's loudness, music and effects */
+static int g_music_level = 10, g_effect_level = 10; /* 0 to 10 */
+
+/*
+ * The doors a script opens or shuts (ev_door()) stay so while its event
+ * runs, then go back to what the server says.
+ */
+#define EVENT_DOORS 8
+static struct {
+	u32 who;
+	u8 status, was;
+} g_event_door[EVENT_DOORS];
+static int g_nevent_doors;
+
+static struct xi_entity *entity_of(u32 id)
+{
+	for (int i = 0; i < XI_ENTITIES; ++i)
+		if (g_zone.entity[i].seen && g_zone.entity[i].id == id)
+			return &g_zone.entity[i];
+	return NULL;
+}
+
+static void event_doors(int running)
+{
+	u32 who;
+	int status;
+
+	while (ev_door(&who, &status)) {
+		struct xi_entity *e = entity_of(who);
+		int k;
+
+		for (k = 0; k < g_nevent_doors && g_event_door[k].who != who;
+		     ++k)
+			;
+		if (!e || k == EVENT_DOORS)
+			continue;
+		if (k == g_nevent_doors) {
+			++g_nevent_doors;
+			g_event_door[k].who = who;
+			g_event_door[k].was = e->status;
+		}
+		g_event_door[k].status = (u8)status;
+	}
+	for (int k = 0; k < g_nevent_doors; ++k) {
+		struct xi_entity *e = entity_of(g_event_door[k].who);
+
+		if (e)
+			e->status = running ? g_event_door[k].status :
+					      g_event_door[k].was;
+	}
+	if (!running)
+		g_nevent_doors = 0;
+}
+
+/* a script's music and volume (0x5C, 0x5D), the volume until it ends */
+/* actors wearing another look for the event, and what they wore */
+#define EVENT_LOOKS 8
+static struct {
+	u32 who;
+	u16 look[9], was[9];
+	u8 race, was_race;
+	float size; /* 0 as its model is */
+	char name[17]; /* empty as it was */
+} g_event_look[EVENT_LOOKS];
+static int g_nevent_looks;
+/* the zone an event's scene shows in place of ours, 0 when ours */
+static int g_event_area;
+
+/* the name an event gives an actor, or NULL */
+static const char *event_name(u32 id)
+{
+	for (int k = 0; k < g_nevent_looks; ++k)
+		if (g_event_look[k].who == id && g_event_look[k].name[0])
+			return g_event_look[k].name;
+	return NULL;
+}
+
+static void event_looks(int running)
+{
+	struct ev_wear l;
+
+	while (ev_wear(&l)) {
+		struct xi_entity *e = entity_of(l.who);
+		int k = 0;
+
+		while (k < g_nevent_looks && g_event_look[k].who != l.who)
+			++k;
+		if (!e || k == EVENT_LOOKS)
+			continue;
+		if (k == g_nevent_looks) {
+			g_event_look[k].who = l.who;
+			memcpy(g_event_look[k].look, e->look, sizeof(e->look));
+			memcpy(g_event_look[k].was, e->look, sizeof(e->look));
+			g_event_look[k].race = e->race;
+			g_event_look[k].was_race = e->race;
+			g_event_look[k].size = 0.0f;
+			g_event_look[k].name[0] = 0;
+			++g_nevent_looks;
+		}
+		if (l.slot == EV_WEAR_NAME)
+			memcpy(g_event_look[k].name, l.name, sizeof(l.name));
+		else if (l.slot == EV_WEAR_SIZE)
+			g_event_look[k].size = (float)l.value / 100.0f;
+		else if (l.slot == EV_WEAR_RACE)
+			g_event_look[k].race = (u8)l.value;
+		else
+			g_event_look[k].look[l.slot] = (u16)l.value;
+	}
+	/* set each frame, as the server's updates put its own back */
+	for (int k = 0; k < g_nevent_looks; ++k) {
+		struct xi_entity *e = entity_of(g_event_look[k].who);
+
+		if (!e)
+			continue;
+		memcpy(e->look,
+		       running ? g_event_look[k].look : g_event_look[k].was,
+		       sizeof(e->look));
+		e->race = running ? g_event_look[k].race :
+				    g_event_look[k].was_race;
+		gear_size(g_event_look[k].who,
+			  running ? g_event_look[k].size : 0.0f);
+	}
+	if (!running)
+		g_nevent_looks = 0;
+}
+
+static void event_map(void);
+static void scenery(u16 zone, const char *path, int ground);
+
+/*
+ * The map an event's scene is in, while it lasts. Our zone's collision
+ * stays, as our character is still in it.
+ */
+static void event_area(void)
+{
+	char path[64];
+	int want = ev_area();
+	FILE *f;
+
+	if (want == (int)g_zone.zone || g_room_in)
+		want = 0;
+	if (want == g_event_area)
+		return;
+	data_path(path, sizeof(path), "zones/z%u.xz3",
+		  want ? (u16)want : g_zone.zone);
+	f = fopen(path, "rb");
+	if (!f) {
+		log_line("event: zone %d has no pack\n", want);
+		return;
+	}
+	fclose(f);
+	g_event_area = want;
+	scenery(want ? (u16)want : g_zone.zone, path, 0);
+}
+
+static void event_music(void)
+{
+	static int at = -1;
+	int slot, song, volume = ev_volume();
+
+	while (ev_music(&slot, &song))
+		if (slot >= 0 && slot < (int)ARRAY_SIZE(g_zone.music))
+			g_zone.music[slot] = (u16)song;
+	volume = volume > 127 ? 127 : volume;
+	if (volume == at)
+		return;
+	at = volume;
+	audio_volume(g_music_level / 10.0f *
+			     (volume < 0 ? 1.0f : volume / 127.0f),
+		     g_effect_level / 10.0f);
+}
+
+static void turn_actor(u32 who, float yaw)
+{
+	if (who == g_zone.login->character) {
+		g_me_yaw = yaw;
+		g_zone.yaw = yaw;
+		return;
+	}
+	for (int i = 0; i < XI_ENTITIES; ++i)
+		if (g_zone.entity[i].id == who)
+			g_zone.entity[i].yaw = yaw;
+	mark_turned(who, yaw);
+}
+
 static int event_camera(float dt)
 {
 	static int held;
@@ -1451,9 +1683,28 @@ static int event_camera(float dt)
 
 	while (ev_cutscene(&file, name))
 		cut_start(file, name);
+	while (ev_cast(&who))
+		xi_zone_entity(&g_zone, who);
 	keep_marks(ev_state() != EV_OFF);
 	event_hides(ev_state() != EV_OFF);
+	event_doors(ev_state() != EV_OFF);
+	event_music();
+	event_looks(ev_state() != EV_OFF);
+	event_map();
+	event_area();
+	{
+		struct ev_magic c;
+
+		while (ev_magic(&c))
+			if (place_of(c.target))
+				rfx_play(c.spell, c.caster, c.target,
+					 place_of(c.target));
+	}
+	while (ev_stop(&who))
+		gear_still(who);
 	fade_step(dt, ev_state() != EV_OFF);
+	if (ev_state() == EV_OFF)
+		g_in_cutscene = 0;
 	if (ev_state() == EV_OFF && g_cut_paths) {
 		g_cut_paths = NULL;
 		held = 1;
@@ -1478,7 +1729,12 @@ static int event_camera(float dt)
 
 		/* an action the script plays on an actor (0x66, 0x2C) */
 		while (ev_action(&who, &value, name)) {
-			int motion = gear_action(value, name);
+			int motion;
+
+			if (value & EV_SCENE_ACTION &&
+			    !gear_has_action(value, name))
+				continue;
+			motion = gear_action(value, name);
 
 			log_line("action %lu: %lu %.4s%s\n", (unsigned long)who,
 				 (unsigned long)value, name,
@@ -1487,21 +1743,20 @@ static int event_camera(float dt)
 					 " (none)");
 		}
 	}
-	while (ev_look(&who, &at)) {
-		const float *a = place_of(who), *b = place_of(at);
+	{
 		float yaw;
 
-		if (!a || !b)
-			continue;
-		yaw = atan2f(-(b[2] - a[2]), b[0] - a[0]);
-		if (who == g_zone.login->character) {
-			g_me_yaw = yaw;
-			g_zone.yaw = yaw;
-			continue;
+		while (ev_look(&who, &at, &yaw)) {
+			if (at) {
+				const float *a = place_of(who),
+					    *b = place_of(at);
+
+				if (!a || !b)
+					continue;
+				yaw = atan2f(-(b[2] - a[2]), b[0] - a[0]);
+			}
+			turn_actor(who, yaw);
 		}
-		for (int i = 0; i < XI_ENTITIES; ++i)
-			if (g_zone.entity[i].id == who)
-				g_zone.entity[i].yaw = yaw;
 	}
 	if (cut_camera(dt)) {
 		held = 1;
@@ -4605,8 +4860,11 @@ static double vana_now(void)
 }
 
 /* Vana'diel's hour, 0 to 24: an hour is 144 Earth seconds from its epoch */
+/* the hour of the world's light: an event's own, else the clock's */
 static float vana_hour(void)
 {
+	if (ev_hour() >= 0)
+		return (float)(ev_hour() % 24);
 	return (float)fmod(vana_now() / 144.0, 24.0);
 }
 
@@ -4656,9 +4914,10 @@ static const char *const g_weather_folder[] = {
 /* the zone's weather folder, or fine weather's when it has none */
 static const char *weather_folder(void)
 {
-	return g_zone.weather < ARRAY_SIZE(g_weather_folder) ?
-		       g_weather_folder[g_zone.weather] :
-		       "fine";
+	int w = ev_weather() >= 0 ? ev_weather() : g_zone.weather;
+
+	return (u32)w < ARRAY_SIZE(g_weather_folder) ? g_weather_folder[w] :
+						       "fine";
 }
 
 static int sky_now(unsigned int c[SKY_COLOURS], float h[SKY_COLOURS])
@@ -6213,13 +6472,15 @@ static void names(const C3D_Mtx *view)
 		float far, fade;
 		C3D_FVec h;
 
-		if (!e->seen || e->hidden)
+		if (!e->seen || e->hidden || g_event_area)
 			continue;
 		far = dx * dx + dz * dz;
 		if (far > g_far * g_far)
 			continue;
 		listed = e->is_player ? NULL : npc_name(e->id);
 		name = listed && listed[0] ? listed : e->name;
+		if (event_name(e->id))
+			name = event_name(e->id);
 		if (!name || e->kind == XI_OTHER)
 			name = "";
 		if (!name_shown(e, i))
@@ -6507,6 +6768,10 @@ static const char *const g_gmap_button[GMAP_BUTTONS] = {
 static int g_gmap_zoom = -1; /* -1 till the config says */
 static int g_gmap_follow = 1;
 static float g_gmap_mid[2];
+/* the places events marked (event_map()) */
+#define EVENT_MARKERS 16
+static struct ev_marker g_markers[EVENT_MARKERS];
+static int g_nmarkers;
 static int g_gmap_zone = -1; /* a zone's map picked, or -1: ours */
 /*
  * The Maps list: first its groups (this area, then each region), then a
@@ -7251,6 +7516,19 @@ static int render_game_map(void)
 		y = y0 + y * k;
 		ui_fill(x - r, y - r, x + r, y + r, rgba);
 	}
+	for (int i = 0; i < g_nmarkers; ++i) {
+		float p[3] = { g_markers[i].x, 0.0f, g_markers[i].z };
+		float x, y;
+
+		if (g_markers[i].zone != m->zone)
+			continue;
+		game_map_texel(m, p, &x, &y);
+		x = x0 + x * k;
+		y = y0 + y * k;
+		ui_fill(x - 4, y - 4, x + 4, y + 4, 0x000000FFu);
+		ui_fill(x - 3, y - 3, x + 3, y + 3, UI_GOLD);
+		ui_print_small(x + 6, y - 6, g_markers[i].name, UI_GOLD);
+	}
 	x = x0 + mx * k;
 	y = y0 + my * k;
 	if (ours && m->number == number) {
@@ -7875,53 +8153,98 @@ static int g_nmarked;
 static int g_self_marked;
 static float g_self_was[3], g_self_was_yaw;
 
+/* puts an actor on its mark; 0 when the zone has not sent it yet */
+static int place_actor(const struct ev_mark *m)
+{
+	int i = -1, k;
+
+	for (int j = 0; j < XI_ENTITIES && i < 0; ++j)
+		if (g_zone.entity[j].seen && g_zone.entity[j].id == m->who)
+			i = j;
+	if (m->who == g_zone.login->character) {
+		if (!g_self_marked) {
+			g_self_marked = 1;
+			memcpy(g_self_was, g_me, sizeof(g_me));
+			g_self_was_yaw = g_me_yaw;
+		}
+		g_me[0] = m->pos[0];
+		g_me[1] = ground(m->pos[0], m->pos[1], m->pos[2]);
+		g_me[2] = m->pos[2];
+		if (m->turns)
+			g_me_yaw = m->yaw;
+		if (!m->walks)
+			log_line("mark us at %.1f %.1f %.1f\n", m->pos[0],
+				 m->pos[1], m->pos[2]);
+		return 1;
+	}
+	if (i < 0)
+		return 0;
+	if (i == g_zone.self_index)
+		return 1;
+	for (k = 0; k < g_nmarked && g_marked[k].i != i; ++k)
+		;
+	if (k == g_nmarked) {
+		if (k == MARKED)
+			return 1;
+		++g_nmarked;
+		g_marked[k].i = i;
+		memcpy(g_marked[k].was, g_zone.entity[i].pos, 12);
+		g_marked[k].was_yaw = g_zone.entity[i].yaw;
+		g_marked[k].turns = 0;
+	}
+	memcpy(g_marked[k].pos, m->pos, 12);
+	/* a walk's end keeps the way the walk faced */
+	if (m->turns || !m->walks) {
+		g_marked[k].yaw = m->yaw;
+		g_marked[k].turns = m->turns;
+	}
+	/* put there at once, not walked: the next glide() snaps */
+	if (!m->walks)
+		g_shown_ok[i] = 0;
+	if (!m->walks)
+		log_line("mark %lu at %.1f %.1f %.1f\n", (unsigned long)m->who,
+			 m->pos[0], m->pos[1], m->pos[2]);
+	return 1;
+}
+
+/* a marked actor holds the way the script turns it, not the mark's */
+static void mark_turned(u32 who, float yaw)
+{
+	for (int k = 0; k < g_nmarked; ++k) {
+		if (g_zone.entity[g_marked[k].i].id != who)
+			continue;
+		g_marked[k].yaw = yaw;
+		g_marked[k].turns = 1;
+	}
+}
+
+/* marks of actors asked for (xi_zone_entity()) and not here yet */
+#define AWAITED 16
+static struct ev_mark g_awaited[AWAITED];
+static int g_nawaited;
+
 static void keep_marks(int running)
 {
 	struct ev_mark m;
 
+	for (int k = 0; k < g_nawaited;) {
+		if (place_actor(&g_awaited[k]))
+			g_awaited[k] = g_awaited[--g_nawaited];
+		else
+			++k;
+	}
 	while (ev_mark(&m)) {
-		int i = -1, k;
+		int k;
 
-		for (int j = 0; j < XI_ENTITIES && i < 0; ++j)
-			if (g_zone.entity[j].seen &&
-			    g_zone.entity[j].id == m.who)
-				i = j;
-		if (m.who == g_zone.login->character) {
-			if (!g_self_marked) {
-				g_self_marked = 1;
-				memcpy(g_self_was, g_me, sizeof(g_me));
-				g_self_was_yaw = g_me_yaw;
-			}
-			g_me[0] = m.pos[0];
-			g_me[1] = ground(m.pos[0], m.pos[1], m.pos[2]);
-			g_me[2] = m.pos[2];
-			if (m.turns)
-				g_me_yaw = m.yaw;
-			log_line("mark us at %.1f %.1f %.1f\n", m.pos[0],
-				 m.pos[1], m.pos[2]);
+		if (place_actor(&m))
 			continue;
-		}
-		if (i < 0 || i == g_zone.self_index)
-			continue;
-		for (k = 0; k < g_nmarked && g_marked[k].i != i; ++k)
+		for (k = 0; k < g_nawaited && g_awaited[k].who != m.who; ++k)
 			;
-		if (k == g_nmarked) {
-			if (k == MARKED)
-				continue;
-			++g_nmarked;
-			g_marked[k].i = i;
-			memcpy(g_marked[k].was, g_zone.entity[i].pos, 12);
-			g_marked[k].was_yaw = g_zone.entity[i].yaw;
-		}
-		memcpy(g_marked[k].pos, m.pos, 12);
-		g_marked[k].yaw = m.yaw;
-		g_marked[k].turns = m.turns;
-		/* put there at once, not walked: the next glide() snaps */
-		if (!m.walks)
-			g_shown_ok[i] = 0;
-		log_line("mark %lu at %.1f %.1f %.1f%s\n", (unsigned long)m.who,
-			 m.pos[0], m.pos[1], m.pos[2],
-			 m.walks ? ", walking" : "");
+		if (k == AWAITED)
+			continue;
+		g_awaited[k] = m;
+		if (k == g_nawaited)
+			++g_nawaited;
 	}
 	for (int k = 0; k < g_nmarked; ++k) {
 		struct xi_entity *e = &g_zone.entity[g_marked[k].i];
@@ -7942,7 +8265,7 @@ static void keep_marks(int running)
 		g_self_marked = 0;
 	}
 	if (!running)
-		g_nmarked = 0;
+		g_nmarked = g_nawaited = 0;
 }
 
 /* how fast each entity goes where it is drawn, units a second */
@@ -8412,6 +8735,10 @@ static void check_submap(void)
 	log_line("sub-map %d\n", now);
 }
 
+/*
+ * An event moves our character about, some onto a zone line, and the PC
+ * client crosses none of them. One we are left in stays uncrossed.
+ */
 static void check_lines(void)
 {
 	int in = 0;
@@ -8420,7 +8747,7 @@ static void check_lines(void)
 		const struct zone_line *l = &g_zlines[i];
 
 		in = in_box(l);
-		if (in && !g_in_line) {
+		if (in && !g_in_line && ev_state() == EV_OFF) {
 			xi_zone_line(&g_zone, l->name);
 			log_line("zone line %.4s\n", l->name);
 		}
@@ -8577,6 +8904,16 @@ static void zone_pack(u16 zone, u16 room)
 		return;
 	}
 	g_pack_zone = zone;
+	g_event_area = 0;
+	scenery(zone, path, 1);
+}
+
+/*
+ * The zone's map, sky and weather in place of those read, and its
+ * collision when ground is set.
+ */
+static void scenery(u16 zone, const char *path, int ground)
+{
 	/*
 	 * the GPU done with the last frame, which draws the old pack and the
 	 * old zone's characters: theirs are made again as they come
@@ -8592,9 +8929,11 @@ static void zone_pack(u16 zone, u16 room)
 		read_near(g_zone.pos[0], g_zone.pos[2]);
 		log_line("zone %u: pack, %lu KB heap free\n", zone,
 			 heap_free_kb());
-		log_line("zone %u: %s, %lu KB heap free\n", zone,
-			 col_zone(zone, g_up) ? "collision" : "no collision",
-			 heap_free_kb());
+		if (ground)
+			log_line("zone %u: %s, %lu KB heap free\n", zone,
+				 col_zone(zone, g_up) ? "collision" :
+							"no collision",
+				 heap_free_kb());
 		log_line("zone %u: %s, %lu KB heap free\n", zone,
 			 sky_zone(zone) ? "sky" : "no sky", heap_free_kb());
 		sky_images_zone(zone);
@@ -8611,8 +8950,12 @@ static void zone_pack(u16 zone, u16 room)
 			(unsigned long)(linearSpaceFree() / 1024),
 			heap_free_kb());
 	} else {
+		FILE *f = fopen(path, "rb");
+
 		log_line("zone %u: no pack (%s)\n", zone,
 			 f ? "not read" : "not on the card");
+		if (f)
+			fclose(f);
 	}
 }
 
@@ -9037,8 +9380,10 @@ static const char *npc_name(u32 id)
 
 static const char *name_of(u32 id)
 {
-	const char *name;
+	const char *name = event_name(id);
 
+	if (name)
+		return name;
 	for (int i = 0; id == g_login.character && i < g_login.ncharacters; ++i)
 		if (g_login.characters[i].id == id &&
 		    g_login.characters[i].name[0])
@@ -9066,6 +9411,8 @@ static const char *shown_name(const struct xi_entity *e)
 
 	if (!name || !name[0])
 		name = e->name;
+	if (event_name(e->id))
+		name = event_name(e->id);
 	return name[0] ? name : "Target";
 }
 
@@ -10075,6 +10422,31 @@ int ev_actor_busy(uint32_t who)
 	return gear_busy(who);
 }
 
+int ev_actor_at(uint32_t who, float pos[3], float *yaw)
+{
+	if (who == g_zone.login->character) {
+		memcpy(pos, g_me, sizeof(g_me));
+		*yaw = g_me_yaw;
+		return 1;
+	}
+	for (int i = 0; i < XI_ENTITIES; ++i) {
+		if (!g_zone.entity[i].seen || g_zone.entity[i].id != who)
+			continue;
+		memcpy(pos, g_zone.entity[i].pos, 12);
+		*yaw = g_zone.entity[i].yaw;
+		/* a scene's mark holds over what the server says */
+		for (int k = 0; k < g_nmarked; ++k) {
+			if (g_marked[k].i != i)
+				continue;
+			memcpy(pos, g_marked[k].pos, 12);
+			if (g_marked[k].turns)
+				*yaw = g_marked[k].yaw;
+		}
+		return 1;
+	}
+	return 0;
+}
+
 /*
  * The party and alliance members by the places the event scripts number
  * them (0xC2, code 0x19): 0 us, then the others as they came (0x0DD)
@@ -10237,6 +10609,7 @@ static void ev_shown(int state)
  * its replies out
  */
 static void forget_said(void);
+static void keep_greeting(void);
 
 static void run_event(void)
 {
@@ -10286,6 +10659,9 @@ static void run_event(void)
 				*c = ' ';
 		chat_line(0, line);
 		log_line("event text: %.300s\n", line);
+		if (ev_speaker() && !ev_mouth_off(ev_speaker()))
+			gear_talk(ev_speaker(),
+				  ((int)strlen(ev_text()) + 20) / 20);
 	}
 	if (ev_string_reply(typed)) {
 		xi_zone_event_text(&g_zone, typed);
@@ -10629,6 +11005,14 @@ static int g_said_page, g_said_pages;
 static void forget_said(void)
 {
 	g_said_first = g_said_end;
+	g_said_page = 0;
+}
+
+/* only the newest line stays: a shop's greeting, shown while it is open */
+static void keep_greeting(void)
+{
+	if (g_said_end - g_said_first > 1)
+		g_said_first = g_said_end - 1;
 	g_said_page = 0;
 }
 
@@ -12066,8 +12450,11 @@ static void net_frame(float dt)
 	/* until the zone answers: what comes, and what our key opens */
 	if (!g_zone.logged_in && osGetTime() - g_waited >= 2000) {
 		g_waited = osGetTime();
-		log_line("waiting: %lu packets, %lu unreadable, %lu not sent\n",
-			 g_zone.received, g_zone.unreadable, g_zone.not_sent);
+		log_line(
+			"waiting: %lu in, %lu bad (last %lu B, top %lu B), %lu out\n",
+			g_zone.received, g_zone.unreadable,
+			(unsigned long)g_zone.unreadable_size,
+			(unsigned long)g_zone.largest_read, g_zone.not_sent);
 	}
 	if (g_zone.logged_in &&
 	    ((int)g_zone.zone != g_pack_zone || g_zone.mog_room != g_pack_room))
@@ -12123,7 +12510,9 @@ static void net_frame(float dt)
 		 */
 		int model = e->kind == XI_MODEL && e->model;
 		int stand_in = model && !gear_model_shown(e->model);
+		/* a scene elsewhere has none of our zone's but us */
 		int here = e->seen && (!e->hidden || event_shown(e->id)) &&
+			   (!g_event_area || e->id == g_login.character) &&
 			   (dressed ||
 			    (model && (!stand_in || world_fx(e->model))));
 		/*
@@ -13410,7 +13799,6 @@ static int g_config_tab;
 static const float g_far_steps[] = { 60, 120, 180, 240, 320, 400 };
 static const float g_lod_steps[] = { 16, 32, 64, 128, 256 };
 static const float g_char_far_steps[] = { 30, 50, 80, 120 };
-static int g_music_level = 10, g_effect_level = 10; /* 0 to 10 */
 /* seconds before the top screen's text moves on by itself, 0 never */
 static const int g_text_steps[] = { 0, 2, 3, 5, 8, 12 };
 static int g_npc_text_s, g_player_text_s;
@@ -15842,6 +16230,41 @@ static void chr_open_map(int k)
 	shut_main();
 	set_tab(TAB_MAP);
 	g_map_from_guide = 1;
+}
+
+/*
+ * The markers events set, and the map they open: it is shown on the Map
+ * tab once the event is over, so that it covers no line of the event.
+ */
+static void event_map(void)
+{
+	static int zone, number;
+	struct ev_marker m;
+
+	while (ev_marker(&m)) {
+		int k = 0;
+
+		while (k < g_nmarkers && (g_markers[k].zone != m.zone ||
+					  strcmp(g_markers[k].name, m.name)))
+			++k;
+		if (k == EVENT_MARKERS)
+			k = 0;
+		else if (k == g_nmarkers)
+			++g_nmarkers;
+		g_markers[k] = m;
+	}
+	ev_map(&zone, &number);
+	if (!zone || ev_state() != EV_OFF)
+		return;
+	if (game_map((u16)zone, (u8)number) || game_map((u16)zone, 0)) {
+		g_gmap_zone = zone;
+		g_gmap_pick = game_map((u16)zone, (u8)number) ? number : 0;
+		g_gmap_follow = 1;
+		g_gmap_list = 0;
+		g_gmap_mode = 0;
+		set_tab(TAB_MAP);
+	}
+	zone = 0;
 }
 
 /* one of the guide's links: the entry's name and where it is */
@@ -21710,7 +22133,7 @@ static void guilds(void)
 					 "The guild is closed today." :
 					 "The guild is closed now.");
 		} else if (g_ui) {
-			forget_said();
+			keep_greeting();
 			g_menu = 0;
 			g_guild = 1;
 			g_zone.nguild_buy = g_zone.nguild_sell = 0;
@@ -21762,7 +22185,7 @@ static void guild_trade(void)
 static void shops(void)
 {
 	if (menus_poll(&g_zone, &g_login) && g_ui) {
-		forget_said();
+		keep_greeting();
 		g_menu = 0;
 		g_shop = SHOP_MENUS;
 		show_shop();
@@ -21774,7 +22197,7 @@ static void shops(void)
 		g_shop_opens = g_zone.shop_opens;
 		g_guild = 0;
 		log_line("shop: %u items\n", g_zone.nshop);
-		forget_said();
+		keep_greeting();
 		g_menu = 0;
 		shop_set(SHOP_BUY);
 	}
@@ -21819,6 +22242,7 @@ static void shop_pad(u32 down)
 	u32 most;
 
 	if (g_shop == SHOP_MENUS && !menus_pad(down)) {
+		forget_said();
 		g_shop = 0;
 		page_closed();
 	}
@@ -21870,6 +22294,7 @@ static void shop_pad(u32 down)
 		return;
 	}
 	if (down & KEY_B) {
+		forget_said();
 		g_shop = 0;
 		page_closed();
 		return;
@@ -26669,6 +27094,7 @@ static u32 name_colour(int i)
 #define TALK_W (UI_TOP_W - 8)
 #define TALK_H (24 + TALK_LINES * TALK_LINE_H)
 #define TALK_MOST 48
+#define SUB_SHADE 0x10182860u
 static char g_wrapped[TALK_MOST][96], g_wrapped_of[1024];
 static int g_nwrapped;
 
@@ -26739,6 +27165,28 @@ static void talk_moves_on(const char *text, int page, int player)
 		said_pad(KEY_A);
 }
 
+/*
+ * A cutscene's line, as a subtitle: only as tall as its page's text and
+ * more see-through, to leave the scene in view
+ */
+static void talk_subtitle(const char *by, int page, int pages)
+{
+	int first = page * TALK_LINES, n = g_nwrapped - first, head;
+	float y;
+
+	n = n > TALK_LINES ? TALK_LINES : n < 1 ? 1 : n;
+	head = by[0] ? TALK_LINE_H : 0;
+	y = UI_H - head - n * TALK_LINE_H - 6;
+	ui_fill(0, y, UI_TOP_W, UI_H, SUB_SHADE);
+	if (by[0])
+		ui_print(14, y + 2, by, UI_GOLD);
+	for (int k = 0; k < n && first + k < g_nwrapped; ++k)
+		ui_print(14, y + 2 + head + k * TALK_LINE_H,
+			 g_wrapped[first + k], UI_WHITE);
+	ui_print(TALK_W - 10, UI_H - TALK_LINE_H - 2,
+		 page + 1 < pages ? "v" : "A", UI_GREY);
+}
+
 /* 1 when a line shows, drawn over the world */
 static int talk_window(void)
 {
@@ -26783,6 +27231,10 @@ static int talk_window(void)
 		g_said_pages = pages;
 	if (moves)
 		talk_moves_on(text, page, player);
+	if (g_in_cutscene && ev_state() != EV_ASK) {
+		talk_subtitle(by, page, pages);
+		return 1;
+	}
 	ui_fill(4, y, 4 + TALK_W, y + TALK_H, HUD_SHADE);
 	ui_frame(4, y, TALK_W, TALK_H, 1.0f, 1);
 	if (by[0])
@@ -27752,11 +28204,17 @@ static void hud(void)
 	ui_screen(UI_TOP);
 	ui_clear();
 	fade_draw();
-	tag_cursors();
-	chr_pins_draw();
+	if (!g_in_cutscene && !ev_hud_hidden()) {
+		tag_cursors();
+		chr_pins_draw();
+	}
 	/* an event's item (0x93) shows over its talk */
 	if (talk_window()) {
 		item_window((u16)ev_item(), 4);
+		ui_screen(UI_BOTTOM);
+		return;
+	}
+	if (g_in_cutscene || ev_hud_hidden()) {
 		ui_screen(UI_BOTTOM);
 		return;
 	}
@@ -27837,6 +28295,7 @@ enum {
 	TITLE_MATE_NEW,
 	TITLE_HARDCORE,
 	TITLE_VISIT,
+	TITLE_SERVER, /* the offline server's settings */
 };
 static int g_title_page, g_title_at, g_title_top;
 /*
@@ -28251,11 +28710,377 @@ static void xchar_row(int k, struct row *r)
 			 g_hc_modes[c->mode], c->pending ? " (soon)" : "");
 }
 
+/*
+ * The offline server's settings: rates and switches it reads once, as it
+ * starts. They are kept in LOCAL_DIR/settings/offline.lua, which it loads
+ * over its own defaults. Step 0 of a setting is that default, and
+ * writes nothing.
+ */
+#define SV_FILE LOCAL_DIR "/settings/offline.lua"
+#define SV_STEPS 6
+#define SV_KEYS 4
+struct sv_setting {
+	const char *name;
+	/* the server's names, as "main.EXP_RATE" */
+	const char *keys[SV_KEYS];
+	const char *label[SV_STEPS];
+	const char *value[SV_STEPS];
+};
+
+static const struct sv_setting g_sv[] = {
+	{ "Experience",
+	  { "main.EXP_RATE", "map.EXP_RATE" },
+	  { "1x", "2x", "3x", "5x", "10x", "20x" },
+	  { "1", "2", "3", "5", "10", "20" } },
+	{ "Capacity points",
+	  { "main.CAPACITY_RATE", "map.CAPACITY_RATE" },
+	  { "1x", "2x", "3x", "5x", "10x", "20x" },
+	  { "1", "2", "3", "5", "10", "20" } },
+	{ "Gil from quests",
+	  { "main.GIL_RATE" },
+	  { "1x", "2x", "5x", "10x" },
+	  { "1", "2", "5", "10" } },
+	{ "Shop prices",
+	  { "main.SHOP_PRICE" },
+	  { "Normal", "Half", "Quarter", "Tenth" },
+	  { "1", "0.5", "0.25", "0.1" } },
+	{ "Skill-up chance",
+	  { "map.SKILLUP_CHANCE_MULTIPLIER", "map.CRAFT_CHANCE_MULTIPLIER" },
+	  { "1x", "2x", "5x", "10x" },
+	  { "1", "2", "5", "10" } },
+	{ "Experience lost at death",
+	  { "map.EXP_LOSS_RATE" },
+	  { "Normal", "Half", "None" },
+	  { "1", "0.5", "0" } },
+	{ "Monster HP",
+	  { "map.MOB_HP_MULTIPLIER" },
+	  { "Normal", "Half", "Double" },
+	  { "1", "0.5", "2" } },
+	{ "Starting gil",
+	  { "main.START_GIL" },
+	  { "10", "1,000", "10,000", "100,000", "1,000,000" },
+	  { "10", "1000", "10000", "100000", "1000000" } },
+	{ "Opening scene",
+	  { "main.NEW_CHARACTER_CUTSCENE" },
+	  { "On", "Off" },
+	  { "1", "0" } },
+	{ "All maps at the start",
+	  { "main.ALL_MAPS" },
+	  { "Off", "On" },
+	  { "0", "1" } },
+	{ "Auction house fees",
+	  { "map.AH_BASE_FEE_SINGLE", "map.AH_BASE_FEE_STACKS",
+	    "map.AH_TAX_RATE_SINGLE", "map.AH_TAX_RATE_STACKS" },
+	  { "Normal", "None" },
+	  { "", "0" } },
+	{ "Fishing",
+	  { "map.FISHING_ENABLE" },
+	  { "Off", "On" },
+	  { "false", "true" } },
+	{ "Records of Eminence",
+	  { "main.ENABLE_ROE" },
+	  { "On", "Off" },
+	  { "1", "0" } },
+	/* the client's own: it keeps no server key */
+	{ "Match dialogue lines", { NULL }, { "On", "Off" }, { "", "" } },
+};
+#define SV_COUNT ((int)ARRAY_SIZE(g_sv))
+#define SV_MATCH (SV_COUNT - 1)
+static int g_sv_step[ARRAY_SIZE(g_sv)];
+static int g_sv_back; /* the profile the page came from */
+
+static int sv_steps(int k)
+{
+	int n = 0;
+
+	while (n < SV_STEPS && g_sv[k].label[n])
+		++n;
+	return n;
+}
+
+static void sv_read(void)
+{
+	char line[128];
+	FILE *f = fopen(SV_FILE, "r");
+	int k, step;
+
+	memset(g_sv_step, 0, sizeof(g_sv_step));
+	if (!f)
+		return;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "-- %d %d", &k, &step) == 2 && k >= 0 &&
+		    k < SV_COUNT && step >= 0 && step < sv_steps(k))
+			g_sv_step[k] = step;
+	fclose(f);
+}
+
+static void sv_write(void)
+{
+	FILE *f;
+	int any = 0;
+
+	for (int k = 0; k < SV_COUNT; ++k)
+		any |= g_sv_step[k] != 0;
+	if (!any) {
+		remove(SV_FILE);
+		return;
+	}
+	f = fopen(SV_FILE, "w");
+	if (!f)
+		return;
+	fputs("xi = xi or {}\nxi.settings = xi.settings or {}\n"
+	      "xi.settings.main = xi.settings.main or {}\n"
+	      "xi.settings.map = xi.settings.map or {}\n",
+	      f);
+	for (int k = 0; k < SV_COUNT; ++k) {
+		fprintf(f, "-- %d %d\n", k, g_sv_step[k]);
+		for (int i = 0; g_sv_step[k] && i < SV_KEYS && g_sv[k].keys[i];
+		     ++i)
+			fprintf(f, "xi.settings.%s = %s\n", g_sv[k].keys[i],
+				g_sv[k].value[g_sv_step[k]]);
+	}
+	fclose(f);
+}
+
+/*
+ * The characters, gil and auction house of the offline database. The
+ * servers hold the file once they run, so these rows exist only before.
+ */
+#define SV_CHARS 8
+#define SV_ALL_JOBS 0x7ffffe
+struct sv_char {
+	int id, job, level, jobs;
+	long gil;
+	char name[16];
+};
+static struct sv_char g_svc[SV_CHARS];
+static int g_sv_nchars, g_sv_char, g_sv_ah, g_sv_ah_ask;
+static const long g_sv_gils[] = { 0, 1000, 10000, 100000, 1000000, 9999999 };
+static const int g_sv_levels[] = { 1, 10, 20, 30, 40, 50, 60, 75, 99 };
+static const struct {
+	int id;
+	const char *name;
+} g_sv_items[] = {
+	{ 4116, "Hi-Potion" },	  { 4132, "Hi-Ether" },
+	{ 4145, "Elixir" },	  { 4155, "Remedy" },
+	{ 4172, "Reraiser" },	  { 4181, "Instant Warp" },
+	{ 4096, "Fire Crystal" }, { 1514, "Chocobo Ticket" },
+};
+static int g_sv_item;
+enum { SV_CHAR, SV_GIL, SV_LEVEL, SV_JOBS, SV_ITEM, SV_AH, SV_DB_ROWS };
+
+static int sv_got(void *user, int n, char **v, char **names)
+{
+	struct sv_char *c;
+
+	(void)names;
+	if (n < 6 || g_sv_nchars >= SV_CHARS)
+		return 0;
+	c = &g_svc[g_sv_nchars++];
+	c->id = atoi(v[0] ? v[0] : "0");
+	snprintf(c->name, sizeof(c->name), "%s", v[1] ? v[1] : "?");
+	c->gil = atol(v[2] ? v[2] : "0");
+	c->job = atoi(v[3] ? v[3] : "0");
+	c->level = atoi(v[4] ? v[4] : "0");
+	c->jobs = atoi(v[5] ? v[5] : "0");
+	return 0;
+}
+
+static int sv_count_got(void *user, int n, char **v, char **names)
+{
+	(void)names;
+	if (n > 0 && v[0])
+		*(int *)user = atoi(v[0]);
+	return 0;
+}
+
+/* adds a piece to the statement in q */
+static void sql_add(char *q, size_t n, const char *fmt, ...)
+{
+	size_t at = strlen(q);
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(q + at, n - at, fmt, ap);
+	va_end(ap);
+}
+
+static void sv_db_read(void)
+{
+	char q[400] = "";
+
+	g_sv_nchars = g_sv_ah = g_sv_ah_ask = 0;
+	sql_add(q, sizeof(q), "SELECT c.charid, c.charname, ");
+	sql_add(q, sizeof(q), "COALESCE((SELECT quantity FROM char_inventory ");
+	sql_add(q, sizeof(q),
+		"i WHERE i.charid = c.charid AND i.location = 0 ");
+	sql_add(q, sizeof(q), "AND i.itemId = 65535), 0), s.mjob, s.mlvl, ");
+	sql_add(q, sizeof(q), "(SELECT unlocked FROM char_jobs j ");
+	sql_add(q, sizeof(q), "WHERE j.charid = c.charid) ");
+	sql_add(q, sizeof(q), "FROM chars c JOIN char_stats s ");
+	sql_add(q, sizeof(q), "ON s.charid = c.charid ORDER BY c.charid ");
+	sql_add(q, sizeof(q), "LIMIT 8");
+	local_sql(q, sv_got, NULL);
+	local_sql("SELECT COUNT(*) FROM auction_house", sv_count_got, &g_sv_ah);
+	if (g_sv_char >= g_sv_nchars)
+		g_sv_char = 0;
+}
+
+/* the row of "Back to defaults" */
+static int sv_defaults(void)
+{
+	return SV_COUNT + (g_sv_nchars ? SV_DB_ROWS : 0);
+}
+
+static void sv_gil_set(struct sv_char *c, long gil)
+{
+	char q[200] = "";
+
+	sql_add(q, sizeof(q), "UPDATE char_inventory SET quantity = %ld ", gil);
+	sql_add(q, sizeof(q), "WHERE charid = %d AND location = 0 ", c->id);
+	sql_add(q, sizeof(q), "AND itemId = 65535");
+	if (local_sql(q, NULL, NULL))
+		c->gil = gil;
+}
+
+static void sv_level_set(struct sv_char *c, int level)
+{
+	char col[8], q[400] = "";
+	int i;
+
+	if (c->job < 1 || c->job > 22)
+		return;
+	for (i = 0; g_jobs[c->job][i]; ++i)
+		col[i] = (char)tolower((unsigned char)g_jobs[c->job][i]);
+	col[i] = 0;
+	sql_add(q, sizeof(q), "UPDATE char_jobs SET %s = %d, ", col, level);
+	sql_add(q, sizeof(q), "genkai = MAX(genkai, %d) ", level);
+	sql_add(q, sizeof(q), "WHERE charid = %d; ", c->id);
+	sql_add(q, sizeof(q), "UPDATE char_stats SET mlvl = %d ", level);
+	sql_add(q, sizeof(q), "WHERE charid = %d; ", c->id);
+	sql_add(q, sizeof(q), "UPDATE char_exp SET %s = 0 ", col);
+	sql_add(q, sizeof(q), "WHERE charid = %d", c->id);
+	if (local_sql(q, NULL, NULL))
+		c->level = level;
+}
+
+/* every job on, each at level 1 or more */
+static void sv_jobs_set(struct sv_char *c)
+{
+	char q[700] = "";
+
+	sql_add(q, sizeof(q), "UPDATE char_jobs SET unlocked = %d",
+		SV_ALL_JOBS);
+	for (int j = 1; j <= 22; ++j) {
+		const char *n = g_jobs[j];
+
+		sql_add(q, sizeof(q), ", %c%c%c = MAX(%c%c%c, 1)",
+			tolower(n[0]), tolower(n[1]), tolower(n[2]),
+			tolower(n[0]), tolower(n[1]), tolower(n[2]));
+	}
+	sql_add(q, sizeof(q), " WHERE charid = %d", c->id);
+	if (local_sql(q, NULL, NULL))
+		c->jobs = SV_ALL_JOBS;
+}
+
+/* one stack of the item in the first free inventory slot */
+static int sv_item_give(const struct sv_char *c, int item)
+{
+	char q[800] = "";
+
+	sql_add(q, sizeof(q), "INSERT INTO char_inventory ");
+	sql_add(q, sizeof(q), "(charid, location, slot, itemId, quantity) ");
+	sql_add(q, sizeof(q), "SELECT %d, 0, (WITH RECURSIVE n(s) AS ", c->id);
+	sql_add(q, sizeof(q), "(SELECT 1 UNION ALL SELECT s + 1 FROM n ");
+	sql_add(q, sizeof(q), "WHERE s < 80) SELECT MIN(s) FROM n WHERE s ");
+	sql_add(q, sizeof(q), "NOT IN (SELECT slot FROM char_inventory ");
+	sql_add(q, sizeof(q), "WHERE charid = %d AND location = 0) ", c->id);
+	sql_add(q, sizeof(q), "AND s <= (SELECT inventory FROM char_storage ");
+	sql_add(q, sizeof(q), "WHERE charid = %d)), %d, ", c->id, item);
+	sql_add(q, sizeof(q), "MAX(1, (SELECT stackSize FROM item_basic ");
+	sql_add(q, sizeof(q), "WHERE itemid = %d))", item);
+	return local_sql(q, NULL, NULL);
+}
+
+/* the step of table after (dir 1) or before (-1) v, kept in range */
+static int sv_step_of(const long *table, int n, long v, int dir)
+{
+	int at = 0;
+
+	for (int i = 0; i < n; ++i)
+		if (table[i] <= v)
+			at = i;
+	if (dir > 0 && table[at] <= v && at + 1 < n)
+		++at;
+	else if (dir < 0 && table[at] >= v && at > 0)
+		--at;
+	return at;
+}
+
+static void sv_db_row(int k, struct row *r)
+{
+	const struct sv_char *c = &g_svc[g_sv_char];
+
+	switch (k) {
+	case SV_CHAR:
+		snprintf(r->left, sizeof(r->left), "Character");
+		snprintf(r->right, sizeof(r->right), "%s", c->name);
+		break;
+	case SV_GIL:
+		snprintf(r->left, sizeof(r->left), "  Gil");
+		snprintf(r->right, sizeof(r->right), "%ld", c->gil);
+		break;
+	case SV_LEVEL:
+		snprintf(r->left, sizeof(r->left), "  Level of the job");
+		snprintf(r->right, sizeof(r->right), "%s %d", job_name(c->job),
+			 c->level);
+		break;
+	case SV_JOBS:
+		snprintf(r->left, sizeof(r->left), "  Jobs");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 (c->jobs & SV_ALL_JOBS) == SV_ALL_JOBS ?
+				 "all unlocked" :
+				 "A: unlock all");
+		break;
+	case SV_ITEM:
+		snprintf(r->left, sizeof(r->left), "  Give item");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_sv_items[g_sv_item].name);
+		break;
+	default:
+		snprintf(r->left, sizeof(r->left), "Auction house");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_sv_ah_ask ? "A again: clear" : "");
+		if (!g_sv_ah_ask)
+			snprintf(r->right, sizeof(r->right), "%d listed",
+				 g_sv_ah);
+		r->colour = g_sv_ah_ask ? BAD_COLOUR : UI_WHITE;
+		break;
+	}
+}
+
+static void server_row(int k, struct row *r)
+{
+	if (k >= SV_COUNT && k < sv_defaults()) {
+		sv_db_row(k - SV_COUNT, r);
+		return;
+	}
+	if (k == sv_defaults()) {
+		snprintf(r->left, sizeof(r->left), "Back to defaults");
+		return;
+	}
+	snprintf(r->left, sizeof(r->left), "%s", g_sv[k].name);
+	snprintf(r->right, sizeof(r->right), "%s", g_sv[k].label[g_sv_step[k]]);
+	r->colour = g_sv_step[k] ? UI_GOLD : UI_WHITE;
+}
+
+static void title_go(int page, int at);
+
 static void title_row(int k, struct row *r)
 {
 	static const row_of xifo_rows[] = {
-		xchar_row,    squad_row,    mate_row,
-		new_mate_row, hardcore_row, visit_row,
+		xchar_row,    squad_row, mate_row,   new_mate_row,
+		hardcore_row, visit_row, server_row,
 	};
 
 	if (g_title_page >= TITLE_XCHARS) {
@@ -28329,6 +29154,8 @@ static int title_rows(void)
 		return NM_ROWS;
 	case TITLE_VISIT:
 		return g_nvisits + VI_ROWS;
+	case TITLE_SERVER:
+		return sv_defaults() + 1;
 	default:
 		return HC_LIST + g_nhcs;
 	}
@@ -28507,6 +29334,7 @@ static void title_draw(const char *doing)
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  A: choose  B: back",
+		"Left/Right: change  Y: defaults  B: back",
 	};
 	static const char *const titles[] = {
 		"Sign in",
@@ -28519,6 +29347,7 @@ static void title_draw(const char *doing)
 		"New squad mate",
 		"Hardcore character",
 		"Visit a world",
+		"Offline server",
 	};
 	const char *head = "FINAL FANTASY XI";
 	const char *title = titles[g_title_page], *hint = keys[g_title_page];
@@ -28565,6 +29394,9 @@ static void title_draw(const char *doing)
 	switch (g_title_page) {
 	case TITLE_PROFILES:
 		where = corner;
+		if (g_title_at < g_nprofiles &&
+		    !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER))
+			hint = "A: play  SELECT: settings  X: forget";
 		break;
 	case TITLE_MENU:
 		title = g_profiles[g_profile].label;
@@ -28811,6 +29643,7 @@ static void title_sign_in(void)
 	title_draw(doing);
 	g_title_said[0] = 0;
 	if (!profile_sign_in(p, g_profile, err, sizeof(err))) {
+		log_line("sign-in to %s failed: %s\n", p->server, err);
 		sign_in_why(p, err, sizeof(err));
 		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
 		g_title_next[0] = 0;
@@ -28837,12 +29670,75 @@ static void title_sign_in(void)
 	}
 }
 
+/*
+ * Play offline with the offline server inside this app (net/local.h):
+ * starts it, shows what it does until it is ready, and signs in with the
+ * offline profile, made the first time.
+ */
+static void title_offline(void)
+{
+	char doing[160];
+	int k;
+
+	for (k = 0; k < g_nprofiles; ++k)
+		if (!strcmp(g_profiles[k].server, LOCAL_SERVER))
+			break;
+	if (k == g_nprofiles) {
+		if (g_nprofiles == NET_PROFILES) {
+			snprintf(g_title_said, sizeof(g_title_said), "%s",
+				 "Forget a profile to make room for offline.");
+			return;
+		}
+		memset(&g_profiles[k], 0, sizeof(g_profiles[k]));
+		snprintf(g_profiles[k].label, sizeof(g_profiles[k].label),
+			 "Offline (this 3DS)");
+		snprintf(g_profiles[k].server, sizeof(g_profiles[k].server),
+			 "%s", LOCAL_SERVER);
+		++g_nprofiles;
+		net_profiles_save(g_profiles, g_nprofiles);
+	}
+
+	if (!net_ready()) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "The 3DS's network did not start.");
+		return;
+	}
+	if (!local_set_fits(g_profiles[k].set)) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "Restart the app to play offline with other data.");
+		return;
+	}
+	/*
+	 * The servers print to stdout. The bottom screen's console would
+	 * show it over the menus.
+	 */
+	consoleSelect(&g_hidden);
+	sv_read();
+	local_start(g_profiles[k].set, g_sv_step[SV_MATCH] == 0);
+	while (local_state() == 0 && aptMainLoop()) {
+		snprintf(doing, sizeof(doing), "Starting the offline world: %s",
+			 local_status());
+		title_draw(doing);
+	}
+	log_line("offline world: %s\n", local_status());
+	if (local_state() < 0) {
+		snprintf(g_title_said, sizeof(g_title_said),
+			 "The offline world stopped: %s", local_status());
+		return;
+	}
+	g_title_at = k;
+	title_sign_in();
+}
+
 /* the profiles page: 0 to play offline, -1 to go on */
 static int title_profiles(u32 down)
 {
 	if (down & KEY_A)
 		g_title_good = 0;
-	if (down & KEY_A && g_title_at < g_nprofiles) {
+	if (down & KEY_A && g_title_at < g_nprofiles &&
+	    !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER)) {
+		title_offline();
+	} else if (down & KEY_A && g_title_at < g_nprofiles) {
 		title_sign_in();
 	} else if (down & KEY_A && g_title_at == g_nprofiles) {
 		struct net_profile p;
@@ -28853,6 +29749,8 @@ static int title_profiles(u32 down)
 		}
 	} else if (down & KEY_A && g_title_at == g_nprofiles + 1) {
 		title_scan();
+	} else if (down & KEY_A && local_available()) {
+		title_offline();
 	} else if (down & KEY_A) {
 		return 0;
 	} else if (down & KEY_X && g_title_at < g_nprofiles &&
@@ -28864,6 +29762,13 @@ static int title_profiles(u32 down)
 		} else {
 			g_forget = g_title_at;
 		}
+	} else if (down & KEY_SELECT && g_title_at < g_nprofiles &&
+		   !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER)) {
+		g_sv_back = g_title_at;
+		sv_read();
+		sv_db_read();
+		title_go(TITLE_SERVER, 0);
+		g_title_said[0] = 0;
 	} else if (down & KEY_Y && g_title_at < g_nprofiles) {
 		if (net_profile_versions(&g_profiles[g_title_at]))
 			net_profiles_save(g_profiles, g_nprofiles);
@@ -29742,6 +30647,88 @@ static void title_visit(u32 down)
 	}
 }
 
+/* a database row changed: left or right steps its value, A clears */
+static void title_server_db(u32 down, int row)
+{
+	struct sv_char *c = &g_svc[g_sv_char];
+	int dir = down & KEY_DLEFT ? -1 : down & KEY_DRIGHT ? 1 : 0;
+	long levels[ARRAY_SIZE(g_sv_levels)];
+
+	g_sv_ah_ask &= row == SV_AH;
+	if (row == SV_GIL && dir) {
+		int i = sv_step_of(g_sv_gils, ARRAY_SIZE(g_sv_gils), c->gil,
+				   dir);
+
+		sv_gil_set(c, g_sv_gils[i]);
+	} else if (row == SV_LEVEL && dir) {
+		for (size_t i = 0; i < ARRAY_SIZE(levels); ++i)
+			levels[i] = g_sv_levels[i];
+		sv_level_set(c,
+			     (int)levels[sv_step_of(levels, ARRAY_SIZE(levels),
+						    c->level, dir)]);
+	} else if (row == SV_JOBS && down & KEY_A) {
+		sv_jobs_set(c);
+	} else if (row == SV_ITEM && dir) {
+		g_sv_item = (g_sv_item + (int)ARRAY_SIZE(g_sv_items) + dir) %
+			    (int)ARRAY_SIZE(g_sv_items);
+		return;
+	} else if (row == SV_ITEM && down & KEY_A) {
+		g_title_good = sv_item_give(c, g_sv_items[g_sv_item].id);
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 g_title_good ? "Item added." : "No room in the bag.");
+		return;
+	} else if (row == SV_AH && down & KEY_A) {
+		if (!g_sv_ah_ask) {
+			g_sv_ah_ask = 1;
+			return;
+		}
+		if (local_sql("DELETE FROM auction_house", NULL, NULL))
+			g_sv_ah = 0;
+		g_sv_ah_ask = 0;
+	} else {
+		return;
+	}
+	g_title_good = 1;
+	snprintf(g_title_said, sizeof(g_title_said), "Saved in the database.");
+}
+
+static void title_server(u32 down)
+{
+	int k = g_title_at;
+
+	if (down & KEY_B) {
+		title_go(TITLE_PROFILES, g_sv_back);
+		g_title_said[0] = 0;
+		return;
+	}
+	if (down & (KEY_DLEFT | KEY_DRIGHT | KEY_A) && k < SV_COUNT) {
+		int n = sv_steps(k);
+
+		g_sv_step[k] =
+			(g_sv_step[k] + n + (down & KEY_DLEFT ? -1 : 1)) % n;
+	} else if (down & (KEY_Y | KEY_A) && k == sv_defaults()) {
+		memset(g_sv_step, 0, sizeof(g_sv_step));
+	} else if (k > SV_COUNT && k < sv_defaults()) {
+		title_server_db(down, k - SV_COUNT);
+		return;
+	} else if (k == SV_COUNT && k < sv_defaults() &&
+		   down & (KEY_DLEFT | KEY_DRIGHT)) {
+		g_sv_char = (g_sv_char + g_sv_nchars +
+			     (down & KEY_DLEFT ? -1 : 1)) %
+			    g_sv_nchars;
+		return;
+	} else if (down & KEY_Y) {
+		memset(g_sv_step, 0, sizeof(g_sv_step));
+	} else {
+		return;
+	}
+	sv_write();
+	g_title_good = 1;
+	snprintf(g_title_said, sizeof(g_title_said), "%s",
+		 local_started() ? "Restart the app for these to apply." :
+				   "Applied when the world starts.");
+}
+
 static void title_xifo(u32 down)
 {
 	switch (g_title_page) {
@@ -29759,6 +30746,9 @@ static void title_xifo(u32 down)
 		break;
 	case TITLE_VISIT:
 		title_visit(down);
+		break;
+	case TITLE_SERVER:
+		title_server(down);
 		break;
 	default:
 		title_hardcore(down);
@@ -30512,7 +31502,8 @@ int main(void)
 		u64 d0 = svcGetSystemTick();
 
 		dpart[0] += d0 - t2;
-		if (g_net && g_chars_on && !ev_camera_held() && !g_photo) {
+		if (g_net && g_chars_on && !ev_camera_held() &&
+		    !g_in_cutscene && !g_photo) {
 			names(&view);
 			draw_names(stereo ? &left : &proj, 0);
 		} else {
@@ -30748,5 +31739,6 @@ out:
 	C3D_Fini();
 	romfsExit();
 	gfxExit();
+	local_quit();
 	return 0;
 }

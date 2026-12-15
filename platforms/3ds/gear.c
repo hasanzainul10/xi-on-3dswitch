@@ -39,6 +39,7 @@
 #define VERTEX 44
 #define TICKS 30.0f
 #define REACH 2.5f
+#define TALL 2.0f /* a body's height, above its feet */
 #define AFAR 10.0f
 #define AFARTHER 20.0f
 #define MAX_DRAWN 60
@@ -180,8 +181,16 @@ struct gchar {
 	u8 hidden; /* not drawn: ours, seen from our own eyes */
 	/* its motion plays once and stays on its last frame (gear_hold_end) */
 	u8 to_end;
-	float size; /* times its kind's scale: a mount's for its rider */
+	float size; /* times its kind's scale; 0 as it is */
 	u8 stood_in; /* drawn as another kind while its own has no room */
+	/*
+	 * the face's motion, mouth or blink, over the body's: its number
+	 * plus 1, 0 for none; its frame; how many mouth cycles are left, and
+	 * how many seconds until the next blink
+	 */
+	int face, mouth;
+	float face_time, blink;
+	u32 face_wait;
 };
 
 /*
@@ -705,6 +714,10 @@ static const struct race *battle_of(struct kind *k)
 				 __atomic_load_n(&g_battle_state[k->race][kind],
 						 __ATOMIC_ACQUIRE) ==
 					 BATTLE_MADE;
+		if (k->battle_read)
+			log_line("battle: race %d main model %u kind %d, %s\n",
+				 k->race, model, kind,
+				 k->battle ? "motions read" : "no motions");
 	}
 	return k->battle;
 }
@@ -863,6 +876,18 @@ int gear_named(const char *name)
 		return -1;
 	snprintf(g_extra_name[g_extra_names], 4, "%.3s", name);
 	return GEAR_MOTIONS + g_extra_names++;
+}
+
+int gear_has_action(u32 value, const char name[4])
+{
+	value &= ~MODEL_ACTION;
+	for (u32 i = 0; g_aindex && i < g_nactions; ++i) {
+		const u8 *e = g_aindex + PAK_ENTRY * i;
+
+		if (!memcmp(e + 4, &value, 4) && !memcmp(e + 8, name, 4))
+			return 1;
+	}
+	return 0;
 }
 
 int gear_action(u32 value, const char name[4])
@@ -2673,6 +2698,13 @@ int gear_set_model(u32 id, int model, const float at[3], float yaw, int motion,
 	return place_or_stand_in(c, k, 0, model, at, yaw, motion, rate);
 }
 
+void gear_size(u32 id, float size)
+{
+	for (int i = 0; i < CHARS; ++i)
+		if (g_char[i].used && g_char[i].id == id)
+			g_char[i].size = size;
+}
+
 int gear_set_mount(u32 id, int mount, const float at[3], float yaw, int motion,
 		   float rate, float size)
 {
@@ -2786,6 +2818,22 @@ int gear_play(u32 id, int motion)
 		return 0;
 	}
 	return 0;
+}
+
+void gear_still(u32 id)
+{
+	for (int i = 0; i < CHARS; ++i) {
+		struct gchar *c = &g_char[i];
+
+		if (!c->used || c->id != id || !c->kind)
+			continue;
+		c->wanted = 0;
+		if (c->once) {
+			ease_out(c);
+			c->once = 0;
+			c->time = 0.0f;
+		}
+	}
 }
 
 void gear_hold_end(u32 id, int on)
@@ -2952,6 +3000,69 @@ static const float *bone_at(const struct kind *k, int m,
 	return buf;
 }
 
+/* whether motion mo moves bone b of kind k */
+static int moves(const struct kind *k, const struct motion *mo, u32 b)
+{
+	return layer_of(mo, k->weapon, k->armed, b) != NULL;
+}
+
+/* the extra motion of the 3 letters name, or -1 */
+static int face_motion(const char *name)
+{
+	return gear_named(name);
+}
+
+/*
+ * A character's mouth and eyelids: the mouth moves when it talks, and
+ * the eyes blink every few seconds. The motions are the race's extra
+ * ones, and move only those bones.
+ */
+static void face_step(struct gchar *c, float dt)
+{
+	const struct motion *mo;
+
+	if (!c->kind->race || c->seen != NEAR) {
+		c->face = 0;
+		return;
+	}
+	c->blink -= dt;
+	if (!c->face && (c->mouth > 0 || c->blink <= 0.0f)) {
+		int m = face_motion(c->mouth > 0 ? "mou" : "eye");
+
+		if (c->mouth > 0) {
+			--c->mouth;
+		} else {
+			u32 r = (g_tick * 2654435761u ^ c->id) >> 20 & 255;
+
+			c->blink = 2.0f + (float)r / 64.0f;
+		}
+		if (m >= 0) {
+			c->face = m + 1;
+			c->face_time = 0.0f;
+			c->face_wait = 0;
+		}
+	}
+	if (!c->face)
+		return;
+	mo = motion_of(c->kind, c->face - 1);
+	if (!mo) {
+		/* not read yet, or the race has none */
+		if (++c->face_wait > WANT_FRAMES)
+			c->face = 0;
+		return;
+	}
+	c->face_time += dt * mo->speed * TICKS;
+	if (c->face_time >= (float)mo->frames)
+		c->face = 0;
+}
+
+void gear_talk(u32 id, int cycles)
+{
+	for (int i = 0; i < CHARS; ++i)
+		if (g_char[i].used && g_char[i].id == id)
+			g_char[i].mouth = cycles;
+}
+
 static void pose(struct gchar *c, int blend)
 {
 	const struct race *r = c->kind->r;
@@ -2959,6 +3070,8 @@ static void pose(struct gchar *c, int blend)
 	const struct motion *mo = motion_of(c->kind, m);
 	const struct motion *was =
 		c->fade > 0.0f ? motion_of(c->kind, c->from) : NULL;
+	const struct motion *face = c->face ? motion_of(c->kind, c->face - 1) :
+					      NULL;
 	u32 nb = r->nbones, f0, f1, g = 0;
 	float a, ease = 0.0f, l[12];
 	C3D_FVec root[3];
@@ -2993,6 +3106,13 @@ static void pose(struct gchar *c, int blend)
 			    ease);
 			f = then;
 		}
+		if (face && moves(c->kind, face, k)) {
+			u32 ff = (u32)c->face_time;
+
+			f = bone_at(c->kind, c->face - 1, face,
+				    ff < face->frames ? ff : face->frames - 1,
+				    k, b0);
+		}
 		local_of(l, f);
 		for (int i = 0; i < 3; ++i)
 			c->rows[3 * k + i] = FVec4_New(
@@ -3010,14 +3130,31 @@ static float cut(void)
 	return fmaxf(GEAR_ALWAYS, g_far * g_reach);
 }
 
+/* 1 when both points, in clip space, are off the same side of the view */
+static int beside(const C3D_FVec *a, const C3D_FVec *b)
+{
+	float ea = a->w + REACH, eb = b->w + REACH;
+
+	return (a->w <= -REACH && b->w <= -REACH) ||
+	       (a->x >= ea && b->x >= eb) || (-a->x >= ea && -b->x >= eb) ||
+	       (a->y >= ea && b->y >= eb) || (-a->y >= ea && -b->y >= eb);
+}
+
+/*
+ * Feet and head are both looked at: a cutscene's close-up is narrow, and
+ * has the feet far below the picture.
+ */
 static int in_view(const C3D_Mtx *pv, const struct gchar *c, float *w)
 {
 	C3D_FVec p = Mtx_MultiplyFVec4(pv, FVec4_New(c->root[12], c->root[13],
 						     c->root[14], 1.0f));
+	/* the game's y points down */
+	C3D_FVec head = Mtx_MultiplyFVec4(
+		pv, FVec4_New(c->root[12], c->root[13] - TALL * c->big,
+			      c->root[14], 1.0f));
 
 	*w = p.w;
-	if (p.w <= -REACH || p.w >= cut() || fabsf(p.x) >= p.w + REACH ||
-	    fabsf(p.y) >= p.w + REACH)
+	if (p.w >= cut() || beside(&p, &head))
 		return OUT;
 	if (p.w <= AFAR * g_reach * c->big)
 		return NEAR;
@@ -3147,6 +3284,7 @@ void gear_pose(const C3D_Mtx *proj, const C3D_Mtx *view, float dt)
 			c->time = fmodf(t, (float)mo->frames);
 		}
 		c->big = size_of(c->kind);
+		face_step(c, dt);
 		c->seen = c->hidden ? OUT : in_view(&pv, c, &c->depth);
 	}
 	keep_nearest();

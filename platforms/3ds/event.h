@@ -161,6 +161,8 @@ int ev_marker(struct ev_marker *m);
  * script gives none
  */
 int ev_area(void);
+/* 1 while the event has actor who's mouth not move (0x94) */
+int ev_mouth_off(uint32_t who);
 
 /* the zone's map the event opens */
 int ev_map(int *zone, int *number);

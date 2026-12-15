@@ -183,6 +183,14 @@ struct gchar {
 	u8 to_end;
 	float size; /* times its kind's scale; 0 as it is */
 	u8 stood_in; /* drawn as another kind while its own has no room */
+	/*
+	 * the face's motion, mouth or blink, over the body's: its number
+	 * plus 1, 0 for none; its frame; how many mouth cycles are left, and
+	 * how many seconds until the next blink
+	 */
+	int face, mouth;
+	float face_time, blink;
+	u32 face_wait;
 };
 
 /*
@@ -2988,6 +2996,69 @@ static const float *bone_at(const struct kind *k, int m,
 	return buf;
 }
 
+/* whether motion mo moves bone b of kind k */
+static int moves(const struct kind *k, const struct motion *mo, u32 b)
+{
+	return layer_of(mo, k->weapon, k->armed, b) != NULL;
+}
+
+/* the extra motion of the 3 letters name, or -1 */
+static int face_motion(const char *name)
+{
+	return gear_named(name);
+}
+
+/*
+ * A character's mouth and eyelids: the mouth moves when it talks, and
+ * the eyes blink every few seconds. The motions are the race's extra
+ * ones, and move only those bones.
+ */
+static void face_step(struct gchar *c, float dt)
+{
+	const struct motion *mo;
+
+	if (!c->kind->race || c->seen != NEAR) {
+		c->face = 0;
+		return;
+	}
+	c->blink -= dt;
+	if (!c->face && (c->mouth > 0 || c->blink <= 0.0f)) {
+		int m = face_motion(c->mouth > 0 ? "mou" : "eye");
+
+		if (c->mouth > 0) {
+			--c->mouth;
+		} else {
+			u32 r = (g_tick * 2654435761u ^ c->id) >> 20 & 255;
+
+			c->blink = 2.0f + (float)r / 64.0f;
+		}
+		if (m >= 0) {
+			c->face = m + 1;
+			c->face_time = 0.0f;
+			c->face_wait = 0;
+		}
+	}
+	if (!c->face)
+		return;
+	mo = motion_of(c->kind, c->face - 1);
+	if (!mo) {
+		/* not read yet, or the race has none */
+		if (++c->face_wait > WANT_FRAMES)
+			c->face = 0;
+		return;
+	}
+	c->face_time += dt * mo->speed * TICKS;
+	if (c->face_time >= (float)mo->frames)
+		c->face = 0;
+}
+
+void gear_talk(u32 id, int cycles)
+{
+	for (int i = 0; i < CHARS; ++i)
+		if (g_char[i].used && g_char[i].id == id)
+			g_char[i].mouth = cycles;
+}
+
 static void pose(struct gchar *c, int blend)
 {
 	const struct race *r = c->kind->r;
@@ -2995,6 +3066,8 @@ static void pose(struct gchar *c, int blend)
 	const struct motion *mo = motion_of(c->kind, m);
 	const struct motion *was =
 		c->fade > 0.0f ? motion_of(c->kind, c->from) : NULL;
+	const struct motion *face = c->face ? motion_of(c->kind, c->face - 1) :
+					      NULL;
 	u32 nb = r->nbones, f0, f1, g = 0;
 	float a, ease = 0.0f, l[12];
 	C3D_FVec root[3];
@@ -3028,6 +3101,13 @@ static void pose(struct gchar *c, int blend)
 			mix(then, f, bone_at(c->kind, c->from, was, g, k, b1),
 			    ease);
 			f = then;
+		}
+		if (face && moves(c->kind, face, k)) {
+			u32 ff = (u32)c->face_time;
+
+			f = bone_at(c->kind, c->face - 1, face,
+				    ff < face->frames ? ff : face->frames - 1,
+				    k, b0);
 		}
 		local_of(l, f);
 		for (int i = 0; i < 3; ++i)
@@ -3200,6 +3280,7 @@ void gear_pose(const C3D_Mtx *proj, const C3D_Mtx *view, float dt)
 			c->time = fmodf(t, (float)mo->frames);
 		}
 		c->big = size_of(c->kind);
+		face_step(c, dt);
 		c->seen = c->hidden ? OUT : in_view(&pv, c, &c->depth);
 	}
 	keep_nearest();

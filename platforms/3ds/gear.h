@@ -168,6 +168,8 @@ int gear_play(u32 id, int motion);
 int gear_busy(u32 id);
 /* ends a motion that plays once, or holds, on id */
 void gear_still(u32 id);
+/* the character's mouth moves for cycles of about two seconds each */
+void gear_talk(u32 id, int cycles);
 /* Hides a character, or shows it again */
 void gear_hide(u32 id, int hidden);
 /*

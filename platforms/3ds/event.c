@@ -261,6 +261,8 @@ static struct {
 	/* the map to open (0x89, 0x8D): its zone (0 none) and number */
 	int map_zone, map_number;
 	int area; /* 0x34's and 0x35's zone */
+	uint32_t mute[8]; /* actors whose mouths do not move (0x94) */
+	int nmute;
 } g_set_by;
 
 static struct {
@@ -1895,6 +1897,19 @@ static int step(void)
 		g_set_by.map_zone = word(1);
 		g_set_by.map_number = 0;
 		break;
+	case 0x94: {
+		/* the actor at +2's mouth moves while it talks, or not */
+		uint32_t who = actor(code32(2));
+		int k = 0;
+
+		while (k < g_set_by.nmute && g_set_by.mute[k] != who)
+			++k;
+		if (code8(1) && k < g_set_by.nmute)
+			g_set_by.mute[k] = g_set_by.mute[--g_set_by.nmute];
+		else if (!code8(1) && k == g_set_by.nmute && k < 8)
+			g_set_by.mute[g_set_by.nmute++] = who;
+		break;
+	}
 	case 0x34:
 	case 0x35:
 		/* the scene moves to the zone at +1, 0 back to ours */
@@ -2817,6 +2832,14 @@ int ev_marker(struct ev_marker *m)
 	memmove(g_set_by.marker, g_set_by.marker + 1,
 		sizeof(*m) * (size_t)g_set_by.nmarkers);
 	return 1;
+}
+
+int ev_mouth_off(uint32_t who)
+{
+	for (int k = 0; k < g_set_by.nmute; ++k)
+		if (g_set_by.mute[k] == who)
+			return g_ev.state != EV_OFF;
+	return 0;
 }
 
 int ev_area(void)

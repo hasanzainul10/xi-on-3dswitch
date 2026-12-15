@@ -10465,6 +10465,9 @@ static void run_event(void)
 				*c = ' ';
 		chat_line(0, line);
 		log_line("event text: %.300s\n", line);
+		if (ev_speaker() && !ev_mouth_off(ev_speaker()))
+			gear_talk(ev_speaker(),
+				  ((int)strlen(ev_text()) + 20) / 20);
 	}
 	if (ev_string_reply(typed)) {
 		xi_zone_event_text(&g_zone, typed);

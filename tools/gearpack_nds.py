@@ -2,7 +2,7 @@
 from them.
 
   py -3.12 tools/gearpack_nds.py <game folder> <parts file> <out folder>
-      [--image <FFXiMain>] [--jobs N] [--battle | --shot | --ride | --work]
+      [--image <FFXiMain>] [--jobs N] [--battle | --shot | --ride | --work | --mount]
 
 <parts file> has a line a part: its race, slot (0 the face to 8 the
 ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
@@ -38,6 +38,18 @@ what it plays:
       (tools/work_nds.py): with --work, every face and armour part.
   <out>/g/<race>/9/<model>.w.bin  with --work, each fishing rod the game
       has for a race listed, in two pieces as the chocobo's.
+  <out>/g/<race>/<slot>/<model>.m.bin  on a mount other than the chocobo:
+      with --mount, every face and armour part. Each motion is a variant
+      of the rider (a pose set, a turn on the seat and a level of its
+      size, as tools/mount_nds.py plans them), named v00, v01 and on, a
+      single frame.
+  <out>/g/<race>/9/<mount>.r.bin  with --mount, each mount for a race
+      listed, in two pieces as the chocobo's, and with a class 2 piece
+      in each view that draws nothing: its x and y, less 128, are the
+      pixels to move the rider's sprite by.
+  <out>/g/<race>/mount.tab  with --mount, a byte a mount: its rider's
+      variant, or 255 when the race does not ride it.
+  <out>/mount_plan.json  with --mount, the plan the files follow.
   <out>/g/<race>/shot.tab  with --shot, a byte a ranged model: its
       class, or 0 when it cannot be shot. Model 0 is a thrown thing with
       no weapon worn.
@@ -100,7 +112,7 @@ ONE_HANDED = (1, 3, 7, 127)
 MAIN, SUB, RANGED = WEAPONS
 # a job's kind for a rider's layers and its chocobo, and for a worker's
 # and its rod; a chocobo or a rod is in the slot PROP
-RIDE, WORK = 'ride', 'work'
+RIDE, WORK, MOUNT = 'ride', 'work', 'mount'
 PROP = 9
 
 
@@ -188,6 +200,13 @@ def draw(job):
         if slot == PROP:
             return job, draw_prop(args, mount_nds.bird_layers(args, race))
         args.character = mount_nds.Rider
+    elif kind == MOUNT:
+        args.kind = None
+        args.size = list(mount_nds.CANVAS)
+        if slot == PROP:
+            row = dict(zip(('set', 'turn', 'level', 'size'), motions))
+            return job, draw_prop(args, mount_nds.mount_layers(
+                args, race, model, row))
     elif kind == WORK:
         args.kind = None
         args.size = list(mount_nds.CANVAS)
@@ -196,6 +215,8 @@ def draw(job):
                                   work_nds.rod_layers(args, race, model))
     parts, heads, hides = [], [], 0
     for name, count, *game_name in motions:
+        if kind == MOUNT:
+            args.character = mount_nds.rider_for(*game_name[1:])
         try:
             views, frames, ms = views_of(args, race, slot, model,
                                          (game_name or [name])[0], count)
@@ -218,10 +239,13 @@ def draw(job):
 def draw_prop(args, layers):
     """The file of a chocobo's or a rod's layers."""
     parts, heads = [], []
-    for name, whole, front, count, ms in layers:
+    for name, whole, front, count, ms, *seats in layers:
         views = len(whole)
-        parts.append(({0: (whole, [mount_nds.BEHIND] * views),
-                       1: (front, [mount_nds.BEFORE] * views)}, [], count))
+        classes = {0: (whole, [mount_nds.BEHIND] * views),
+                   1: (front, [mount_nds.BEFORE] * views)}
+        if seats:
+            classes[mount_nds.SEAT_CLASS] = (seats[0], [0.0] * views)
+        parts.append((classes, [], count))
         heads.append((name, count, ms))
     return pack(args, parts, heads, 0, False)
 
@@ -233,7 +257,8 @@ def pack(args, parts, heads, hides, face):
     """
     # one palette over every motion, class, facing and frame
     flat = [img for layers, _, _ in parts
-            for images, _ in layers.values() for img in images]
+            for c, (images, _) in layers.items()
+            if c != mount_nds.SEAT_CLASS for img in images]
     painted = face and any(any(e) for _, e, _ in parts)
     kept = sprite_nds.painted_colours([v for _, e, _ in parts for v in e])
     cut = iter(sprite_nds.quantize(
@@ -247,6 +272,9 @@ def pack(args, parts, heads, hides, face):
     for layers, eyes, count in parts:
         done = {}
         for c, (images, depths) in layers.items():
+            if c == mount_nds.SEAT_CLASS:
+                done[c] = (images, depths)
+                continue
             images = [next(cut) for _ in images]
             if painted:
                 sprite_nds.paint_eyes(images, eyes)
@@ -257,6 +285,12 @@ def pack(args, parts, heads, hides, face):
                 v = d * count + f
                 pieces = []
                 for c, (images, depths) in sorted(done.items()):
+                    if c == mount_nds.SEAT_CLASS:
+                        dx, dy = (max(-127, min(127, n)) +
+                                  mount_nds.SEAT_BIAS for n in images[v])
+                        pieces.append(struct.pack('<6BhH', c, dx, dy, 0, 0,
+                                                  0, 0, 0))
+                        continue
                     cropped = gearsprites_nds.crop(images[v])
                     if cropped is None or depths[v] is None:
                         continue
@@ -297,6 +331,9 @@ def main():
                     help='draw the riders and their chocobos')
     ap.add_argument('--work', action='store_true',
                     help='draw crafting, fishing and the rods')
+    ap.add_argument('--mount', action='store_true',
+                    help='draw the riders and mounts other than the '
+                    'chocobo')
     args = ap.parse_args()
     todo = []
     kinds_of = {}
@@ -306,6 +343,32 @@ def main():
         todo = [(race, PROP, 0, (), RIDE, '.r')
                 for race in sorted({race for race, _, _ in parts})]
         todo += [(race, slot, model, mount_nds.RIDER, RIDE, '.r')
+                 for race, slot, model in parts if slot not in WEAPONS]
+        parts = []
+    if args.mount:
+        rows, variants = mount_nds.load_plan(
+            os.path.join(args.out, 'mount_plan.json'), args.game,
+            args.image)
+        races = {race for race, _, _ in parts}
+        rows = {r: m for r, m in rows.items() if r in races}
+        for race, by_mount in rows.items():
+            tab = bytearray([mount_nds.NO_VARIANT] * mounts3ds.MOUNTS_COUNT)
+            for mount, row in by_mount.items():
+                tab[mount] = row['variant']
+            os.makedirs(os.path.join(args.out, 'g', str(race)),
+                        exist_ok=True)
+            with open(os.path.join(args.out, 'g', str(race), 'mount.tab'),
+                      'wb') as f:
+                f.write(tab)
+        todo = [(race, PROP, mount,
+                 (row['set'], row['turn'], row['level'], row['size']),
+                 MOUNT, '.r')
+                for race, by_mount in rows.items()
+                for mount, row in by_mount.items()]
+        todo += [(race, slot, model,
+                  tuple((f'v{n:02d}', 1, f'{s}hi', turn, level)
+                        for n, (s, turn, level) in enumerate(variants[race])),
+                  MOUNT, '.m')
                  for race, slot, model in parts if slot not in WEAPONS]
         parts = []
     if args.work:

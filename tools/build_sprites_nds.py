@@ -9,11 +9,14 @@ file and out folder:
   still   every motion out of battle
   ride    the riders and their chocobos
   work    crafting, fishing and the rods
+  mount   the riders and the mounts other than the chocobo
   battle  the battle motions, a file a weapon kind
   shot    the ranged shot
 
 --only names the passes and their order. Without it they are ride and
 work. battle is by far the longest.
+
+sprites.json keeps the rows of passes an earlier run made.
 
 A pass draws only the files that are missing, so a run that was stopped
 goes on where it was when started again. It runs below normal priority,
@@ -32,7 +35,7 @@ import sys
 
 GEARPACK = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         'gearpack_nds.py')
-PASSES = ('still', 'ride', 'work', 'battle', 'shot')
+PASSES = ('still', 'ride', 'work', 'mount', 'battle', 'shot')
 
 
 def save(path, state):
@@ -58,14 +61,23 @@ def main():
     logs = args.logs or args.out
     os.makedirs(logs, exist_ok=True)
     path = os.path.join(logs, 'sprites.json')
-    state = {'passes': [{'name': p, 'state': 'waiting'} for p in args.only]}
+    # a run of other passes keeps the rows of earlier ones
+    kept = []
+    try:
+        with open(path, encoding='utf-8') as f:
+            kept = [p for p in json.load(f)['passes']
+                    if p['name'] not in args.only]
+    except (OSError, ValueError, KeyError):
+        pass
+    state = {'passes': kept + [{'name': p, 'state': 'waiting'}
+                               for p in args.only]}
     save(path, state)
     command = [sys.executable, GEARPACK, args.game, args.parts, args.out,
                '--jobs', str(args.jobs)]
     if args.image:
         command += ['--image', args.image]
     failed = 0
-    for step in state['passes']:
+    for step in state['passes'][len(kept):]:
         step['state'] = 'running'
         save(path, state)
         name = step['name']

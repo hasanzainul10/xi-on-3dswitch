@@ -335,11 +335,29 @@ static int local_signin(struct xi_login *l, const struct net_settings *s,
 	memset(l, 0, sizeof(*l));
 	l->server = server;
 	ok = xi_signin(l, user, password, err, errn);
-	if (!ok && strstr(err, "invalid name or password") &&
-	    xi_create_account(&server, user, password, err, errn)) {
-		memset(l, 0, sizeof(*l));
-		l->server = server;
-		ok = xi_signin(l, user, password, err, errn);
+	if (!ok && strstr(err, "invalid name or password")) {
+		int made =
+			xi_create_account(&server, user, password, err, errn);
+
+		/*
+		 * The database keeps an account whose password this console
+		 * lost. Start a new one beside it and leave the old save.
+		 */
+		for (int n = 0; !made && n < 4 && strstr(err, "taken"); ++n) {
+			u8 r[2];
+
+			PS_GenerateRandomBytes(r, sizeof(r));
+			snprintf(user, sizeof(user), "player%02x%02x", r[0],
+				 r[1]);
+			made = xi_create_account(&server, user, password, err,
+						 errn) &&
+			       account_save(path, user, password);
+		}
+		if (made) {
+			memset(l, 0, sizeof(*l));
+			l->server = server;
+			ok = xi_signin(l, user, password, err, errn);
+		}
 	}
 	memset(g_password, 0, sizeof(g_password));
 	if (ok) {

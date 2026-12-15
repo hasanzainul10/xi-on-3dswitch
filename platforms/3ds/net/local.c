@@ -83,6 +83,42 @@ int local_sql(const char *sql, int (*row)(void *, int, char **, char **),
 	       xi_local_sql(LOCAL_DIR "/xi.sqlite", sql, row, user);
 }
 
+#define OLD_ID "(SELECT id FROM accounts WHERE login='player')"
+#define ACC_OF "(SELECT id FROM accounts WHERE login='%s')"
+#define NEXT_ID "(SELECT MAX(id)+1 FROM accounts WHERE login<>'player')"
+
+void local_keep_save(const char *path)
+{
+	char user[64] = { 0 }, password[64] = { 0 };
+	char sql[256];
+	int have;
+
+	if (started)
+		return;
+	have = account_load(path, user, sizeof(user), password,
+			    sizeof(password));
+	/*
+	 * Without a password for "player", its characters go to the account
+	 * made in its place (the next number after the others), or to the
+	 * one named "playerxxxx" that took over.
+	 */
+	if (have && strncmp(user, "player", 6))
+		return;
+	if (have && !strcmp(user, "player"))
+		return;
+	if (have)
+		snprintf(sql, sizeof(sql),
+			 "UPDATE chars SET accid=" ACC_OF
+			 " WHERE accid=" OLD_ID,
+			 user);
+	else
+		snprintf(sql, sizeof(sql),
+			 "UPDATE chars SET accid=" NEXT_ID
+			 " WHERE accid=" OLD_ID);
+	local_sql(sql, NULL, NULL);
+	local_sql("DELETE FROM accounts WHERE login='player'", NULL, NULL);
+}
+
 int local_started(void)
 {
 	return started;

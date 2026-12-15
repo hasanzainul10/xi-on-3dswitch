@@ -179,6 +179,7 @@ CONVERTERS = [
      'monsters, NPCs and trusts (about 1.2 GB, about 30 minutes)'),
     ('mounts3ds', 'mounts.pak', 'mounts'),
     ('furniture3ds', 'furniture.pak', 'furniture (about 54 MB, a minute)'),
+    ('ships3ds', 'ships.pak', 'airships and ferries (16 MB)'),
     ('eventmotions3ds', 'race/*.xv', "characters' actions in events "
      '(about 330 MB, about a minute)'),
     ('eventactions3ds', 'evactions.pak', "NPCs' actions in events "

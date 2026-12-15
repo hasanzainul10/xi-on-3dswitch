@@ -33,6 +33,9 @@ int local_available(void);
  */
 int local_start(const char *set);
 
+/* 1 once the servers were started. */
+int local_started(void);
+
 /* 0 when the servers were started for another data set than set. */
 int local_set_fits(const char *set);
 

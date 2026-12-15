@@ -28101,6 +28101,7 @@ enum {
 	TITLE_MATE_NEW,
 	TITLE_HARDCORE,
 	TITLE_VISIT,
+	TITLE_SERVER, /* the offline server's settings */
 };
 static int g_title_page, g_title_at, g_title_top;
 /*
@@ -28515,11 +28516,153 @@ static void xchar_row(int k, struct row *r)
 			 g_hc_modes[c->mode], c->pending ? " (soon)" : "");
 }
 
+/*
+ * The offline server's settings: rates and switches it reads once, as it
+ * starts. They are kept in LOCAL_DIR/settings/offline.lua, which it loads
+ * over its own defaults. Step 0 of a setting is that default, and
+ * writes nothing.
+ */
+#define SV_FILE LOCAL_DIR "/settings/offline.lua"
+#define SV_STEPS 6
+#define SV_KEYS 4
+struct sv_setting {
+	const char *name;
+	/* the server's names, as "main.EXP_RATE" */
+	const char *keys[SV_KEYS];
+	const char *label[SV_STEPS];
+	const char *value[SV_STEPS];
+};
+
+static const struct sv_setting g_sv[] = {
+	{ "Experience",
+	  { "main.EXP_RATE", "map.EXP_RATE" },
+	  { "1x", "2x", "3x", "5x", "10x", "20x" },
+	  { "1", "2", "3", "5", "10", "20" } },
+	{ "Capacity points",
+	  { "main.CAPACITY_RATE", "map.CAPACITY_RATE" },
+	  { "1x", "2x", "3x", "5x", "10x", "20x" },
+	  { "1", "2", "3", "5", "10", "20" } },
+	{ "Gil from quests",
+	  { "main.GIL_RATE" },
+	  { "1x", "2x", "5x", "10x" },
+	  { "1", "2", "5", "10" } },
+	{ "Shop prices",
+	  { "main.SHOP_PRICE" },
+	  { "Normal", "Half", "Quarter", "Tenth" },
+	  { "1", "0.5", "0.25", "0.1" } },
+	{ "Skill-up chance",
+	  { "map.SKILLUP_CHANCE_MULTIPLIER", "map.CRAFT_CHANCE_MULTIPLIER" },
+	  { "1x", "2x", "5x", "10x" },
+	  { "1", "2", "5", "10" } },
+	{ "Experience lost at death",
+	  { "map.EXP_LOSS_RATE" },
+	  { "Normal", "Half", "None" },
+	  { "1", "0.5", "0" } },
+	{ "Monster HP",
+	  { "map.MOB_HP_MULTIPLIER" },
+	  { "Normal", "Half", "Double" },
+	  { "1", "0.5", "2" } },
+	{ "Starting gil",
+	  { "main.START_GIL" },
+	  { "10", "1,000", "10,000", "100,000", "1,000,000" },
+	  { "10", "1000", "10000", "100000", "1000000" } },
+	{ "Opening scene",
+	  { "main.NEW_CHARACTER_CUTSCENE" },
+	  { "On", "Off" },
+	  { "1", "0" } },
+	{ "All maps at the start",
+	  { "main.ALL_MAPS" },
+	  { "Off", "On" },
+	  { "0", "1" } },
+	{ "Auction house fees",
+	  { "map.AH_BASE_FEE_SINGLE", "map.AH_BASE_FEE_STACKS",
+	    "map.AH_TAX_RATE_SINGLE", "map.AH_TAX_RATE_STACKS" },
+	  { "Normal", "None" },
+	  { "", "0" } },
+	{ "Fishing",
+	  { "map.FISHING_ENABLE" },
+	  { "Off", "On" },
+	  { "false", "true" } },
+	{ "Records of Eminence",
+	  { "main.ENABLE_ROE" },
+	  { "On", "Off" },
+	  { "1", "0" } },
+};
+#define SV_COUNT ((int)ARRAY_SIZE(g_sv))
+static int g_sv_step[ARRAY_SIZE(g_sv)];
+static int g_sv_back; /* the profile the page came from */
+
+static int sv_steps(int k)
+{
+	int n = 0;
+
+	while (n < SV_STEPS && g_sv[k].label[n])
+		++n;
+	return n;
+}
+
+static void sv_read(void)
+{
+	char line[128];
+	FILE *f = fopen(SV_FILE, "r");
+	int k, step;
+
+	memset(g_sv_step, 0, sizeof(g_sv_step));
+	if (!f)
+		return;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "-- %d %d", &k, &step) == 2 && k >= 0 &&
+		    k < SV_COUNT && step >= 0 && step < sv_steps(k))
+			g_sv_step[k] = step;
+	fclose(f);
+}
+
+static void sv_write(void)
+{
+	FILE *f;
+	int any = 0;
+
+	for (int k = 0; k < SV_COUNT; ++k)
+		any |= g_sv_step[k] != 0;
+	if (!any) {
+		remove(SV_FILE);
+		return;
+	}
+	f = fopen(SV_FILE, "w");
+	if (!f)
+		return;
+	fputs("xi = xi or {}\nxi.settings = xi.settings or {}\n"
+	      "xi.settings.main = xi.settings.main or {}\n"
+	      "xi.settings.map = xi.settings.map or {}\n",
+	      f);
+	for (int k = 0; k < SV_COUNT; ++k) {
+		fprintf(f, "-- %d %d\n", k, g_sv_step[k]);
+		for (int i = 0; g_sv_step[k] && i < SV_KEYS && g_sv[k].keys[i];
+		     ++i)
+			fprintf(f, "xi.settings.%s = %s\n", g_sv[k].keys[i],
+				g_sv[k].value[g_sv_step[k]]);
+	}
+	fclose(f);
+}
+
+static void server_row(int k, struct row *r)
+{
+	if (k == SV_COUNT) {
+		snprintf(r->left, sizeof(r->left), "Back to defaults");
+		return;
+	}
+	snprintf(r->left, sizeof(r->left), "%s", g_sv[k].name);
+	snprintf(r->right, sizeof(r->right), "%s", g_sv[k].label[g_sv_step[k]]);
+	r->colour = g_sv_step[k] ? UI_GOLD : UI_WHITE;
+}
+
+static void title_go(int page, int at);
+
 static void title_row(int k, struct row *r)
 {
 	static const row_of xifo_rows[] = {
-		xchar_row,    squad_row,    mate_row,
-		new_mate_row, hardcore_row, visit_row,
+		xchar_row,    squad_row, mate_row,   new_mate_row,
+		hardcore_row, visit_row, server_row,
 	};
 
 	if (g_title_page >= TITLE_XCHARS) {
@@ -28593,6 +28736,8 @@ static int title_rows(void)
 		return NM_ROWS;
 	case TITLE_VISIT:
 		return g_nvisits + VI_ROWS;
+	case TITLE_SERVER:
+		return SV_COUNT + 1;
 	default:
 		return HC_LIST + g_nhcs;
 	}
@@ -28771,6 +28916,7 @@ static void title_draw(const char *doing)
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  A: choose  B: back",
+		"Left/Right: change  Y: defaults  B: back",
 	};
 	static const char *const titles[] = {
 		"Sign in",
@@ -28783,6 +28929,7 @@ static void title_draw(const char *doing)
 		"New squad mate",
 		"Hardcore character",
 		"Visit a world",
+		"Offline server",
 	};
 	const char *head = "FINAL FANTASY XI";
 	const char *title = titles[g_title_page], *hint = keys[g_title_page];
@@ -28829,6 +28976,9 @@ static void title_draw(const char *doing)
 	switch (g_title_page) {
 	case TITLE_PROFILES:
 		where = corner;
+		if (g_title_at < g_nprofiles &&
+		    !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER))
+			hint = "A: play  SELECT: settings  X: forget";
 		break;
 	case TITLE_MENU:
 		title = g_profiles[g_profile].label;
@@ -29140,6 +29290,11 @@ static void title_offline(void)
 			 "Restart the app to play offline with other data.");
 		return;
 	}
+	/*
+	 * The servers print to stdout. The bottom screen's console would
+	 * show it over the menus.
+	 */
+	consoleSelect(&g_hidden);
 	local_start(g_profiles[k].set);
 	while (local_state() == 0 && aptMainLoop()) {
 		snprintf(doing, sizeof(doing), "Starting the offline world: %s",
@@ -29188,6 +29343,12 @@ static int title_profiles(u32 down)
 		} else {
 			g_forget = g_title_at;
 		}
+	} else if (down & KEY_SELECT && g_title_at < g_nprofiles &&
+		   !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER)) {
+		g_sv_back = g_title_at;
+		sv_read();
+		title_go(TITLE_SERVER, 0);
+		g_title_said[0] = 0;
 	} else if (down & KEY_Y && g_title_at < g_nprofiles) {
 		if (net_profile_versions(&g_profiles[g_title_at]))
 			net_profiles_save(g_profiles, g_nprofiles);
@@ -30066,6 +30227,34 @@ static void title_visit(u32 down)
 	}
 }
 
+static void title_server(u32 down)
+{
+	int k = g_title_at;
+
+	if (down & KEY_B) {
+		title_go(TITLE_PROFILES, g_sv_back);
+		g_title_said[0] = 0;
+		return;
+	}
+	if (down & (KEY_DLEFT | KEY_DRIGHT | KEY_A) && k < SV_COUNT) {
+		int n = sv_steps(k);
+
+		g_sv_step[k] =
+			(g_sv_step[k] + n + (down & KEY_DLEFT ? -1 : 1)) % n;
+	} else if (down & (KEY_Y | KEY_A) && k == SV_COUNT) {
+		memset(g_sv_step, 0, sizeof(g_sv_step));
+	} else if (down & KEY_Y) {
+		memset(g_sv_step, 0, sizeof(g_sv_step));
+	} else {
+		return;
+	}
+	sv_write();
+	g_title_good = 1;
+	snprintf(g_title_said, sizeof(g_title_said), "%s",
+		 local_started() ? "Restart the app for these to apply." :
+				   "Applied when the world starts.");
+}
+
 static void title_xifo(u32 down)
 {
 	switch (g_title_page) {
@@ -30083,6 +30272,9 @@ static void title_xifo(u32 down)
 		break;
 	case TITLE_VISIT:
 		title_visit(down);
+		break;
+	case TITLE_SERVER:
+		title_server(down);
 		break;
 	default:
 		title_hardcore(down);

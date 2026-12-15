@@ -75,6 +75,11 @@ int local_start(const char *set)
 	return 1;
 }
 
+int local_started(void)
+{
+	return started;
+}
+
 int local_set_fits(const char *set)
 {
 	return !started || !strcmp(set, dialogue_set);

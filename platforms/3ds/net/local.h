@@ -41,6 +41,13 @@ int local_start(const char *set, int match);
  * Runs an SQL statement on the offline database (xi_local_sql): 1, or 0
  * when it cannot, as once the servers run. row gets each result row.
  */
+/*
+ * Before the world starts: when this console has no password for the
+ * offline account, hands the old account's characters to the one that
+ * will be made, so the save is not lost.
+ */
+void local_keep_save(const char *path);
+
 int local_sql(const char *sql, int (*row)(void *, int, char **, char **),
 	      void *user);
 

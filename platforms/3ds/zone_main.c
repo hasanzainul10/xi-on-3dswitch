@@ -29520,6 +29520,12 @@ static void title_offline(void)
 	 */
 	consoleSelect(&g_hidden);
 	sv_read();
+	{
+		char apath[64];
+
+		net_account_path(k, apath, sizeof(apath));
+		local_keep_save(apath);
+	}
 	local_start(g_profiles[k].set, g_sv_step[SV_MATCH] == 0);
 	while (local_state() == 0 && aptMainLoop()) {
 		snprintf(doing, sizeof(doing), "Starting the offline world: %s",

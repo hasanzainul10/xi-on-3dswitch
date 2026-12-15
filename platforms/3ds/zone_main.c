@@ -1547,8 +1547,19 @@ static struct {
 	u32 who;
 	u16 look[9], was[9];
 	u8 race, was_race;
+	float size; /* 0 as its model is */
+	char name[17]; /* empty as it was */
 } g_event_look[EVENT_LOOKS];
 static int g_nevent_looks;
+
+/* the name an event gives an actor, or NULL */
+static const char *event_name(u32 id)
+{
+	for (int k = 0; k < g_nevent_looks; ++k)
+		if (g_event_look[k].who == id && g_event_look[k].name[0])
+			return g_event_look[k].name;
+	return NULL;
+}
 
 static void event_looks(int running)
 {
@@ -1568,9 +1579,15 @@ static void event_looks(int running)
 			memcpy(g_event_look[k].was, e->look, sizeof(e->look));
 			g_event_look[k].race = e->race;
 			g_event_look[k].was_race = e->race;
+			g_event_look[k].size = 0.0f;
+			g_event_look[k].name[0] = 0;
 			++g_nevent_looks;
 		}
-		if (l.slot == EV_WEAR_RACE)
+		if (l.slot == EV_WEAR_NAME)
+			memcpy(g_event_look[k].name, l.name, sizeof(l.name));
+		else if (l.slot == EV_WEAR_SIZE)
+			g_event_look[k].size = (float)l.value / 100.0f;
+		else if (l.slot == EV_WEAR_RACE)
 			g_event_look[k].race = (u8)l.value;
 		else
 			g_event_look[k].look[l.slot] = (u16)l.value;
@@ -1586,6 +1603,8 @@ static void event_looks(int running)
 		       sizeof(e->look));
 		e->race = running ? g_event_look[k].race :
 				    g_event_look[k].was_race;
+		gear_size(g_event_look[k].who,
+			  running ? g_event_look[k].size : 0.0f);
 	}
 	if (!running)
 		g_nevent_looks = 0;
@@ -6233,6 +6252,8 @@ static void names(const C3D_Mtx *view)
 			continue;
 		listed = e->is_player ? NULL : npc_name(e->id);
 		name = listed && listed[0] ? listed : e->name;
+		if (event_name(e->id))
+			name = event_name(e->id);
 		if (!name || e->kind == XI_OTHER)
 			name = "";
 		if (!name_shown(e, i))
@@ -9114,8 +9135,10 @@ static const char *npc_name(u32 id)
 
 static const char *name_of(u32 id)
 {
-	const char *name;
+	const char *name = event_name(id);
 
+	if (name)
+		return name;
 	for (int i = 0; id == g_login.character && i < g_login.ncharacters; ++i)
 		if (g_login.characters[i].id == id &&
 		    g_login.characters[i].name[0])
@@ -9143,6 +9166,8 @@ static const char *shown_name(const struct xi_entity *e)
 
 	if (!name || !name[0])
 		name = e->name;
+	if (event_name(e->id))
+		name = event_name(e->id);
 	return name[0] ? name : "Target";
 }
 

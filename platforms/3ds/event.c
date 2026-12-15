@@ -1043,16 +1043,82 @@ static void queue_effects(int set)
 	memcpy(g_ev.cut_name[g_ev.ncuts++], &name, 4);
 }
 
+/* the 16 bytes of text in the four work values the operand at names */
+static char *text_at(uint32_t at)
+{
+	uint32_t v = code16(at);
+	int32_t *p = place(v);
+
+	return p && place(v + 3) == p + 3 ? (char *)p : NULL;
+}
+
+/*
+ * 0xB4: text stored in work values, from the script (modes 0 and 0x13,
+ * the latter with '@' for a space) or from an event string (1), or one
+ * of those made an event string (4)
+ */
+static void move_text(int mode)
+{
+	char *p = text_at(2);
+	int32_t k;
+
+	if (!p)
+		return;
+	switch (mode) {
+	case 0x00:
+	case 0x13:
+		for (int i = 0; i < 16; ++i) {
+			p[i] = (char)code8(4 + i);
+			if (mode == 0x13 && p[i] == '@')
+				p[i] = ' ';
+		}
+		p[15] = 0;
+		break;
+	case 0x01:
+	case 0x04:
+		k = word(4);
+		if (k < 0 || k >= 4)
+			k = 0;
+		if (mode == 0x01) {
+			memcpy(p, g_strings[k], 16);
+			p[15] = 0;
+		} else {
+			memcpy(g_strings[k], p, 16);
+		}
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * 0xB5: the event's actor takes the name stored in work values.
+ */
+static void rename_actor(void)
+{
+	const char *p = text_at(2);
+	struct ev_wear *l;
+
+	if (!p || !p[0] || g_set_by.nlooks >= CHANGES)
+		return;
+	l = &g_set_by.look[g_set_by.nlooks++];
+	l->who = g_ev.npc;
+	l->slot = EV_WEAR_NAME;
+	memcpy(l->name, p, 16);
+	l->name[15] = 0;
+}
+
 /*
  * 0xB6: the event's actor wears another look. Mode 0 is its face, 1 its
- * race, 2 to 10 one slot of its look, 11 the race and all but ranged.
+ * race, 2 to 10 one slot of its look, 11 the race and all but ranged,
+ * 15 its size.
  */
 static void change_look(int mode)
 {
 	/* each value's place in the opcode and the slot it sets */
 	int n = mode == 11 ? 9 : 1;
 
-	if (mode > 11)
+	if (mode > 11 && mode != 15)
 		return;
 	for (int k = 0; k < n && g_set_by.nlooks < CHANGES; ++k) {
 		struct ev_wear *l = &g_set_by.look[g_set_by.nlooks++];
@@ -1061,6 +1127,8 @@ static void change_look(int mode)
 		l->value = word(2 + 2 * k);
 		if (mode == 11)
 			l->slot = k ? k - 1 : EV_WEAR_RACE;
+		else if (mode == 15)
+			l->slot = EV_WEAR_SIZE;
 		else if (mode >= 2)
 			l->slot = mode - 2;
 		else
@@ -1778,6 +1846,13 @@ static int step(void)
 			memcpy(g_ev.playing[g_ev.nplaying++], &name, 4);
 		break;
 	}
+	case 0xB4:
+		move_text(code8(1));
+		break;
+	case 0xB5:
+		if (!code8(1))
+			rename_actor();
+		break;
 	case 0xB6:
 		change_look(code8(1));
 		break;

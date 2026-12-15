@@ -181,7 +181,7 @@ struct gchar {
 	u8 hidden; /* not drawn: ours, seen from our own eyes */
 	/* its motion plays once and stays on its last frame (gear_hold_end) */
 	u8 to_end;
-	float size; /* times its kind's scale: a mount's for its rider */
+	float size; /* times its kind's scale; 0 as it is */
 	u8 stood_in; /* drawn as another kind while its own has no room */
 };
 
@@ -2672,6 +2672,13 @@ int gear_set_model(u32 id, int model, const float at[3], float yaw, int motion,
 					 1;
 	}
 	return place_or_stand_in(c, k, 0, model, at, yaw, motion, rate);
+}
+
+void gear_size(u32 id, float size)
+{
+	for (int i = 0; i < CHARS; ++i)
+		if (g_char[i].used && g_char[i].id == id)
+			g_char[i].size = size;
 }
 
 int gear_set_mount(u32 id, int mount, const float at[3], float yaw, int motion,

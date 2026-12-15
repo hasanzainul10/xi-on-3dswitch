@@ -121,11 +121,17 @@ int ev_door(uint32_t *who, int *status);
 /* The next actor whose motion ends (0x5E, 0x6B): 1 with it, 0 for no more */
 int ev_stop(uint32_t *who);
 
-/* a change to an actor's look: a slot of it (0 to 8), or its race */
+/*
+ * A change to an actor's look: a slot of it (0 to 8), its race, its
+ * size in hundredths, or its name
+ */
 #define EV_WEAR_RACE 9
+#define EV_WEAR_SIZE 10
+#define EV_WEAR_NAME 11
 struct ev_wear {
 	uint32_t who;
 	int slot, value;
+	char name[17];
 };
 int ev_wear(struct ev_wear *l);
 

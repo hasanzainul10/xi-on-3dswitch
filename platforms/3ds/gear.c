@@ -2789,6 +2789,22 @@ int gear_play(u32 id, int motion)
 	return 0;
 }
 
+void gear_still(u32 id)
+{
+	for (int i = 0; i < CHARS; ++i) {
+		struct gchar *c = &g_char[i];
+
+		if (!c->used || c->id != id || !c->kind)
+			continue;
+		c->wanted = 0;
+		if (c->once) {
+			ease_out(c);
+			c->once = 0;
+			c->time = 0.0f;
+		}
+	}
+}
+
 void gear_hold_end(u32 id, int on)
 {
 	for (int i = 0; i < CHARS; ++i)

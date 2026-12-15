@@ -105,6 +105,24 @@ struct ev_mark {
 	int turns, walks;
 };
 
+/*
+ * The hour (0x77) and weather the script sets for its scene, and the
+ * music's volume (0x5D, of 127); each -1 when it sets none
+ */
+int ev_hour(void);
+int ev_weather(void);
+int ev_volume(void);
+/* 1 while the script has the HUD hidden (0x67) */
+int ev_hud_hidden(void);
+/* The next song for a zone music slot (0x5C): 1 with it, 0 for no more */
+int ev_music(int *slot, int *song);
+/* The next door opened (status 8) or shut (9): 1 with it, 0 for no more */
+int ev_door(uint32_t *who, int *status);
+/* The next actor whose motion ends (0x5E, 0x6B): 1 with it, 0 for no more */
+int ev_stop(uint32_t *who);
+/* The viewer's: who's speed, units a second, 0 when unknown */
+float ev_actor_speed(uint32_t who);
+
 /* The next place given: 1 with it, 0 when there are no more */
 int ev_mark(struct ev_mark *m);
 

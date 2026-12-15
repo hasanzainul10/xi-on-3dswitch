@@ -47,7 +47,17 @@
 #define TEXT 1024
 #define ROWS 32 /* rows of a list of 0xD4's */
 #define LOOKS 16 /* turns, waiting for the viewer */
-#define MARKS 8 /* places given actors, waiting for the viewer */
+#define MARKS 16 /* places given actors, waiting for the viewer */
+/* actors given a walking speed (0x32), and changes waiting for the viewer */
+#define SPEEDS 8
+#define CHANGES 8
+/* units a second for one the viewer knows no speed of */
+#define WALK_SPEED 4.0f
+/* a walk longer than this is a jump */
+#define WALK_FAR 200.0f
+/* ticks at most a script waits on an actor's motion (0x99), or for one */
+#define BUSY_TICKS (10.0f * TICKS)
+#define LOAD_TICKS (3.0f * TICKS)
 #define MILLI 0.001f /* a place's numbers are thousandths of a unit */
 #define TURN (6.283f / 4096.0f) /* a heading's, 4096 a turn */
 #define CHOICES 32
@@ -65,6 +75,8 @@
 #define SLOTS 16
 #define IDLE_SLOT 255 /* an entry's priority when it is free */
 #define START_PRIORITY 16 /* of the entries an event starts with */
+/* ticks the part that ends the event may show nothing before it is left */
+#define ENDER_TICKS (20.0f * TICKS)
 /* cutscenes started and not yet taken, and those playing */
 #define CUTS 4
 /* actions played on actors (0x66, 0x2C), waiting for the viewer */
@@ -122,6 +134,20 @@ static struct {
 	/* waiting on another actor's entry it started (0x29) */
 	int req;
 	int text_open, ask_open, picked, waiting, wait_frames;
+	/*
+	 * the zone's own block is the main one, and it has shown nothing;
+	 * and ticks since anything showed while it waits on the ender
+	 */
+	int zone_main, shown;
+	float quiet;
+	/*
+	 * the walk (0x1F, 0x31, 0x5A): whether a place is given, it (x, z,
+	 * height in thousandths) and the ticks 0x31 gives to get there; and
+	 * where the walker is, with the ticks left, 0 before it sets off
+	 */
+	int has_goal;
+	int32_t goal[3];
+	float goal_ticks, move_at[3], move_left;
 	/* a number asked for (0x71): its digits, and the one given */
 	int number_open, digits;
 	long given;
@@ -187,8 +213,12 @@ struct slot {
 	int ncalls, req;
 	float wait;
 	uint8_t priority, tag;
-	/* this entry has the 0x21 that ends the event */
+	/* this entry narrates and has the 0x21 that ends the event */
 	uint8_t ends;
+	/* this entry's walk, as g_ev's */
+	int has_goal;
+	int32_t goal[3];
+	float goal_ticks, move_at[3], move_left;
 };
 
 /* another actor's interpreter: its block and its entries */
@@ -205,6 +235,23 @@ static int g_nsides;
 static struct side *g_in_side;
 /* this frame's ticks, for the waits */
 static float g_ticks;
+
+/* what a script changes for the viewer: cleared as an event starts */
+static struct {
+	int nspeeds, hour, weather, volume, hud;
+	struct {
+		uint32_t who;
+		float speed;
+	} speed[SPEEDS];
+	/* songs for the zone's music slots (0x5C), waiting */
+	int nmusic, music[CHANGES][2];
+	/* doors opened or shut (0x4C, 0x4D), waiting */
+	int ndoors;
+	uint32_t door[CHANGES][2];
+	/* actors whose motion ends (0x5E, 0x6B), waiting */
+	int nstops;
+	uint32_t stop[CHANGES];
+} g_set_by;
 
 static struct {
 	uint32_t option;
@@ -734,6 +781,14 @@ static void mark(uint32_t who, int32_t x, int32_t z, int32_t y, int turns,
 	m->walks = walks;
 }
 
+/* something showed; the main script's own doing when no side runs */
+static void note_shown(void)
+{
+	g_ev.quiet = 0.0f;
+	if (!g_in_side)
+		g_ev.shown = 1;
+}
+
 static void show_line(int message, uint32_t speaker)
 {
 	uint8_t raw[TEXT];
@@ -748,6 +803,7 @@ static void show_line(int message, uint32_t speaker)
 	g_ev.speaker = speaker;
 	g_ev.text_open = 1;
 	g_ev.state = EV_TEXT;
+	note_shown();
 }
 
 /* choices from the line: hidden has a bit set for each not shown */
@@ -793,6 +849,7 @@ static void show_choices(int message, int32_t first, uint32_t hidden)
 	g_ev.ask_open = 1;
 	g_ev.picked = 0;
 	g_ev.state = EV_ASK;
+	note_shown();
 }
 
 static void reply(uint32_t option, int update)
@@ -1013,6 +1070,150 @@ static int64_t loaded_of(uint32_t who)
 static int req_set(uint32_t who, int tag, int priority);
 static int req_status(uint32_t who, int tag);
 static int req_busy(uint32_t who, int priority);
+
+static float speed_of(uint32_t who)
+{
+	float speed;
+
+	for (int k = 0; k < g_set_by.nspeeds; ++k)
+		if (g_set_by.speed[k].who == who)
+			return g_set_by.speed[k].speed;
+	speed = ev_actor_speed(who);
+	return speed > 0.0f ? speed : WALK_SPEED;
+}
+
+static void set_speed(uint32_t who, float speed)
+{
+	int k;
+
+	for (k = 0; k < g_set_by.nspeeds && g_set_by.speed[k].who != who; ++k)
+		;
+	if (k == SPEEDS || speed <= 0.0f)
+		return;
+	if (k == g_set_by.nspeeds)
+		++g_set_by.nspeeds;
+	g_set_by.speed[k].who = who;
+	g_set_by.speed[k].speed = speed;
+}
+
+/* a walker's next place; only the last of them waits when the queue fills */
+static void walk_mark(const float pos[3], const float *yaw)
+{
+	struct ev_mark *m;
+	int k;
+
+	for (k = 0; k < g_ev.nmarks; ++k)
+		if (g_ev.mark[k].walks && g_ev.mark[k].who == g_ev.actor)
+			break;
+	if (k == MARKS)
+		return;
+	if (k == g_ev.nmarks)
+		++g_ev.nmarks;
+	m = &g_ev.mark[k];
+	m->who = g_ev.actor;
+	memcpy(m->pos, pos, sizeof(m->pos));
+	m->turns = yaw != NULL;
+	m->yaw = yaw ? *yaw : 0.0f;
+	m->walks = 1;
+}
+
+/*
+ * Mode 1 of a walk: the script's actor goes to its place at its speed
+ * and the script waits, as the PC client does. 1 when it is there.
+ */
+static int walk_on(void)
+{
+	const float to[3] = { g_ev.goal[0] * MILLI, g_ev.goal[2] * MILLI,
+			      g_ev.goal[1] * MILLI };
+	float speed = speed_of(g_ev.actor), at[3], d[3], far, step, yaw;
+
+	if (g_ev.move_left <= 0.0f) {
+		if (!ev_actor_at(g_ev.actor, at, &yaw))
+			memcpy(at, to, sizeof(at));
+		memcpy(g_ev.move_at, at, sizeof(at));
+		far = hypotf(to[0] - at[0], to[2] - at[2]);
+		g_ev.move_left = g_ev.goal_ticks > 0.0f ?
+					 g_ev.goal_ticks :
+					 1.5f * TICKS * far / speed + 1.0f;
+		if (far > WALK_FAR)
+			g_ev.move_left = 1.0f;
+	}
+	for (int i = 0; i < 3; ++i)
+		d[i] = to[i] - g_ev.move_at[i];
+	far = hypotf(d[0], d[2]);
+	step = speed * g_ticks / TICKS;
+	g_ev.move_left -= g_ticks;
+	if (far <= step || g_ev.move_left <= 0.0f) {
+		walk_mark(to, NULL);
+		g_ev.move_left = 0.0f;
+		return 1;
+	}
+	for (int i = 0; i < 3; ++i)
+		g_ev.move_at[i] += d[i] * step / far;
+	yaw = atan2f(-d[2], d[0]);
+	walk_mark(g_ev.move_at, &yaw);
+	return 0;
+}
+
+/*
+ * Waits until done, most ticks at the longest: 1 to go on, 0 to stop
+ * this frame
+ */
+static int wait_until(int done, float most)
+{
+	if (!done) {
+		if (g_ev.wait < 0.0f)
+			g_ev.wait = most;
+		g_ev.wait -= g_ticks;
+		if (g_ev.wait >= 0.0f)
+			return 0;
+	}
+	g_ev.wait = -1.0f;
+	return 1;
+}
+
+/* the distance between two actors in thousandths, 0 when one is unknown */
+static int32_t apart(uint32_t a, uint32_t b)
+{
+	float p[3], q[3], yaw;
+
+	if (!ev_actor_at(a, p, &yaw) || !ev_actor_at(b, q, &yaw))
+		return 0;
+	return (int32_t)(sqrtf((q[0] - p[0]) * (q[0] - p[0]) +
+			       (q[1] - p[1]) * (q[1] - p[1]) +
+			       (q[2] - p[2]) * (q[2] - p[2])) /
+			 MILLI);
+}
+
+static void queue_door(uint32_t who, uint32_t status)
+{
+	if (g_set_by.ndoors < CHANGES) {
+		g_set_by.door[g_set_by.ndoors][0] = who;
+		g_set_by.door[g_set_by.ndoors++][1] = status;
+	}
+}
+
+static void queue_stop(uint32_t who)
+{
+	if (g_set_by.nstops < CHANGES)
+		g_set_by.stop[g_set_by.nstops++] = who;
+}
+
+/*
+ * 0x5C: mode 0 to 7, or 0x80 to 0x87 with a fade, gives that music slot
+ * the song at +2; 0xA0 and 0xA1 set the volume
+ */
+static void op_music(void)
+{
+	int mode = code8(1);
+
+	if ((mode < 8 || (mode & 0xF8) == 0x80) && g_set_by.nmusic < CHANGES) {
+		g_set_by.music[g_set_by.nmusic][0] = mode & 7;
+		g_set_by.music[g_set_by.nmusic++][1] = word(2);
+	} else if (mode == 0xA0 || mode == 0xA1) {
+		g_set_by.volume = word(2);
+	}
+}
 
 /*
  * A wait of ticks (0x1C, 0x6F): it yields each frame until they have
@@ -1261,15 +1462,15 @@ static void op_table_call(void)
 }
 
 /*
- * One opcode: 1 to go on, 0 when the script waits (for the player, the
- * server, or the next frame)
+ * Only 0x21 ends an event in the PC client; 0x00 ends one script. A zone
+ * script that ends having shown nothing waits for a narrating part that
+ * holds the 0x21, as an opening's does. One stuck on things not done here
+ * is left after ENDER_TICKS of showing nothing.
  */
-/*
- * Only 0x21 ends an event in the PC client; 0x00 ends one script. A
- * script that ends with 0x00 waits for the part that holds the 0x21.
- */
-static int ender_running(void)
+static int ender_waited(void)
 {
+	if (!g_ev.zone_main || g_ev.shown || g_ev.quiet > ENDER_TICKS)
+		return 0;
 	for (int k = 0; k < g_nsides; ++k)
 		for (int j = 0; j < SLOTS; ++j)
 			if (g_side[k].slot[j].priority != IDLE_SLOT &&
@@ -1277,6 +1478,11 @@ static int ender_running(void)
 				return 1;
 	return 0;
 }
+
+/*
+ * One opcode: 1 to go on, 0 when the script waits (for the player, the
+ * server, or the next frame)
+ */
 
 static int step(void)
 {
@@ -1298,7 +1504,7 @@ static int step(void)
 	}
 	switch (op) {
 	case 0x00:
-		if (ender_running())
+		if (ender_waited())
 			return 0;
 		/* fall through */
 	case 0x21:
@@ -1496,6 +1702,7 @@ static int step(void)
 			g_ev.cut_file[g_ev.ncuts] = word(1);
 			memcpy(g_ev.cut_name[g_ev.ncuts++], &name, 4);
 		}
+		note_shown();
 		cut_ended((const char *)&name);
 		if (g_ev.nplaying < CUTS)
 			memcpy(g_ev.playing[g_ev.nplaying++], &name, 4);
@@ -1654,9 +1861,91 @@ static int step(void)
 	case 0x1F:
 	case 0x31:
 	case 0x5A:
-		/* mode 0 gives the place; mode 1 walks there, done here */
-		if (code8(1) == 0)
-			mark(g_ev.actor, word(2), word(4), word(6), 0, 0, 1);
+		/* mode 0 gives the place, mode 1 walks there */
+		if (code8(1) == 0) {
+			g_ev.goal[0] = word(2);
+			g_ev.goal[1] = word(4);
+			g_ev.goal[2] = word(6);
+			g_ev.goal_ticks = op == 0x31 ? (float)word(8) * MILLI :
+						       0.0f;
+			g_ev.has_goal = 1;
+			g_ev.move_left = 0.0f;
+		} else if (code8(1) == 1 && g_ev.has_goal) {
+			if (!walk_on())
+				return 0;
+			g_ev.has_goal = 0;
+		}
+		break;
+	case 0x32:
+		set_speed(g_ev.actor, (float)word(1) * 0.1f);
+		break;
+	case 0x99:
+		if (!wait_until(!ev_actor_busy(actor(code32(1))), BUSY_TICKS))
+			return 0;
+		break;
+	case 0x9B:
+		if (!wait_until(!ev_actor_busy(g_ev.actor), BUSY_TICKS))
+			return 0;
+		break;
+	case 0x80: {
+		/* until the actor at +1 is here */
+		uint32_t who = actor(code32(1));
+		float at[3], yaw;
+
+		if (!wait_until(ev_actor_at(who, at, &yaw), LOAD_TICKS))
+			return 0;
+		break;
+	}
+	case 0x18:
+		set_word(1, (int32_t)(atan2(-(double)word(3), (double)word(5)) *
+				      4096.0 * 0.31831926));
+		break;
+	case 0x57:
+		/* the word at +1 counts on by the frame's ticks */
+		set_word(1, word(1) + (int32_t)(g_ticks + 0.5f));
+		break;
+	case 0x64: {
+		float x = (float)(word(7) - word(3));
+		float z = (float)(word(9) - word(5));
+
+		set_word(1, (int32_t)sqrtf(x * x + z * z));
+		break;
+	}
+	case 0x65:
+		set_word(1, apart(actor(code32(3)), actor(code32(7))));
+		break;
+	case 0x77:
+		/* the event's hour and weather; 255 leaves either as it is */
+		if (word(1) != 255)
+			g_set_by.hour = word(1);
+		if (word(3) != 255)
+			g_set_by.weather = word(3);
+		break;
+	case 0x78:
+		g_set_by.hour = g_set_by.weather = -1;
+		break;
+	case 0xC9:
+		g_set_by.hour = -1;
+		break;
+	case 0x5C:
+		op_music();
+		break;
+	case 0x5D:
+		g_set_by.volume = word(1);
+		break;
+	case 0x4C:
+	case 0x4D:
+		queue_door(g_ev.actor, op == 0x4C ? 8 : 9);
+		break;
+	case 0x5E:
+		queue_stop(g_ev.actor);
+		break;
+	case 0x6B:
+		queue_stop(actor(code32(5)));
+		break;
+	case 0x67:
+	case 0x68:
+		g_set_by.hud = op == 0x67;
 		break;
 	default:
 		break;
@@ -1841,6 +2130,9 @@ struct frame {
 	int ncalls, req;
 	float wait;
 	int32_t local[LOCALS];
+	int has_goal;
+	int32_t goal[3];
+	float goal_ticks, move_at[3], move_left;
 };
 
 static void frame_save(struct frame *f)
@@ -1857,6 +2149,11 @@ static void frame_save(struct frame *f)
 	f->req = g_ev.req;
 	f->wait = g_ev.wait;
 	memcpy(f->local, g_ev.local, sizeof(f->local));
+	f->has_goal = g_ev.has_goal;
+	memcpy(f->goal, g_ev.goal, sizeof(f->goal));
+	f->goal_ticks = g_ev.goal_ticks;
+	memcpy(f->move_at, g_ev.move_at, sizeof(f->move_at));
+	f->move_left = g_ev.move_left;
 }
 
 static void frame_load(const struct frame *f)
@@ -1873,6 +2170,11 @@ static void frame_load(const struct frame *f)
 	g_ev.req = f->req;
 	g_ev.wait = f->wait;
 	memcpy(g_ev.local, f->local, sizeof(g_ev.local));
+	g_ev.has_goal = f->has_goal;
+	memcpy(g_ev.goal, f->goal, sizeof(g_ev.goal));
+	g_ev.goal_ticks = f->goal_ticks;
+	memcpy(g_ev.move_at, f->move_at, sizeof(g_ev.move_at));
+	g_ev.move_left = f->move_left;
 }
 
 /* each side's most urgent entry, run until it yields */
@@ -1902,6 +2204,11 @@ static void run_sides(void)
 		f.req = e->req;
 		f.wait = e->wait;
 		memcpy(f.local, s->local, sizeof(f.local));
+		f.has_goal = e->has_goal;
+		memcpy(f.goal, e->goal, sizeof(f.goal));
+		f.goal_ticks = e->goal_ticks;
+		memcpy(f.move_at, e->move_at, sizeof(f.move_at));
+		f.move_left = e->move_left;
 		frame_load(&f);
 		g_in_side = s;
 		for (int i = 0; i < OPS_A_FRAME && g_ev.state != EV_OFF; ++i)
@@ -1914,6 +2221,11 @@ static void run_sides(void)
 		e->req = g_ev.req;
 		e->wait = g_ev.wait;
 		memcpy(s->local, g_ev.local, sizeof(s->local));
+		e->has_goal = g_ev.has_goal;
+		memcpy(e->goal, g_ev.goal, sizeof(e->goal));
+		e->goal_ticks = g_ev.goal_ticks;
+		memcpy(e->move_at, g_ev.move_at, sizeof(e->move_at));
+		e->move_left = g_ev.move_left;
 		/* the entry ended (0x00, 0x21): free again */
 		if (e->ncalls < 0)
 			e->priority = IDLE_SLOT;
@@ -2079,14 +2391,15 @@ static int find_set(uint32_t npc, uint16_t id)
 
 /*
  * The entry of the block's part in event id, -1 when it has none. ends is
- * set when that entry has a 0x21, which ends the event.
+ * set when that entry narrates (0x48, 0x49) and has the 0x21 that ends the
+ * event.
  */
 static int part_of(const uint8_t *b, uint16_t id, int *ends)
 {
 	uint32_t events = rd32(b + 4), k, at, end;
 	const uint8_t *starts = b + 8, *consts, *code = g_ev.code;
 	uint32_t size = g_ev.code_size, pc = g_ev.pc;
-	int len;
+	int len, narrates = 0, has_end = 0;
 
 	for (k = 0; k < events && k < 256; ++k)
 		if ((starts[2 * (events + k)] | starts[2 * (events + k) + 1]
@@ -2105,13 +2418,14 @@ static int part_of(const uint8_t *b, uint16_t id, int *ends)
 		if (o > at && o < end)
 			end = o;
 	}
-	*ends = 0;
-	for (g_ev.pc = at; !*ends && g_ev.pc < end; g_ev.pc += (uint32_t)len) {
+	for (g_ev.pc = at; g_ev.pc < end; g_ev.pc += (uint32_t)len) {
 		len = length();
 		if (!len)
 			break;
-		*ends = code8(0) == 0x21;
+		has_end |= code8(0) == 0x21;
+		narrates |= code8(0) == 0x48 || code8(0) == 0x49;
 	}
+	*ends = has_end && narrates;
 	g_ev.code = code;
 	g_ev.code_size = size;
 	g_ev.pc = pc;
@@ -2162,6 +2476,8 @@ int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 	free_sides();
 	memset(&g_ev, 0, sizeof(g_ev));
 	g_ev.wait = -1.0f;
+	memset(&g_set_by, 0, sizeof(g_set_by));
+	g_set_by.hour = g_set_by.weather = g_set_by.volume = -1;
 	if (!g_evt)
 		return 0;
 	g_ev.npc = npc;
@@ -2174,6 +2490,7 @@ int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 	for (int i = 0; i < 8; ++i)
 		g_zone_w[2 + i] = num[i];
 	g_ev.state = EV_RUN;
+	g_ev.zone_main = rd32(g_ev.block) == ZONE_ACTOR;
 	start_parts(id);
 	return 1;
 }
@@ -2183,6 +2500,8 @@ int ev_run(float dt)
 	if (g_ev.state == EV_OFF)
 		return EV_OFF;
 	g_ticks = dt * TICKS;
+	if (g_ev.state == EV_RUN && !g_ev.nplaying)
+		g_ev.quiet += g_ticks;
 	if (g_ev.waiting && ++g_ev.wait_frames > SERVER_FRAMES)
 		g_ev.waiting = 0;
 	for (int i = 0; i < OPS_A_FRAME && g_ev.state != EV_OFF; ++i)
@@ -2198,6 +2517,61 @@ void ev_abort(void)
 		return;
 	g_zone_w[0] = 254;
 	finish_as(CANCELLED);
+}
+
+int ev_hour(void)
+{
+	return g_ev.state == EV_OFF ? -1 : g_set_by.hour;
+}
+
+int ev_weather(void)
+{
+	return g_ev.state == EV_OFF ? -1 : g_set_by.weather;
+}
+
+int ev_volume(void)
+{
+	return g_ev.state == EV_OFF ? -1 : g_set_by.volume;
+}
+
+int ev_hud_hidden(void)
+{
+	return g_ev.state != EV_OFF && g_set_by.hud;
+}
+
+int ev_music(int *slot, int *song)
+{
+	if (!g_set_by.nmusic)
+		return 0;
+	*slot = g_set_by.music[0][0];
+	*song = g_set_by.music[0][1];
+	--g_set_by.nmusic;
+	memmove(g_set_by.music[0], g_set_by.music[1],
+		sizeof(g_set_by.music[0]) * (size_t)g_set_by.nmusic);
+	return 1;
+}
+
+int ev_door(uint32_t *who, int *status)
+{
+	if (!g_set_by.ndoors)
+		return 0;
+	*who = g_set_by.door[0][0];
+	*status = (int)g_set_by.door[0][1];
+	--g_set_by.ndoors;
+	memmove(g_set_by.door[0], g_set_by.door[1],
+		sizeof(g_set_by.door[0]) * (size_t)g_set_by.ndoors);
+	return 1;
+}
+
+int ev_stop(uint32_t *who)
+{
+	if (!g_set_by.nstops)
+		return 0;
+	*who = g_set_by.stop[0];
+	--g_set_by.nstops;
+	memmove(g_set_by.stop, g_set_by.stop + 1,
+		sizeof(g_set_by.stop[0]) * (size_t)g_set_by.nstops);
+	return 1;
 }
 
 int ev_mark(struct ev_mark *m)

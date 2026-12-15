@@ -1464,6 +1464,88 @@ static void event_hides(int running)
 	g_self_hidden = 0;
 }
 
+float ev_actor_speed(uint32_t who)
+{
+	if (who == g_zone.login->character)
+		return g_me_speed / 10.0f;
+	for (int i = 0; i < XI_ENTITIES; ++i)
+		if (g_zone.entity[i].seen && g_zone.entity[i].id == who)
+			return g_zone.entity[i].speed / 10.0f;
+	return 0.0f;
+}
+
+/* the Config page's loudness, music and effects */
+static int g_music_level = 10, g_effect_level = 10; /* 0 to 10 */
+
+/*
+ * The doors a script opens or shuts (ev_door()) stay so while its event
+ * runs, then go back to what the server says.
+ */
+#define EVENT_DOORS 8
+static struct {
+	u32 who;
+	u8 status, was;
+} g_event_door[EVENT_DOORS];
+static int g_nevent_doors;
+
+static struct xi_entity *entity_of(u32 id)
+{
+	for (int i = 0; i < XI_ENTITIES; ++i)
+		if (g_zone.entity[i].seen && g_zone.entity[i].id == id)
+			return &g_zone.entity[i];
+	return NULL;
+}
+
+static void event_doors(int running)
+{
+	u32 who;
+	int status;
+
+	while (ev_door(&who, &status)) {
+		struct xi_entity *e = entity_of(who);
+		int k;
+
+		for (k = 0; k < g_nevent_doors && g_event_door[k].who != who;
+		     ++k)
+			;
+		if (!e || k == EVENT_DOORS)
+			continue;
+		if (k == g_nevent_doors) {
+			++g_nevent_doors;
+			g_event_door[k].who = who;
+			g_event_door[k].was = e->status;
+		}
+		g_event_door[k].status = (u8)status;
+	}
+	for (int k = 0; k < g_nevent_doors; ++k) {
+		struct xi_entity *e = entity_of(g_event_door[k].who);
+
+		if (e)
+			e->status = running ? g_event_door[k].status :
+					      g_event_door[k].was;
+	}
+	if (!running)
+		g_nevent_doors = 0;
+}
+
+/* a script's music and volume (0x5C, 0x5D), the volume until it ends */
+static void event_music(void)
+{
+	static int at = -1;
+	int slot, song, volume = ev_volume();
+
+	while (ev_music(&slot, &song))
+		if (slot >= 0 && slot < (int)ARRAY_SIZE(g_zone.music))
+			g_zone.music[slot] = (u16)song;
+	volume = volume > 127 ? 127 : volume;
+	if (volume == at)
+		return;
+	at = volume;
+	audio_volume(g_music_level / 10.0f *
+			     (volume < 0 ? 1.0f : volume / 127.0f),
+		     g_effect_level / 10.0f);
+}
+
 static void turn_actor(u32 who, float yaw)
 {
 	if (who == g_zone.login->character) {
@@ -1492,6 +1574,10 @@ static int event_camera(float dt)
 		xi_zone_entity(&g_zone, who);
 	keep_marks(ev_state() != EV_OFF);
 	event_hides(ev_state() != EV_OFF);
+	event_doors(ev_state() != EV_OFF);
+	event_music();
+	while (ev_stop(&who))
+		gear_still(who);
 	fade_step(dt, ev_state() != EV_OFF);
 	if (ev_state() == EV_OFF)
 		g_in_cutscene = 0;
@@ -4456,8 +4542,11 @@ static double vana_now(void)
 }
 
 /* Vana'diel's hour, 0 to 24: an hour is 144 Earth seconds from its epoch */
+/* the hour of the world's light: an event's own, else the clock's */
 static float vana_hour(void)
 {
+	if (ev_hour() >= 0)
+		return (float)(ev_hour() % 24);
 	return (float)fmod(vana_now() / 144.0, 24.0);
 }
 
@@ -4507,9 +4596,10 @@ static const char *const g_weather_folder[] = {
 /* the zone's weather folder, or fine weather's when it has none */
 static const char *weather_folder(void)
 {
-	return g_zone.weather < ARRAY_SIZE(g_weather_folder) ?
-		       g_weather_folder[g_zone.weather] :
-		       "fine";
+	int w = ev_weather() >= 0 ? ev_weather() : g_zone.weather;
+
+	return (u32)w < ARRAY_SIZE(g_weather_folder) ? g_weather_folder[w] :
+						       "fine";
 }
 
 static int sky_now(unsigned int c[SKY_COLOURS], float h[SKY_COLOURS])
@@ -7743,8 +7833,9 @@ static int place_actor(const struct ev_mark *m)
 		g_me[2] = m->pos[2];
 		if (m->turns)
 			g_me_yaw = m->yaw;
-		log_line("mark us at %.1f %.1f %.1f\n", m->pos[0], m->pos[1],
-			 m->pos[2]);
+		if (!m->walks)
+			log_line("mark us at %.1f %.1f %.1f\n", m->pos[0],
+				 m->pos[1], m->pos[2]);
 		return 1;
 	}
 	if (i < 0)
@@ -7760,15 +7851,20 @@ static int place_actor(const struct ev_mark *m)
 		g_marked[k].i = i;
 		memcpy(g_marked[k].was, g_zone.entity[i].pos, 12);
 		g_marked[k].was_yaw = g_zone.entity[i].yaw;
+		g_marked[k].turns = 0;
 	}
 	memcpy(g_marked[k].pos, m->pos, 12);
-	g_marked[k].yaw = m->yaw;
-	g_marked[k].turns = m->turns;
+	/* a walk's end keeps the way the walk faced */
+	if (m->turns || !m->walks) {
+		g_marked[k].yaw = m->yaw;
+		g_marked[k].turns = m->turns;
+	}
 	/* put there at once, not walked: the next glide() snaps */
 	if (!m->walks)
 		g_shown_ok[i] = 0;
-	log_line("mark %lu at %.1f %.1f %.1f%s\n", (unsigned long)m->who,
-		 m->pos[0], m->pos[1], m->pos[2], m->walks ? ", walking" : "");
+	if (!m->walks)
+		log_line("mark %lu at %.1f %.1f %.1f\n", (unsigned long)m->who,
+			 m->pos[0], m->pos[1], m->pos[2]);
 	return 1;
 }
 
@@ -13337,7 +13433,6 @@ static int g_config_tab;
 static const float g_far_steps[] = { 60, 120, 180, 240, 320, 400 };
 static const float g_lod_steps[] = { 16, 32, 64, 128, 256 };
 static const float g_char_far_steps[] = { 30, 50, 80, 120 };
-static int g_music_level = 10, g_effect_level = 10; /* 0 to 10 */
 /* seconds before the top screen's text moves on by itself, 0 never */
 static const int g_text_steps[] = { 0, 2, 3, 5, 8, 12 };
 static int g_npc_text_s, g_player_text_s;
@@ -27708,7 +27803,7 @@ static void hud(void)
 	ui_screen(UI_TOP);
 	ui_clear();
 	fade_draw();
-	if (!g_in_cutscene) {
+	if (!g_in_cutscene && !ev_hud_hidden()) {
 		tag_cursors();
 		chr_pins_draw();
 	}
@@ -27718,7 +27813,7 @@ static void hud(void)
 		ui_screen(UI_BOTTOM);
 		return;
 	}
-	if (g_in_cutscene) {
+	if (g_in_cutscene || ev_hud_hidden()) {
 		ui_screen(UI_BOTTOM);
 		return;
 	}

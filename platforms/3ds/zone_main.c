@@ -28650,8 +28650,9 @@ static void sv_write(void)
  * servers hold the file once they run, so these rows exist only before.
  */
 #define SV_CHARS 8
+#define SV_ALL_JOBS 0x7ffffe
 struct sv_char {
-	int id, job, level;
+	int id, job, level, jobs;
 	long gil;
 	char name[16];
 };
@@ -28659,14 +28660,24 @@ static struct sv_char g_svc[SV_CHARS];
 static int g_sv_nchars, g_sv_char, g_sv_ah, g_sv_ah_ask;
 static const long g_sv_gils[] = { 0, 1000, 10000, 100000, 1000000, 9999999 };
 static const int g_sv_levels[] = { 1, 10, 20, 30, 40, 50, 60, 75, 99 };
-enum { SV_CHAR, SV_GIL, SV_LEVEL, SV_AH, SV_DB_ROWS };
+static const struct {
+	int id;
+	const char *name;
+} g_sv_items[] = {
+	{ 4116, "Hi-Potion" },	  { 4132, "Hi-Ether" },
+	{ 4145, "Elixir" },	  { 4155, "Remedy" },
+	{ 4172, "Reraiser" },	  { 4181, "Instant Warp" },
+	{ 4096, "Fire Crystal" }, { 1514, "Chocobo Ticket" },
+};
+static int g_sv_item;
+enum { SV_CHAR, SV_GIL, SV_LEVEL, SV_JOBS, SV_ITEM, SV_AH, SV_DB_ROWS };
 
 static int sv_got(void *user, int n, char **v, char **names)
 {
 	struct sv_char *c;
 
 	(void)names;
-	if (n < 5 || g_sv_nchars >= SV_CHARS)
+	if (n < 6 || g_sv_nchars >= SV_CHARS)
 		return 0;
 	c = &g_svc[g_sv_nchars++];
 	c->id = atoi(v[0] ? v[0] : "0");
@@ -28674,6 +28685,7 @@ static int sv_got(void *user, int n, char **v, char **names)
 	c->gil = atol(v[2] ? v[2] : "0");
 	c->job = atoi(v[3] ? v[3] : "0");
 	c->level = atoi(v[4] ? v[4] : "0");
+	c->jobs = atoi(v[5] ? v[5] : "0");
 	return 0;
 }
 
@@ -28698,14 +28710,16 @@ static void sql_add(char *q, size_t n, const char *fmt, ...)
 
 static void sv_db_read(void)
 {
-	char q[320] = "";
+	char q[400] = "";
 
 	g_sv_nchars = g_sv_ah = g_sv_ah_ask = 0;
 	sql_add(q, sizeof(q), "SELECT c.charid, c.charname, ");
 	sql_add(q, sizeof(q), "COALESCE((SELECT quantity FROM char_inventory ");
 	sql_add(q, sizeof(q),
 		"i WHERE i.charid = c.charid AND i.location = 0 ");
-	sql_add(q, sizeof(q), "AND i.itemId = 65535), 0), s.mjob, s.mlvl ");
+	sql_add(q, sizeof(q), "AND i.itemId = 65535), 0), s.mjob, s.mlvl, ");
+	sql_add(q, sizeof(q), "(SELECT unlocked FROM char_jobs j ");
+	sql_add(q, sizeof(q), "WHERE j.charid = c.charid) ");
 	sql_add(q, sizeof(q), "FROM chars c JOIN char_stats s ");
 	sql_add(q, sizeof(q), "ON s.charid = c.charid ORDER BY c.charid ");
 	sql_add(q, sizeof(q), "LIMIT 8");
@@ -28753,6 +28767,44 @@ static void sv_level_set(struct sv_char *c, int level)
 		c->level = level;
 }
 
+/* every job on, each at level 1 or more */
+static void sv_jobs_set(struct sv_char *c)
+{
+	char q[700] = "";
+
+	sql_add(q, sizeof(q), "UPDATE char_jobs SET unlocked = %d",
+		SV_ALL_JOBS);
+	for (int j = 1; j <= 22; ++j) {
+		const char *n = g_jobs[j];
+
+		sql_add(q, sizeof(q), ", %c%c%c = MAX(%c%c%c, 1)",
+			tolower(n[0]), tolower(n[1]), tolower(n[2]),
+			tolower(n[0]), tolower(n[1]), tolower(n[2]));
+	}
+	sql_add(q, sizeof(q), " WHERE charid = %d", c->id);
+	if (local_sql(q, NULL, NULL))
+		c->jobs = SV_ALL_JOBS;
+}
+
+/* one stack of the item in the first free inventory slot */
+static int sv_item_give(const struct sv_char *c, int item)
+{
+	char q[800] = "";
+
+	sql_add(q, sizeof(q), "INSERT INTO char_inventory ");
+	sql_add(q, sizeof(q), "(charid, location, slot, itemId, quantity) ");
+	sql_add(q, sizeof(q), "SELECT %d, 0, (WITH RECURSIVE n(s) AS ", c->id);
+	sql_add(q, sizeof(q), "(SELECT 1 UNION ALL SELECT s + 1 FROM n ");
+	sql_add(q, sizeof(q), "WHERE s < 80) SELECT MIN(s) FROM n WHERE s ");
+	sql_add(q, sizeof(q), "NOT IN (SELECT slot FROM char_inventory ");
+	sql_add(q, sizeof(q), "WHERE charid = %d AND location = 0) ", c->id);
+	sql_add(q, sizeof(q), "AND s <= (SELECT inventory FROM char_storage ");
+	sql_add(q, sizeof(q), "WHERE charid = %d)), %d, ", c->id, item);
+	sql_add(q, sizeof(q), "MAX(1, (SELECT stackSize FROM item_basic ");
+	sql_add(q, sizeof(q), "WHERE itemid = %d))", item);
+	return local_sql(q, NULL, NULL);
+}
+
 /* the step of table after (dir 1) or before (-1) v, kept in range */
 static int sv_step_of(const long *table, int n, long v, int dir)
 {
@@ -28785,6 +28837,18 @@ static void sv_db_row(int k, struct row *r)
 		snprintf(r->left, sizeof(r->left), "  Level of the job");
 		snprintf(r->right, sizeof(r->right), "%s %d", job_name(c->job),
 			 c->level);
+		break;
+	case SV_JOBS:
+		snprintf(r->left, sizeof(r->left), "  Jobs");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 (c->jobs & SV_ALL_JOBS) == SV_ALL_JOBS ?
+				 "all unlocked" :
+				 "A: unlock all");
+		break;
+	case SV_ITEM:
+		snprintf(r->left, sizeof(r->left), "  Give item");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_sv_items[g_sv_item].name);
 		break;
 	default:
 		snprintf(r->left, sizeof(r->left), "Auction house");
@@ -30404,6 +30468,17 @@ static void title_server_db(u32 down, int row)
 		sv_level_set(c,
 			     (int)levels[sv_step_of(levels, ARRAY_SIZE(levels),
 						    c->level, dir)]);
+	} else if (row == SV_JOBS && down & KEY_A) {
+		sv_jobs_set(c);
+	} else if (row == SV_ITEM && dir) {
+		g_sv_item = (g_sv_item + (int)ARRAY_SIZE(g_sv_items) + dir) %
+			    (int)ARRAY_SIZE(g_sv_items);
+		return;
+	} else if (row == SV_ITEM && down & KEY_A) {
+		g_title_good = sv_item_give(c, g_sv_items[g_sv_item].id);
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 g_title_good ? "Item added." : "No room in the bag.");
+		return;
 	} else if (row == SV_AH && down & KEY_A) {
 		if (!g_sv_ah_ask) {
 			g_sv_ah_ask = 1;

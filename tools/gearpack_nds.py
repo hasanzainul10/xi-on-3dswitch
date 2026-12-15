@@ -233,6 +233,10 @@ def draw(job):
         for h in views.ch.hides.get(xifiles.SLOTS[slot], []):
             for c in gearsprites_nds.char3ds.HIDES.get(h, ()):
                 hides |= 1 << c
+    # The client reads a piece of class 2 as a seat, so a gear layer of
+    # that class is not stored.
+    parts = [({c: v for c, v in layers.items() if c != mount_nds.SEAT_CLASS},
+              eyes, count) for layers, eyes, count in parts]
     return job, pack(args, parts, heads, hides, slot == FACE)
 
 

@@ -559,11 +559,13 @@ static struct gear_look *our_look(const struct xi_zone *z,
 
 		if (memcmp(&was, look, sizeof(was))) {
 			was = *look;
-			log_line("our look: %d %x %x %x %x %x %x %x %x\n",
-				 look->race, look->face, look->armour[0],
-				 look->armour[1], look->armour[2],
-				 look->armour[3], look->armour[4],
-				 look->weapon[0], look->weapon[1]);
+			log_line(
+				"our look: %d %x %x %x %x %x %x %x %x s%d m%d\n",
+				look->race, look->face, look->armour[0],
+				look->armour[1], look->armour[2],
+				look->armour[3], look->armour[4],
+				look->weapon[0], look->weapon[1], z->status,
+				z->mount);
 		}
 	}
 	return look;

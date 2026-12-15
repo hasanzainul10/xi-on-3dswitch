@@ -169,10 +169,14 @@ def pieces(mesh):
     return out
 
 
-def model(data, keys):
-    """An item's model, as furniture.pak has it, or None."""
-    found = [(at, size) for at, _, typ, size in xidat.chunks(data)
-             if typ == MESH_TYPE]
+def model(data, keys, name=None):
+    """An item's model, as furniture.pak has it, or None.
+
+    The file's first mesh, or the one of that four-letter name.
+    """
+    found = [(at, size) for at, chunk, typ, size in xidat.chunks(data)
+             if typ == MESH_TYPE and
+             (name is None or chunk.rstrip('\0') == name)]
     if not found:
         return None
     at, size = found[0]

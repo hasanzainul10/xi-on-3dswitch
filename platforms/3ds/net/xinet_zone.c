@@ -444,6 +444,8 @@ static void read_npc(struct xi_zone *z, const uint8_t *m, size_t n)
 	if ((sub == 3 || sub == 4) && n >= 0x40) {
 		e->trip_from = rd32(m + 0x38);
 		e->trip_secs = m[0x3C];
+		if (sub == 4 && rd32(m + 0x34) < 0xFFFF)
+			e->ship = (uint16_t)(rd32(m + 0x34) + 1);
 	}
 	if (!(flags & 0x10) && e->kind != XI_NONE &&
 	    !(e->kind == XI_MODEL && !e->model))

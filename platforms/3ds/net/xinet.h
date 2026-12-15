@@ -171,6 +171,11 @@ struct xi_entity {
 	 */
 	uint32_t trip_from;
 	uint8_t trip_secs;
+	/*
+	 * a ship (SubKind 4): its number, which 0x00E sends as its name
+	 * (tools/ships3ds.py), plus one; 0 for none
+	 */
+	uint16_t ship;
 };
 
 /*

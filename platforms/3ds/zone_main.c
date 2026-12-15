@@ -71,6 +71,7 @@
 #include "tabslots.h"
 #include "strip.h"
 #include "notice.h"
+#include "ship.h"
 #include "way.h"
 #include "waygrid.h"
 #include "perf.h"
@@ -3793,7 +3794,8 @@ static void draw_flocks(const C3D_Mtx *view, u32 *tris)
  */
 #define FURN_PAK DATA_FILE("furniture.pak")
 #define FURN_MODELS 48
-#define FURN_TEXTURES 8
+/* a ship's hull, read as furniture is, has up to 24 */
+#define FURN_TEXTURES 24
 #define FURN_CELL 0.6f
 #define FURN_LEVEL 0.1f
 #define FURN_WALL 1
@@ -4086,6 +4088,194 @@ static void draw_furniture(const C3D_Mtx *view, u32 *tris)
 							     NULL,
 					  tris);
 			}
+		}
+	}
+}
+
+/*
+ * The airships and ferries (tools/ships3ds.py's ships.pak): a ship
+ * entity's number picks its model and routes, and its status the route,
+ * which ship.c follows. The route starts with the entity's trip; a ship
+ * seen less than SHIP_CATCH_UP seconds into it starts when it is seen,
+ * as in the PC client (0x100c4480). The models stay until the zone
+ * changes, as the GPU may be drawing them.
+ */
+#define SHIP_PAK DATA_FILE("ships.pak")
+#define SHIP_MODELS 2
+#define SHIP_RUNS 8
+#define SHIP_CATCH_UP 10.0
+/* how far a hull reaches from its middle */
+#define SHIP_REACH 40.0f
+static struct {
+	int tried;
+	u32 n;
+	u32 *index; /* where each ship starts and its size */
+} g_ship_pak;
+static struct ship_model {
+	u16 number;
+	u8 *blob;
+	struct ship_route route;
+	struct furn_model model;
+} g_ship[SHIP_MODELS];
+static u32 g_nships;
+/* when the route of each ship entity in view started */
+static struct ship_run {
+	int used;
+	u16 index;
+	u8 status;
+	u32 trip;
+	double from;
+} g_ship_run[SHIP_RUNS];
+
+static void ships_free(void)
+{
+	for (u32 i = 0; i < g_nships; ++i) {
+		struct furn_model *m = &g_ship[i].model;
+
+		for (u32 t = 0; t < m->ntex; ++t)
+			C3D_TexDelete(&m->tex[t]);
+		free(m->batch);
+		linearFree(m->geo);
+		free(g_ship[i].blob);
+	}
+	memset(g_ship, 0, sizeof(g_ship));
+	memset(g_ship_run, 0, sizeof(g_ship_run));
+	g_nships = 0;
+}
+
+static int ships_open(void)
+{
+	FILE *f;
+	u32 n[3];
+
+	if (g_ship_pak.tried)
+		return g_ship_pak.index != NULL;
+	g_ship_pak.tried = 1;
+	f = fopen(SHIP_PAK, "rb");
+	if (!f)
+		return 0;
+	if (fread(n, 4, 3, f) != 3 || memcmp(n, "XS3S0001", 8) || !n[2] ||
+	    n[2] > 0x100) {
+		fclose(f);
+		return 0;
+	}
+	g_ship_pak.index = malloc(8 * n[2]);
+	if (!g_ship_pak.index || fread(g_ship_pak.index, 8, n[2], f) != n[2]) {
+		free(g_ship_pak.index);
+		g_ship_pak.index = NULL;
+		fclose(f);
+		return 0;
+	}
+	fclose(f);
+	g_ship_pak.n = n[2];
+	log_line("ships: %lu\n", (unsigned long)n[2]);
+	return 1;
+}
+
+/* a ship's model and routes, read the first time; NULL for none */
+static struct ship_model *ship_model(u16 number)
+{
+	struct ship_model *s;
+	u32 at, size, used = 0;
+	FILE *f;
+	int ok;
+
+	for (u32 i = 0; i < g_nships; ++i)
+		if (g_ship[i].number == number)
+			return g_ship[i].model.nbatch ? &g_ship[i] : NULL;
+	if (g_nships == SHIP_MODELS || !ships_open() || number >= g_ship_pak.n)
+		return NULL;
+	s = &g_ship[g_nships++];
+	s->number = number;
+	at = g_ship_pak.index[2 * number];
+	size = g_ship_pak.index[2 * number + 1];
+	if (!size)
+		return NULL;
+	s->blob = malloc(size);
+	f = fopen(SHIP_PAK, "rb");
+	ok = s->blob && f && !fseek(f, (long)at, SEEK_SET) &&
+	     fread(s->blob, 1, size, f) == size &&
+	     (used = ship_read(&s->route, s->blob, size)) != 0 &&
+	     furn_read(&s->model, s->blob + used, size - used);
+	if (f)
+		fclose(f);
+	if (!ok) {
+		log_line("ships: ship %u not read\n", number);
+		s->model.nbatch = 0;
+		return NULL;
+	}
+	log_line("ships: ship %u, %lu batches\n", number,
+		 (unsigned long)s->model.nbatch);
+	return s;
+}
+
+/* how many ticks into its route entity i is */
+static float ship_tick(int i, const struct xi_entity *e, double now)
+{
+	struct ship_run *r = &g_ship_run[0];
+
+	for (int k = 0; k < SHIP_RUNS; ++k) {
+		if (g_ship_run[k].used && g_ship_run[k].index == i) {
+			r = &g_ship_run[k];
+			break;
+		}
+		if (!g_ship_run[k].used && r->used)
+			r = &g_ship_run[k];
+	}
+	if (!r->used || r->index != i || r->status != e->status ||
+	    r->trip != e->trip_from) {
+		r->used = 1;
+		r->index = (u16)i;
+		r->status = e->status;
+		r->trip = e->trip_from;
+		r->from = e->trip_from && now - e->trip_from >= SHIP_CATCH_UP ?
+				  (double)e->trip_from :
+				  now;
+	}
+	return (float)((now - r->from) * SHIP_TICKS_PER_SECOND);
+}
+
+static double vana_now(void);
+
+static void draw_ships(const C3D_Mtx *view, u32 *tris)
+{
+	double now = vana_now();
+
+	for (int i = 0; i < XI_ENTITIES; ++i) {
+		const struct xi_entity *e = &g_zone.entity[i];
+		float pos[3], heading = e->yaw, tilt = 0.0f, dx, dz;
+		int seq = e->status - SHIP_FIRST_STATUS, turned;
+		struct ship_model *s;
+		C3D_Mtx mv = *view;
+
+		if (!e->seen || !e->ship || seq < 0 || seq >= SHIP_SCHEDULES)
+			continue;
+		s = ship_model(e->ship - 1);
+		if (!s || !ship_pose(&s->route, seq, ship_tick(i, e, now), pos,
+				     &heading, &tilt, &turned))
+			continue;
+		dx = pos[0] - g_pos[0];
+		dz = pos[2] - g_pos[2];
+		if (dx * dx + dz * dz >
+		    (g_far + SHIP_REACH) * (g_far + SHIP_REACH))
+			continue;
+		if (!(g_frame % 120))
+			log_line(
+				"SHIPDBG %d st %u trip %lu tick %.0f pos %.1f %.1f %.1f h %.2f t %.2f turned %d yaw %.2f\n",
+				i, e->status, (unsigned long)e->trip_from,
+				ship_tick(i, e, now), pos[0], pos[1], pos[2],
+				heading, tilt, turned, e->yaw);
+		Mtx_Translate(&mv, pos[0], pos[1], pos[2], true);
+		Mtx_RotateY(&mv, heading, true);
+		Mtx_RotateZ(&mv, tilt, true);
+		for (u32 b = 0; b < s->model.nbatch; ++b) {
+			const struct pack_batch *p = &s->model.batch[b];
+
+			draw_with(p, s->model.geo, &mv,
+				  p->tex < s->model.ntex ?
+					  &s->model.tex[p->tex] :
+					  NULL,
+				  tris);
 		}
 	}
 }
@@ -5698,6 +5888,8 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			draw_flocks(&view, tris);
 		if (!pass && g_zone.in_mog_house)
 			draw_furniture(&view, tris);
+		if (!pass && !g_zone.in_mog_house)
+			draw_ships(&view, tris);
 		if (pass) {
 			/* effects make their own light */
 			tint(NO_TINT);
@@ -8353,6 +8545,7 @@ static void zone_pack(u16 zone, u16 room)
 			loading_screen(zone);
 			gear_clear();
 			furn_free();
+			ships_free();
 			memset(g_player, 0, sizeof(g_player));
 			memset(g_ridden, 0, sizeof(g_ridden));
 			memset(g_rod, 0, sizeof(g_rod));
@@ -8391,6 +8584,7 @@ static void zone_pack(u16 zone, u16 room)
 	loading_screen(zone);
 	gear_clear();
 	furn_free();
+	ships_free();
 	memset(g_player, 0, sizeof(g_player));
 	memset(g_ridden, 0, sizeof(g_ridden));
 	memset(g_rod, 0, sizeof(g_rod));
@@ -30068,6 +30262,7 @@ static int back_to_title(void)
 	title_draw("");
 	gear_clear();
 	furn_free();
+	ships_free();
 	memset(g_player, 0, sizeof(g_player));
 	memset(g_ridden, 0, sizeof(g_ridden));
 	memset(g_rod, 0, sizeof(g_rod));

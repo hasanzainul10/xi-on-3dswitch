@@ -222,6 +222,7 @@ def zone(pack=None, chars=None, char=None):
                             ('platforms/3ds/qrscan.c', flags),
                             ('platforms/3ds/strip.c', flags),
                             ('platforms/3ds/notice.c', net_flags),
+                            ('platforms/3ds/ship.c', flags),
                             ('platforms/3ds/way.c', flags),
                             ('platforms/3ds/waygrid.c', flags),
                             ('platforms/3ds/datadir.c', flags),

@@ -58,6 +58,8 @@ import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 
 MAGIC = b'XS3S0002'
 ZONES = 300
+# areas only an event scene uses; their file is at 100 + the number
+SCENE_AREAS = (541,)
 LOOK = 0x2F
 FOLDER = 0x01
 END = 0x00
@@ -122,7 +124,16 @@ def records(data):
 
 
 def zone_file(files, zone):
-    return files.path(100 + zone if zone < 256 else 83800 + zone - 256)
+    """The zone's DAT: 83800 + zone - 256 from zone 256 on, else 100 + zone.
+
+    Some installs keep the later zones, and the scene-only areas (541),
+    at 100 + zone.
+    """
+    if zone >= 256:
+        path = files.path(83800 + zone - 256)
+        if path and os.path.exists(path):
+            return path
+    return files.path(100 + zone)
 
 
 SKY_IMAGES = ('suny_e01', 'fine_a01', 'moonshap', 'lf01')
@@ -216,7 +227,7 @@ def main():
     out = os.path.join(args.out, 'zones')
     os.makedirs(out, exist_ok=True)
     made = 0
-    for zone in args.zones or range(ZONES):
+    for zone in args.zones or [*range(ZONES), *SCENE_AREAS]:
         path = zone_file(files, zone)
         if not path or not os.path.exists(path):
             continue

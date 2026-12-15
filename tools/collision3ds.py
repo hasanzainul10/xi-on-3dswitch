@@ -66,6 +66,8 @@ CELL = 16.0
 UNIT = 32.0
 MAGIC = b'XC3C0002'
 ZONES = 300
+# areas only an event scene uses; their file is at 100 + the number
+SCENE_AREAS = (541,)
 # The Mog House rooms' files: 100 + the room for the towns' rooms
 ROOM_FILES = {room: 100 + room for room in
               (199, 214, 219, 256, 257, 258, 288, 289, 290, 291, 292)}
@@ -206,7 +208,16 @@ def write(path, tris):
 
 
 def zone_file(files, zone):
-    return files.path(100 + zone if zone < 256 else 83800 + zone - 256)
+    """The zone's DAT: 83800 + zone - 256 from zone 256 on, else 100 + zone.
+
+    Some installs keep the later zones, and the scene-only areas (541),
+    at 100 + zone.
+    """
+    if zone >= 256:
+        path = files.path(83800 + zone - 256)
+        if path and os.path.exists(path):
+            return path
+    return files.path(100 + zone)
 
 
 def main():
@@ -223,7 +234,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     total = 0
     todo = [(f'zone {z}', zone_file(files, z), f'{z}.col')
-            for z in args.zones or range(ZONES)]
+            for z in args.zones or [*range(ZONES), *SCENE_AREAS]]
     if not args.zones:
         todo += [(f'Mog House room {r}', files.path(f), f'mh{r}.col')
                  for r, f in sorted(ROOM_FILES.items())]

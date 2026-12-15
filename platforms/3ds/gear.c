@@ -266,7 +266,7 @@ static u32 g_ntex;
 
 static void *read_all(const char *path, size_t *size, int linear)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = io_fopen(path, "rb");
 	void *p;
 	long n;
 
@@ -378,6 +378,7 @@ enum { BATTLE_NONE, BATTLE_ASKED, BATTLE_READ, BATTLE_MADE };
 static u32 g_battle_state[BODIES + 1][256]; /* __atomic */
 static u8 *g_battle_file[BODIES + 1][256];
 static size_t g_battle_size[BODIES + 1][256];
+static u8 g_battle_tries[BODIES + 1][256];
 static LightEvent g_battle_event;
 static Thread g_battle_reader;
 static int g_battle_quit; /* __atomic */
@@ -660,6 +661,13 @@ static const struct race *load_battle(int race, int kind)
 		data_path(path, sizeof(path), "battle/%d/%d.xr", race, kind);
 		g_battle_file[race][kind] =
 			read_all(path, &g_battle_size[race][kind], 0);
+	}
+	/* a failed open may pass: the file is asked for again, 3 times */
+	if (!g_battle_file[race][kind] && g_battle_tries[race][kind] < 3) {
+		++g_battle_tries[race][kind];
+		__atomic_store_n(&g_battle_state[race][kind], BATTLE_NONE,
+				 __ATOMIC_RELEASE);
+		return NULL;
 	}
 	g_battle_state[race][kind] = BATTLE_MADE;
 	b = g_battle[race][kind] = calloc(1, sizeof(*b));

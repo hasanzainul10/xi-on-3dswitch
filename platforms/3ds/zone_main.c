@@ -264,7 +264,7 @@ static void cstick_read(circlePosition *cs)
 
 static void *read_all(const char *path, size_t *size, int linear)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = io_fopen(path, "rb");
 	void *p;
 	long n;
 
@@ -1554,6 +1554,8 @@ static struct {
 static int g_nevent_looks;
 /* the zone an event's scene shows in place of ours, 0 when ours */
 static int g_event_area;
+/* the area whose pack was not there, so it is not asked for each frame */
+static int g_event_area_missing = -1;
 
 /* the name an event gives an actor, or NULL */
 static const char *event_name(u32 id)
@@ -1628,13 +1630,14 @@ static void event_area(void)
 
 	if (want == (int)g_zone.zone || g_room_in)
 		want = 0;
-	if (want == g_event_area)
+	if (want == g_event_area || want == g_event_area_missing)
 		return;
 	data_path(path, sizeof(path), "zones/z%u.xz3",
 		  want ? (u16)want : g_zone.zone);
 	f = fopen(path, "rb");
 	if (!f) {
 		log_line("event: zone %d has no pack\n", want);
+		g_event_area_missing = want;
 		return;
 	}
 	fclose(f);
@@ -4911,10 +4914,17 @@ static const char *const g_weather_folder[] = {
 	"thdr", "bolt", "aura", "ligt", "fogd", "dark",
 };
 
-/* the zone's weather folder, or fine weather's when it has none */
+/*
+ * the zone's weather folder, or fine weather's when it has none. A scene's
+ * area has the weather of the place it was made for, not of the zone we
+ * stand in.
+ */
 static const char *weather_folder(void)
 {
 	int w = ev_weather() >= 0 ? ev_weather() : g_zone.weather;
+
+	if (ev_weather() < 0 && g_event_area)
+		return "aura";
 
 	return (u32)w < ARRAY_SIZE(g_weather_folder) ? g_weather_folder[w] :
 						       "fine";
@@ -8268,6 +8278,15 @@ static void keep_marks(int running)
 		g_nmarked = g_nawaited = 0;
 }
 
+/* 1 when the running scene has put entity i somewhere */
+static int scene_placed(int i)
+{
+	for (int k = 0; k < g_nmarked; ++k)
+		if (g_marked[k].i == i)
+			return 1;
+	return 0;
+}
+
 /* how fast each entity goes where it is drawn, units a second */
 static float g_pace[XI_ENTITIES];
 /* the server's height each entity's ground was found for */
@@ -9338,7 +9357,7 @@ static void load_npc_names(u16 zone)
 	g_npc_names = NULL;
 	g_nnpc_names = 0;
 	data_path(path, sizeof(path), "zones/%u.npc", zone);
-	f = fopen(path, "rb");
+	f = io_fopen(path, "rb");
 	if (!f) {
 		log_line("%s: not opened, error %d\n", path, errno);
 		return;
@@ -12497,7 +12516,8 @@ static void net_frame(float dt)
 	tick = svcGetSystemTick();
 	g_net_part[0] = tick - was;
 	g_players = g_dressed = g_modelled = g_models_drawn = 0;
-	gear_focus(g_me);
+	/* a scene's actors are near its camera, not near us */
+	gear_focus(g_event_area ? g_pos : g_me);
 	for (int i = 0; i < XI_ENTITIES; ++i) {
 		const struct xi_entity *e = &g_zone.entity[i];
 		/* players, dressed NPCs (children too) and models: gear.c's */
@@ -12510,9 +12530,10 @@ static void net_frame(float dt)
 		 */
 		int model = e->kind == XI_MODEL && e->model;
 		int stand_in = model && !gear_model_shown(e->model);
-		/* a scene elsewhere has none of our zone's but us */
+		/* a scene elsewhere shows only us and its own actors */
 		int here = e->seen && (!e->hidden || event_shown(e->id)) &&
-			   (!g_event_area || e->id == g_login.character) &&
+			   (!g_event_area || e->id == g_login.character ||
+			    scene_placed(i)) &&
 			   (dressed ||
 			    (model && (!stand_in || world_fx(e->model))));
 		/*

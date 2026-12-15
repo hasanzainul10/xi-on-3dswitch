@@ -53,6 +53,8 @@ import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 MESH, TEXTURE, ROUTE, FOLDER, END = 0x25, 0x20, 0x3E, 0x01, 0x00
 EFFECTS = 'effe'
 ZONES = 300
+# areas only an event scene uses; their file is at 100 + the number
+SCENE_AREAS = (541,)
 
 
 def read_mesh(b):
@@ -167,7 +169,16 @@ def write_dust(files, out):
 
 
 def zone_file(files, zone):
-    return files.path(100 + zone if zone < 256 else 83800 + zone - 256)
+    """The zone's DAT: 83800 + zone - 256 from zone 256 on, else 100 + zone.
+
+    Some installs keep the later zones, and the scene-only areas (541),
+    at 100 + zone.
+    """
+    if zone >= 256:
+        path = files.path(83800 + zone - 256)
+        if path and os.path.exists(path):
+            return path
+    return files.path(100 + zone)
 
 
 def main():
@@ -183,7 +194,7 @@ def main():
     out = os.path.join(args.out, 'zones')
     os.makedirs(out, exist_ok=True)
     made = 0
-    for zone in args.zones or range(ZONES):
+    for zone in args.zones or [*range(ZONES), *SCENE_AREAS]:
         path = zone_file(files, zone)
         if not path or not os.path.exists(path):
             continue

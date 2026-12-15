@@ -2181,6 +2181,10 @@ static int step(void)
 	case 0x6B:
 		queue_stop(actor(code32(5)));
 		break;
+	case 0x7C:
+		/* the actor at +2 shown (1), or hidden */
+		hide_actor(actor(code32(2)), !(code8(1) & 1));
+		break;
 	case 0x67:
 	case 0x68:
 		g_set_by.hud = op == 0x67;

@@ -21,6 +21,8 @@
  */
 void xi_local_dialogue(int (*path)(int zone, char *out, size_t n));
 int xi_local_start(const char *dir);
+int xi_local_sql(const char *path, const char *sql,
+		 int (*row)(void *, int, char **, char **), void *user);
 int xi_local_state(void);
 const char *xi_local_status(void);
 
@@ -32,6 +34,13 @@ int local_available(void);
  * follow the dialogue files of the named data set ("" for the main one).
  */
 int local_start(const char *set);
+
+/*
+ * Runs an SQL statement on the offline database (xi_local_sql): 1, or 0
+ * when it cannot, as once the servers run. row gets each result row.
+ */
+int local_sql(const char *sql, int (*row)(void *, int, char **, char **),
+	      void *user);
 
 /* 1 once the servers were started. */
 int local_started(void);

@@ -15,6 +15,7 @@
 
 /* weak, so absent when the server is not linked */
 #pragma weak xi_local_dialogue
+#pragma weak xi_local_sql
 #pragma weak xi_local_start
 #pragma weak xi_local_state
 #pragma weak xi_local_status
@@ -73,6 +74,13 @@ int local_start(const char *set)
 		return 0;
 	started = true;
 	return 1;
+}
+
+int local_sql(const char *sql, int (*row)(void *, int, char **, char **),
+	      void *user)
+{
+	return xi_local_sql &&
+	       xi_local_sql(LOCAL_DIR "/xi.sqlite", sql, row, user);
 }
 
 int local_started(void)

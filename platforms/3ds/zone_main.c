@@ -28645,9 +28645,166 @@ static void sv_write(void)
 	fclose(f);
 }
 
+/*
+ * The characters, gil and auction house of the offline database. The
+ * servers hold the file once they run, so these rows exist only before.
+ */
+#define SV_CHARS 8
+struct sv_char {
+	int id, job, level;
+	long gil;
+	char name[16];
+};
+static struct sv_char g_svc[SV_CHARS];
+static int g_sv_nchars, g_sv_char, g_sv_ah, g_sv_ah_ask;
+static const long g_sv_gils[] = { 0, 1000, 10000, 100000, 1000000, 9999999 };
+static const int g_sv_levels[] = { 1, 10, 20, 30, 40, 50, 60, 75, 99 };
+enum { SV_CHAR, SV_GIL, SV_LEVEL, SV_AH, SV_DB_ROWS };
+
+static int sv_got(void *user, int n, char **v, char **names)
+{
+	struct sv_char *c;
+
+	(void)names;
+	if (n < 5 || g_sv_nchars >= SV_CHARS)
+		return 0;
+	c = &g_svc[g_sv_nchars++];
+	c->id = atoi(v[0] ? v[0] : "0");
+	snprintf(c->name, sizeof(c->name), "%s", v[1] ? v[1] : "?");
+	c->gil = atol(v[2] ? v[2] : "0");
+	c->job = atoi(v[3] ? v[3] : "0");
+	c->level = atoi(v[4] ? v[4] : "0");
+	return 0;
+}
+
+static int sv_count_got(void *user, int n, char **v, char **names)
+{
+	(void)names;
+	if (n > 0 && v[0])
+		*(int *)user = atoi(v[0]);
+	return 0;
+}
+
+/* adds a piece to the statement in q */
+static void sql_add(char *q, size_t n, const char *fmt, ...)
+{
+	size_t at = strlen(q);
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(q + at, n - at, fmt, ap);
+	va_end(ap);
+}
+
+static void sv_db_read(void)
+{
+	char q[320] = "";
+
+	g_sv_nchars = g_sv_ah = g_sv_ah_ask = 0;
+	sql_add(q, sizeof(q), "SELECT c.charid, c.charname, ");
+	sql_add(q, sizeof(q), "COALESCE((SELECT quantity FROM char_inventory ");
+	sql_add(q, sizeof(q),
+		"i WHERE i.charid = c.charid AND i.location = 0 ");
+	sql_add(q, sizeof(q), "AND i.itemId = 65535), 0), s.mjob, s.mlvl ");
+	sql_add(q, sizeof(q), "FROM chars c JOIN char_stats s ");
+	sql_add(q, sizeof(q), "ON s.charid = c.charid ORDER BY c.charid ");
+	sql_add(q, sizeof(q), "LIMIT 8");
+	local_sql(q, sv_got, NULL);
+	local_sql("SELECT COUNT(*) FROM auction_house", sv_count_got, &g_sv_ah);
+	if (g_sv_char >= g_sv_nchars)
+		g_sv_char = 0;
+}
+
+/* the row of "Back to defaults" */
+static int sv_defaults(void)
+{
+	return SV_COUNT + (g_sv_nchars ? SV_DB_ROWS : 0);
+}
+
+static void sv_gil_set(struct sv_char *c, long gil)
+{
+	char q[200] = "";
+
+	sql_add(q, sizeof(q), "UPDATE char_inventory SET quantity = %ld ", gil);
+	sql_add(q, sizeof(q), "WHERE charid = %d AND location = 0 ", c->id);
+	sql_add(q, sizeof(q), "AND itemId = 65535");
+	if (local_sql(q, NULL, NULL))
+		c->gil = gil;
+}
+
+static void sv_level_set(struct sv_char *c, int level)
+{
+	char col[8], q[400] = "";
+	int i;
+
+	if (c->job < 1 || c->job > 22)
+		return;
+	for (i = 0; g_jobs[c->job][i]; ++i)
+		col[i] = (char)tolower((unsigned char)g_jobs[c->job][i]);
+	col[i] = 0;
+	sql_add(q, sizeof(q), "UPDATE char_jobs SET %s = %d, ", col, level);
+	sql_add(q, sizeof(q), "genkai = MAX(genkai, %d) ", level);
+	sql_add(q, sizeof(q), "WHERE charid = %d; ", c->id);
+	sql_add(q, sizeof(q), "UPDATE char_stats SET mlvl = %d ", level);
+	sql_add(q, sizeof(q), "WHERE charid = %d; ", c->id);
+	sql_add(q, sizeof(q), "UPDATE char_exp SET %s = 0 ", col);
+	sql_add(q, sizeof(q), "WHERE charid = %d", c->id);
+	if (local_sql(q, NULL, NULL))
+		c->level = level;
+}
+
+/* the step of table after (dir 1) or before (-1) v, kept in range */
+static int sv_step_of(const long *table, int n, long v, int dir)
+{
+	int at = 0;
+
+	for (int i = 0; i < n; ++i)
+		if (table[i] <= v)
+			at = i;
+	if (dir > 0 && table[at] <= v && at + 1 < n)
+		++at;
+	else if (dir < 0 && table[at] >= v && at > 0)
+		--at;
+	return at;
+}
+
+static void sv_db_row(int k, struct row *r)
+{
+	const struct sv_char *c = &g_svc[g_sv_char];
+
+	switch (k) {
+	case SV_CHAR:
+		snprintf(r->left, sizeof(r->left), "Character");
+		snprintf(r->right, sizeof(r->right), "%s", c->name);
+		break;
+	case SV_GIL:
+		snprintf(r->left, sizeof(r->left), "  Gil");
+		snprintf(r->right, sizeof(r->right), "%ld", c->gil);
+		break;
+	case SV_LEVEL:
+		snprintf(r->left, sizeof(r->left), "  Level of the job");
+		snprintf(r->right, sizeof(r->right), "%s %d", job_name(c->job),
+			 c->level);
+		break;
+	default:
+		snprintf(r->left, sizeof(r->left), "Auction house");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_sv_ah_ask ? "A again: clear" : "");
+		if (!g_sv_ah_ask)
+			snprintf(r->right, sizeof(r->right), "%d listed",
+				 g_sv_ah);
+		r->colour = g_sv_ah_ask ? BAD_COLOUR : UI_WHITE;
+		break;
+	}
+}
+
 static void server_row(int k, struct row *r)
 {
-	if (k == SV_COUNT) {
+	if (k >= SV_COUNT && k < sv_defaults()) {
+		sv_db_row(k - SV_COUNT, r);
+		return;
+	}
+	if (k == sv_defaults()) {
 		snprintf(r->left, sizeof(r->left), "Back to defaults");
 		return;
 	}
@@ -28737,7 +28894,7 @@ static int title_rows(void)
 	case TITLE_VISIT:
 		return g_nvisits + VI_ROWS;
 	case TITLE_SERVER:
-		return SV_COUNT + 1;
+		return sv_defaults() + 1;
 	default:
 		return HC_LIST + g_nhcs;
 	}
@@ -29347,6 +29504,7 @@ static int title_profiles(u32 down)
 		   !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER)) {
 		g_sv_back = g_title_at;
 		sv_read();
+		sv_db_read();
 		title_go(TITLE_SERVER, 0);
 		g_title_said[0] = 0;
 	} else if (down & KEY_Y && g_title_at < g_nprofiles) {
@@ -30227,6 +30385,40 @@ static void title_visit(u32 down)
 	}
 }
 
+/* a database row changed: left or right steps its value, A clears */
+static void title_server_db(u32 down, int row)
+{
+	struct sv_char *c = &g_svc[g_sv_char];
+	int dir = down & KEY_DLEFT ? -1 : down & KEY_DRIGHT ? 1 : 0;
+	long levels[ARRAY_SIZE(g_sv_levels)];
+
+	g_sv_ah_ask &= row == SV_AH;
+	if (row == SV_GIL && dir) {
+		int i = sv_step_of(g_sv_gils, ARRAY_SIZE(g_sv_gils), c->gil,
+				   dir);
+
+		sv_gil_set(c, g_sv_gils[i]);
+	} else if (row == SV_LEVEL && dir) {
+		for (size_t i = 0; i < ARRAY_SIZE(levels); ++i)
+			levels[i] = g_sv_levels[i];
+		sv_level_set(c,
+			     (int)levels[sv_step_of(levels, ARRAY_SIZE(levels),
+						    c->level, dir)]);
+	} else if (row == SV_AH && down & KEY_A) {
+		if (!g_sv_ah_ask) {
+			g_sv_ah_ask = 1;
+			return;
+		}
+		if (local_sql("DELETE FROM auction_house", NULL, NULL))
+			g_sv_ah = 0;
+		g_sv_ah_ask = 0;
+	} else {
+		return;
+	}
+	g_title_good = 1;
+	snprintf(g_title_said, sizeof(g_title_said), "Saved in the database.");
+}
+
 static void title_server(u32 down)
 {
 	int k = g_title_at;
@@ -30241,8 +30433,17 @@ static void title_server(u32 down)
 
 		g_sv_step[k] =
 			(g_sv_step[k] + n + (down & KEY_DLEFT ? -1 : 1)) % n;
-	} else if (down & (KEY_Y | KEY_A) && k == SV_COUNT) {
+	} else if (down & (KEY_Y | KEY_A) && k == sv_defaults()) {
 		memset(g_sv_step, 0, sizeof(g_sv_step));
+	} else if (k > SV_COUNT && k < sv_defaults()) {
+		title_server_db(down, k - SV_COUNT);
+		return;
+	} else if (k == SV_COUNT && k < sv_defaults() &&
+		   down & (KEY_DLEFT | KEY_DRIGHT)) {
+		g_sv_char = (g_sv_char + g_sv_nchars +
+			     (down & KEY_DLEFT ? -1 : 1)) %
+			    g_sv_nchars;
+		return;
 	} else if (down & KEY_Y) {
 		memset(g_sv_step, 0, sizeof(g_sv_step));
 	} else {

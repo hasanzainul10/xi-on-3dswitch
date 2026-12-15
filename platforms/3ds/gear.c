@@ -714,6 +714,10 @@ static const struct race *battle_of(struct kind *k)
 				 __atomic_load_n(&g_battle_state[k->race][kind],
 						 __ATOMIC_ACQUIRE) ==
 					 BATTLE_MADE;
+		if (k->battle_read)
+			log_line("battle: race %d main model %u kind %d, %s\n",
+				 k->race, model, kind,
+				 k->battle ? "motions read" : "no motions");
 	}
 	return k->battle;
 }

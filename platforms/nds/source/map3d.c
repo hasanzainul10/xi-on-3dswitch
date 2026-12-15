@@ -649,20 +649,31 @@ static unsigned int sky_colour(const unsigned int c[SKY_COLOURS],
 	return rgb;
 }
 
-uint32_t map3d_texture(const void *texels, uint32_t bytes)
+/* at is the byte in the third slot, which bank C holds */
+static void copy_texture(uint32_t at, const void *texels, uint32_t bytes)
 {
-	uint32_t at = (slot2_used + 7) & ~7u;
-
-	if (!on || at + bytes > SLOT_BYTES)
-		return 0;
 	DC_FlushRange(texels, bytes);
 	/* the frame being drawn does not read texture memory in VBlank */
 	swiWaitForVBlank();
 	vramSetBankC(VRAM_C_LCD);
 	dmaCopyHalfWords(3, texels, TEXTURE_LCD + SLOT_BYTES + at / 2, bytes);
 	vramSetBankC(VRAM_C_TEXTURE_SLOT2);
+}
+
+uint32_t map3d_texture(const void *texels, uint32_t bytes)
+{
+	uint32_t at = (slot2_used + 7) & ~7u;
+
+	if (!on || at + bytes > SLOT_BYTES)
+		return 0;
+	copy_texture(at, texels, bytes);
 	slot2_used = at + bytes;
 	return (2 * SLOT_BYTES + at) >> 3;
+}
+
+void map3d_texture_over(uint32_t address, const void *texels, uint32_t bytes)
+{
+	copy_texture((address << 3) - 2 * SLOT_BYTES, texels, bytes);
 }
 
 void map3d_indoors(void)

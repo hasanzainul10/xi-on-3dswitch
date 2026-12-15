@@ -3,8 +3,9 @@
 Usage: furniture_nds.py <game folder> --out <folder> [--image <FFXiMain>]
 
 What the game keeps of each piece, and where it stands, is as
-tools/furniture3ds.py says. The models become GPU display lists and
-small direct colour textures.
+tools/furniture3ds.py says. The models are thinned to what the DS can
+draw (tools/thin_nds.py) and become GPU display lists and small direct
+colour textures. Items with the same model share one copy of it.
 
 <out>/furniture.bin, little-endian:
   "XNF1", the items, the wall places downstairs, in room 289 and
@@ -29,7 +30,9 @@ import numpy as np
 import char3ds
 import collision3ds
 import furniture3ds
+import map_nds
 import mesh_nds
+import thin_nds
 import xifiles
 import zone3ds
 
@@ -39,6 +42,12 @@ ENTRY_START = 8
 NO_TEXTURE = 0xFFFFFFFF
 # a texture's longest side: 2 KB each
 TEXTURE_SIDE = 32
+# the triangles a model keeps, by its longest side up to so many yalms
+TARGETS = ((1.0, 60), (2.5, 120), (float('inf'), 250))
+# pieces that stop reading at their size's count: the statues' figures, a
+# shell's markings, a banner's emblem and a console's shape
+BY_HAND = dict.fromkeys(range(3719, 3729), 200)
+BY_HAND.update({182: 240, 453: 300, 3634: 300})
 DXT = (zone3ds.DXT1, zone3ds.DXT2, zone3ds.DXT3, zone3ds.DXT4,
        zone3ds.DXT5)
 
@@ -65,7 +74,9 @@ def texture(fmt, w, h, data):
     rows = np.arange(th * 4) * h0 // (th * 4)
     cols = np.arange(tw * 4) * w0 // (tw * 4)
     small = mesh_nds.shrink(px[rows][:, cols], tw, th)
-    texels = mesh_nds.bgr555(small[..., :3], small[..., 3] >= 128)
+    # the game's opaque is 128, dithered either side of it
+    texels = mesh_nds.bgr555(small[..., :3],
+                             small[..., 3] > map_nds.ALPHA_REF)
     size_s = tw.bit_length() - 4
     size_t = th.bit_length() - 4
     # repeated both ways, direct colour
@@ -88,27 +99,43 @@ def triangles_of(mesh):
     return {name: np.array(t, np.float64) for name, t in out.items() if t}
 
 
-def model(data, keys):
-    """An item's model as furniture.bin has it and how far it reaches, or
-    None."""
+def parse(data, keys):
+    """An item's model as its triangles (triangles_of()) and its textures
+    by name, or None."""
     found = [(at, size) for at, _, typ, size in furniture3ds.xidat.chunks(data)
              if typ == furniture3ds.MESH_TYPE]
     if not found:
         return None
     at, size = found[0]
     mesh = furniture3ds.unscramble(data[at + 16:at + size], keys)
+    tris = triangles_of(mesh)
+    if not tris:
+        return None
     known = char3ds.find_textures([data])
+    textures = {name: texture(*known[name]) for name in tris if name in known}
+    return tris, textures
+
+
+def target_of(item, tris):
+    if item in BY_HAND:
+        return BY_HAND[item]
+    side = thin_nds.longest_side(tris)
+    return next(n for most, n in TARGETS if side <= most)
+
+
+def pack(tris, known):
+    """A model as furniture.bin has it, and how far it reaches."""
     textures, lists, reach = [], [], 0.0
-    for name, tris in triangles_of(mesh).items():
-        tex = texture(*known[name]) if name in known else None
+    for name, corners_of in tris.items():
+        tex = known.get(name)
         # vertex: x, y, z, a normal, b, g, r, a, u, v
-        corners, uv = tris[..., :3], tris[..., 10:12]
-        light = mesh_nds.lifted(tris[..., [8, 7, 6]])
+        corners, uv = corners_of[..., :3], corners_of[..., 10:12]
+        light = mesh_nds.lifted(corners_of[..., [8, 7, 6]])
         col5 = np.clip(np.rint(light / 128 * 31), 0, 31).astype(int)
         colours = col5[..., 0] | col5[..., 1] << 5 | col5[..., 2] << 10
         place = np.rint(corners * mesh_nds.VERTEX_UNIT).astype(int)
         place = np.clip(place, -mesh_nds.VERTEX_MOST, mesh_nds.VERTEX_MOST)
-        n = len(tris)
+        n = len(corners_of)
         cost, words = mesh_nds.chunk_list(
             np.arange(n), place, uv, colours, np.full(n, 31),
             np.full(n, 0 if tex else -1), [tex[0]] if tex else [],
@@ -119,8 +146,6 @@ def model(data, keys):
             textures.append(tex[:2])
         lists.append(struct.pack('<3I', index, cost, len(words)) + words)
         reach = max(reach, float(np.linalg.norm(corners, axis=2).max()))
-    if not lists:
-        return None
     out = bytearray(struct.pack('<2I', len(textures), len(lists)))
     for param, texels in textures:
         out += struct.pack('<2I', param, len(texels)) + texels
@@ -128,28 +153,47 @@ def model(data, keys):
     return bytes(out) + b''.join(lists), int(np.ceil(reach * 16)) + 1
 
 
+def model_data(files, item):
+    """An item's model file, or None for one with no still model."""
+    path = files.path(furniture3ds.model_file(item))
+    if not path:
+        return None
+    with open(path, 'rb') as f:
+        data = f.read()
+    # skinned models are not read, as furniture3ds.py
+    if any(typ == furniture3ds.SKELETON_TYPE
+           for _, _, typ, _ in furniture3ds.xidat.chunks(data)):
+        return None
+    return data
+
+
 def write(files, image, out):
     keys = collision3ds.key_table(image)
     table = furniture3ds.records(files)
     middles, places = furniture3ds.walls(image)
     index, blobs = [], bytearray()
+    # each model file's and each packed model's place in blobs
+    made, stored = {}, {}
     count = 0
     for item in sorted(table):
         flags, width, depth, _ = table[item]
-        path = files.path(furniture3ds.model_file(item))
-        made = None
-        if path:
-            with open(path, 'rb') as f:
-                data = f.read()
-            # skinned models are not read, as furniture3ds.py
-            if not any(typ == furniture3ds.SKELETON_TYPE
-                       for _, _, typ, _ in furniture3ds.xidat.chunks(data)):
-                made = model(data, keys)
-        blob, reach = made if made else (b'', 0)
-        index.append([item, flags, width, depth, reach, len(blobs),
-                      len(blob)])
-        blobs += blob
-        count += bool(blob)
+        data = model_data(files, item)
+        if data is None:
+            index.append([item, flags, width, depth, 0, 0, 0])
+            continue
+        key = data, BY_HAND.get(item)
+        if key not in made:
+            read = parse(data, keys)
+            blob, reach = b'', 0
+            if read:
+                tris = thin_nds.thin(read[0], target_of(item, read[0]))
+                blob, reach = pack(tris, read[1])
+            if blob not in stored:
+                stored[blob] = len(blobs)
+                blobs += blob
+            made[key] = reach, stored[blob], len(blob)
+        index.append([item, flags, width, depth, *made[key]])
+        count += bool(made[key][2])
     head = bytearray(MAGIC + struct.pack('<4I', len(table),
                                          *furniture3ds.WALLS))
     head += struct.pack('<4f', *middles)
@@ -162,7 +206,7 @@ def write(files, image, out):
         for item, flags, width, depth, reach, start, size in index)
     with open(os.path.join(out, 'furniture.bin'), 'wb') as f:
         f.write(head + entries + blobs)
-    print(f'{count} models of {len(table)} items, '
+    print(f'{count} models of {len(table)} items, {len(stored)} stored, '
           f'{(base + len(blobs)) >> 10} KB')
 
 

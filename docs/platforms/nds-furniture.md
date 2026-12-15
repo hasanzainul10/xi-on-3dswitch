@@ -1,43 +1,13 @@
-# DS furniture: what it costs and how to thin it
+# DS furniture: what it costs and how it is thinned
 
-The rooms and the placed furniture are drawn. The furniture models are the
-PC game's, and most are too detailed for the DS. This is the plan to
-thin them. None of it is done yet.
+The furniture models are the PC game's, and most are too detailed for the
+DS. `tools/furniture_nds.py` thins them as it makes `furniture.bin`.
 
 ## The limit
 
 The DS draws 2048 polygons a frame. The room goes first and a piece is
 drawn only if it fits whole in what is left, nearest first. So detail
 costs pieces, never walls.
-
-## Measured in melonDS
-
-Room 290 with 32 pieces placed, the heaviest and some ordinary ones:
-
-- 4 pieces fit beside the room. The most drawn was 1864 polygons, at a
-  steady 60 fps.
-- 21 models filled the 384 KB kept for them. The other 11 are never
-  drawn.
-- 861 KB of memory stayed free, 795 KB in one piece.
-
-Before pieces were fitted to what the room leaves, the same test drew
-holes in the walls.
-
-Rooms 199, 292 and 745, the largest, stayed under 2048 polygons but fell
-to 37 to 47 fps while walking. Room 290 held 59 fps on the same walk.
-
-## The models
-
-580 items have a model, 427 of them different.
-
-| | median | 90% | largest |
-|---|---|---|---|
-| Triangles | 362 | 926 | 5385 |
-| Longest side, yalms | 1.4 | 3.6 | 9.4 |
-
-A third of all triangles (37%) are under about 2 pixels on the DS screen.
-The heaviest models are small statues: Arciela's is 0.8 yalm and 5385
-triangles.
 
 ## Targets
 
@@ -47,35 +17,60 @@ triangles.
 | Medium | up to 2.5 yalms | 120 |
 | Large | over 2.5 yalms | 250 |
 
-This takes all 580 from 279,000 triangles to 70,000, and about eight
-medium pieces fit beside an ordinary room.
+A few pieces stop reading at their size's count and have their own
+(`BY_HAND`): the statues, a shell, a banner and a console. A piece made
+of many small leaves loses them at its count, so its target is raised, up
+to 300, until most of its surface is left.
 
-`furniture-triangles.csv`, kept outside the repository as it holds item
-names, lists every model with its class, target and method:
+## How a model is thinned
 
-| Method | Models | What it means |
-|---|---|---|
-| Keep | 77 | Already within its target |
-| Weld | 21 | Joining close corners should be enough |
-| Collapse | 403 | Needs a real simplifier |
-| Collapse or picture | 79 | Over eight times its target |
+`tools/thin_nds.py` joins close corners, drops specks, then collapses the
+edges that change the shape least. It keeps outlines, texture seams and
+folds, and carries each corner's place on the texture through a collapse.
+Models that come out the same are stored once.
 
-## Steps
+The 580 models went from 7440 KB to 2929 KB.
 
-1. A preview on the PC that renders each model before and after at the
-   size the DS shows it, as contact sheets. Each step is judged on these.
-2. In `tools/furniture_nds.py`: store identical models once, join close
-   corners, drop triangles too small to see. Check for new gaps.
-3. A simplifier in the converter that collapses the edges that change the
-   shape least, keeping texture seams and outlines. It is written with
-   numpy, which the tools already use.
-4. Look at the 79 heaviest on the sheets. Where 60 triangles cannot keep
-   a statue readable, draw it as a picture from four sides instead.
-5. Set targets by hand for items the rules get wrong.
-6. In `source/house.c`: drop the farthest model to make room for a nearer
-   one, then see how far the 384 KB can come down.
-7. For the heavy rooms, find what the time goes on (camera collision or
-   drawing) and then run the same simplifier on the room if it helps.
+A statue is small but still reads, so none is drawn as a picture from
+four sides.
 
-Done when the 32-piece test shows every piece in view, the sheets read
-well, and the walls stay whole.
+`tools/furniture_preview_nds.py` renders each model before and after at
+about the size the DS shows it, as contact sheets.
+
+## Memory
+
+`source/house.c` keeps 192 KB of models. To load a nearer one it drops
+the farthest, one a frame. Textures go in places set aside when the room
+opens, as video memory cannot be freed.
+
+## Measured in melonDS
+
+Room 290 with 28 pieces shown, the heaviest and some ordinary ones:
+
+- 10 pieces drawn beside the room at 59 to 60 fps, standing. 4 were drawn
+  before thinning.
+- All 28 models held in 138 KB. 1079 KB of memory stayed free.
+- A build limited to 64 KB kept 12 to 16 models while walking, at 60 fps.
+
+Walking with the same furniture, the room's polygons and the pieces reach
+the limit of 2048, so some pieces in view are still left out.
+
+## The large rooms
+
+Rooms 199, 292 and 745 are slow to walk in. The time goes on collision,
+not drawing: they have over 10,000 collision triangles to room 290's
+4500, and drawing them costs only 1 to 2 ms more.
+
+`col_ray()` now passes over most triangles with whole numbers before the
+float test. Its results are the same. Time a frame while walking:
+
+| Room | Camera ray before | After | fps before | After |
+|---|---|---|---|---|
+| 290 | 2.7 ms | 0.8 ms | 40, 55 | 49, 53 |
+| 199 | 11.4 ms | 3.1 ms | 32, 16 | 41, 38 |
+| 292 | 5.0 ms | 1.4 ms | 41, 28 | 37, 41 |
+| 745 | 11.3 ms | 2.8 ms | 41, 26 | 46, 44 |
+
+Each fps pair is two 10-second stretches of one walk. Walking collision
+still takes 4 to 5 ms in the large rooms. It and drawing are what is left
+to cut.

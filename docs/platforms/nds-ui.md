@@ -274,7 +274,7 @@ picture, so its name shows only while it is on the screen.
 
 A piece is drawn only if the room leaves it enough polygons, so many
 pieces are missing from a full house.
-[nds-furniture.md](nds-furniture.md) has the figures and the plan.
+[nds-furniture.md](nds-furniture.md) has how the models are thinned.
 
 The furniture cannot be moved, and the Moogle's menu is not ported.
 

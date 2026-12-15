@@ -1,0 +1,342 @@
+"""Thins a model's triangles to a number the DS can draw.
+
+Close corners are joined, specks are left out, and then the edge whose
+loss changes the shape least is collapsed, one at a time (quadric error
+metrics). Open edges and texture seams weigh more, so outlines stay. A
+collapse moves one corner onto another, so every corner left is one of the
+model's. A moved corner takes the texture place the other end has on the
+same patch, or else one inside its own face's, and a collapse that drags
+the texture costs more.
+
+Triangles come and go as tools/furniture_nds.py has them: texture name to
+an array (triangles, 3 corners, 12): x, y, z, a normal (not used), b, g,
+r, a, u, v.
+"""
+import heapq
+
+import numpy as np
+
+# corners this near are one (yalms): a quarter of a DS pixel
+WELD = 0.015
+# a loose part shorter than this is not seen (yalms)
+SPECK = 0.09
+# what moving an open edge or a texture seam costs beside a face
+OPEN_WEIGHT, SEAM_WEIGHT = 4.0, 2.0
+# two faces this near flat to each other are one surface (cosine)
+SURFACE = 0.9
+# texture places this near are the same
+SAME_PLACE = 0.08
+# what dragging a face's texture by its whole width costs beside moving the
+# face a yalm
+DRAG = 0.05
+# a model of many loose parts needs more triangles than its size says: the
+# count is doubled, up to MOST, while less than KEPT of its surface is left
+KEPT, MOST = 0.6, 300
+# a face turned further than this (cosine) is folded over, and costs as
+# if it had moved this many times as far
+TURN, FOLD = 0.2, 4.0
+
+
+def cross(a, b):
+    return (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0])
+
+
+def minus(a, b):
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def plane(normal, point, weight):
+    """A plane's quadric, its ten distinct terms, or None."""
+    length = dot(normal, normal) ** 0.5
+    if length < 1e-12:
+        return None
+    a, b, c = (n / length for n in normal)
+    d = -(a * point[0] + b * point[1] + c * point[2])
+    return tuple(weight * t for t in (
+        a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d))
+
+
+def error(q, p):
+    x, y, z = p
+    return (q[0] * x * x + 2 * q[1] * x * y + 2 * q[2] * x * z +
+            2 * q[3] * x + q[4] * y * y + 2 * q[5] * y * z + 2 * q[6] * y +
+            q[7] * z * z + 2 * q[8] * z + q[9])
+
+
+class Mesh:
+    """Welded triangles: corner positions shared, the rest each face's."""
+
+    def __init__(self, tris):
+        names = list(tris)
+        every = np.concatenate([tris[n] for n in names])
+        grid = np.rint(every[..., :3].reshape(-1, 3) / WELD).astype(np.int64)
+        _, first, index = np.unique(grid, axis=0, return_index=True,
+                                    return_inverse=True)
+        self.points = [tuple(p) for p in
+                       every[..., :3].reshape(-1, 3)[first].tolist()]
+        index = index.reshape(-1, 3).tolist()
+        attrs = every[..., [10, 11, 6, 7, 8]].tolist()
+        self.names = names
+        tex = [i for i, n in enumerate(names) for _ in tris[n]]
+        self.faces, self.attrs, self.tex = [], [], []
+        seen = set()
+        for face, attr, t in zip(index, attrs, tex):
+            # the back of a face is a copy, a layer laid on it is not
+            key = (frozenset((p, round(a[0], 3), round(a[1], 3))
+                             for p, a in zip(face, attr)), t)
+            if len(set(face)) < 3 or key in seen:
+                continue
+            seen.add(key)
+            self.faces.append(face)
+            self.attrs.append([tuple(a) for a in attr])
+            self.tex.append(t)
+        self.alive = [True] * len(self.faces)
+        self.count = len(self.faces)
+        self.of = [set() for _ in self.points]
+        for i, face in enumerate(self.faces):
+            for p in face:
+                self.of[p].add(i)
+
+    def normal(self, face):
+        a, b, c = (self.points[p] for p in face)
+        return cross(minus(b, a), minus(c, a))
+
+    def drop(self, i):
+        self.alive[i] = False
+        self.count -= 1
+        for p in self.faces[i]:
+            self.of[p].discard(i)
+
+    def parts(self):
+        """The faces of each loose part."""
+        seen = [False] * len(self.faces)
+        for start in range(len(self.faces)):
+            if seen[start]:
+                continue
+            seen[start] = True
+            todo, part = [start], []
+            while todo:
+                i = todo.pop()
+                part.append(i)
+                for p in self.faces[i]:
+                    for j in self.of[p]:
+                        if not seen[j]:
+                            seen[j] = True
+                            todo.append(j)
+            yield part
+
+    def drop_specks(self):
+        small = []
+        for part in self.parts():
+            pts = np.array([self.points[p] for i in part
+                            for p in self.faces[i]])
+            if np.ptp(pts, axis=0).max() < SPECK:
+                small += part
+        if len(small) < self.count:
+            for i in small:
+                self.drop(i)
+
+    def edges(self):
+        out = {}
+        for i, face in enumerate(self.faces):
+            if not self.alive[i]:
+                continue
+            for k in range(3):
+                a, b = face[k], face[(k + 1) % 3]
+                out.setdefault((min(a, b), max(a, b)), []).append(i)
+        return out
+
+    def seam(self, ends, faces):
+        """Whether an edge's faces differ in texture along it, or are flat
+        to each other and their texture turns there."""
+        sides = set()
+        for i in faces:
+            face = self.faces[i]
+            sides.add((self.tex[i],) + tuple(
+                tuple(round(v, 3) for v in self.attrs[i][face.index(p)][:2])
+                for p in ends))
+        if len(sides) > 1:
+            return True
+        if len(faces) != 2:
+            return False
+        one, two = faces
+        n, m = self.normal(self.faces[one]), self.normal(self.faces[two])
+        if abs(dot(n, m)) < SURFACE * (dot(n, n) * dot(m, m)) ** 0.5:
+            return False
+        for k, p in enumerate(self.faces[two]):
+            if p not in ends:
+                run_on = self.mapped(one, self.points[p])
+                return max(abs(run_on[0] - self.attrs[two][k][0]),
+                           abs(run_on[1] - self.attrs[two][k][1])) > SAME_PLACE
+        return False
+
+    def mapped(self, i, point):
+        """The attributes face i's run on to at point."""
+        a, b, c = (self.points[p] for p in self.faces[i])
+        e, f, d = minus(b, a), minus(c, a), minus(point, a)
+        ee, ef, ff, de, df = (dot(e, e), dot(e, f), dot(f, f), dot(d, e),
+                              dot(d, f))
+        area = ee * ff - ef * ef
+        at = self.attrs[i]
+        if area < 1e-12:
+            return at[0]
+        s = (ff * de - ef * df) / area
+        t = (ee * df - ef * de) / area
+        return [x + s * (y - x) + t * (z - x) for x, y, z in zip(*at)]
+
+    def quadrics(self):
+        q = [(0.0,) * 10 for _ in self.points]
+
+        def add(points, more):
+            if more:
+                for p in points:
+                    q[p] = tuple(x + y for x, y in zip(q[p], more))
+
+        for i, face in enumerate(self.faces):
+            if self.alive[i]:
+                n = self.normal(face)
+                add(face, plane(n, self.points[face[0]],
+                                dot(n, n) ** 0.5 / 2))
+        for ends, faces in self.edges().items():
+            if len(faces) == 1:
+                weight = OPEN_WEIGHT
+            elif self.seam(ends, faces):
+                weight = SEAM_WEIGHT
+            else:
+                continue
+            a, b = (self.points[p] for p in ends)
+            along = minus(b, a)
+            for i in faces:
+                add(ends, plane(cross(along, self.normal(self.faces[i])), a,
+                                weight * dot(along, along)))
+        return q
+
+    def folded(self, u, v):
+        """The area of the faces collapsing u onto v would fold over."""
+        total = 0.0
+        for i in self.of[u]:
+            face = self.faces[i]
+            if v in face:
+                continue
+            old = self.normal(face)
+            new = self.normal([v if p == u else p for p in face])
+            was = dot(old, old) ** 0.5
+            if dot(old, new) < TURN * was * dot(new, new) ** 0.5:
+                total += was / 2
+        return total
+
+    def moved(self, u, v):
+        """The corner attributes the faces left would have with u moved
+        onto v, and what dragging their textures costs."""
+        across = {}
+        for i in self.of[u]:
+            face = self.faces[i]
+            if v in face:
+                from_u = self.attrs[i][face.index(u)]
+                across[self.tex[i], from_u[:2]] = self.attrs[i][face.index(v)]
+        out, cost = {}, 0.0
+        for i in self.of[u]:
+            face = self.faces[i]
+            if v in face:
+                continue
+            run_on = self.mapped(i, self.points[v])
+            to = across.get((self.tex[i], self.attrs[i][face.index(u)][:2]))
+            if to is None:
+                # no further than the face's own corners, so that nothing
+                # else in the texture shows
+                to = tuple(
+                    min(max(x, min(own)), max(own))
+                    for x, own in zip(run_on, zip(*self.attrs[i])))
+            out[i] = to
+            off = min(1.0, max(abs(to[0] - run_on[0]), abs(to[1] - run_on[1])))
+            n = self.normal(face)
+            cost += dot(n, n) ** 0.5 / 2 * off * off
+        return out, DRAG * cost
+
+    def collapse(self, u, v):
+        attrs = self.moved(u, v)[0]
+        for i in [i for i in self.of[u] if v in self.faces[i]]:
+            self.drop(i)
+        for i in list(self.of[u]):
+            face = self.faces[i]
+            self.attrs[i][face.index(u)] = attrs[i]
+            face[face.index(u)] = v
+            self.of[v].add(i)
+        self.of[u] = set()
+
+    def reduce(self, target):
+        """Collapses the cheapest edges until target faces are left."""
+        q = self.quadrics()
+        heap = []
+        stamp = [0] * len(self.points)
+
+        def push(a, b):
+            both = tuple(x + y for x, y in zip(q[a], q[b]))
+            d = minus(self.points[a], self.points[b])
+            length = dot(d, d)
+
+            def cost(u, v):
+                # among equals, the shorter edge
+                return (error(both, self.points[v]) + 1e-6 * length +
+                        FOLD * self.folded(u, v) * length + self.moved(u, v)[1])
+
+            to_b, to_a = cost(a, b), cost(b, a)
+            u, v = (a, b) if to_b <= to_a else (b, a)
+            heapq.heappush(heap,
+                           (min(to_a, to_b), u, v, stamp[u], stamp[v]))
+
+        for a, b in self.edges():
+            push(a, b)
+        while self.count > target and heap:
+            _, u, v, su, sv = heapq.heappop(heap)
+            if stamp[u] != su or stamp[v] != sv:
+                continue
+            self.collapse(u, v)
+            q[v] = tuple(x + y for x, y in zip(q[u], q[v]))
+            stamp[u] += 1
+            stamp[v] += 1
+            near = {p for i in self.of[v] for p in self.faces[i]} - {v}
+            for p in near:
+                push(v, p)
+
+    def triangles(self):
+        out = {}
+        for i, attrs in enumerate(self.attrs):
+            if not self.alive[i]:
+                continue
+            out.setdefault(self.names[self.tex[i]], []).append([
+                list(self.points[p]) + [0, 0, 0] +
+                [a[2], a[3], a[4], 255, a[0], a[1]]
+                for p, a in zip(self.faces[i], attrs)])
+        return {n: np.array(t, np.float64) for n, t in out.items()}
+
+
+def longest_side(tris):
+    every = np.concatenate([t[..., :3].reshape(-1, 3) for t in tris.values()])
+    return float(np.ptp(every, axis=0).max())
+
+
+def surface(tris):
+    every = np.concatenate(list(tris.values()))[..., :3]
+    return np.linalg.norm(
+        np.cross(every[:, 1] - every[:, 0], every[:, 2] - every[:, 0]),
+        axis=1).sum() / 2
+
+
+def thin(tris, target):
+    """tris thinned to target triangles, or to more where that few would
+    lose the shape."""
+    whole = surface(tris)
+    while True:
+        mesh = Mesh(tris)
+        mesh.drop_specks()
+        mesh.reduce(target)
+        out = mesh.triangles()
+        if target >= MOST or (out and surface(out) >= KEPT * whole):
+            return out
+        target = min(MOST, target * 2)

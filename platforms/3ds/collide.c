@@ -296,6 +296,16 @@ static void corners(const struct cell *c, int k, unsigned int i, float p[3][3],
 	*flags = (unsigned short)t[9];
 }
 
+/* a in cell c's units, to the nearest */
+static void units(const struct cell *c, int k, const float a[3], int out[3])
+{
+	float o[3] = { g_x0 + (k % g_across) * g_cell, c->base,
+		       g_z0 + (k / g_across) * g_cell };
+
+	for (int j = 0; j < 3; ++j)
+		out[j] = (int)lrintf((a[j] - o[j]) / UNIT);
+}
+
 /* The box around a and b in cell c's units. With height 0, any height. */
 static void box_of(const struct cell *c, int k, const float a[3],
 		   const float b[3], int height, struct box *out)
@@ -506,6 +516,70 @@ static int crosses(float p[3][3], const float a[3], const float d[3], float *k)
 	return *k >= 0.0f;
 }
 
+/*
+ * Whether the line between a and b, rounded to cell units, clearly passes
+ * by the box around triangle t. may_meet() has tried the box's own axes.
+ */
+static int passes(const short *t, const int a[3], const int b[3])
+{
+	int m[3], d[3], e[3];
+
+	/* all doubled, to keep the box's middle whole */
+	for (int j = 0; j < 3; ++j) {
+		int lo = t[j], hi = t[j];
+
+		if (t[3 + j] < lo)
+			lo = t[3 + j];
+		if (t[3 + j] > hi)
+			hi = t[3 + j];
+		if (t[6 + j] < lo)
+			lo = t[6 + j];
+		if (t[6 + j] > hi)
+			hi = t[6 + j];
+		/* a unit more each way, for the rounding */
+		m[j] = a[j] + b[j] - lo - hi;
+		d[j] = b[j] - a[j];
+		e[j] = hi - lo + 2;
+	}
+	for (int j = 0; j < 3; ++j) {
+		int u = (j + 1) % 3, v = (j + 2) % 3;
+		long long off = (long long)m[u] * d[v] -
+				(long long)m[v] * d[u];
+		long long most = (long long)e[u] * abs(d[v]) +
+				 (long long)e[v] * abs(d[u]);
+
+		if (llabs(off) > most)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Whether a and b, rounded to cell units, are clearly on one side of
+ * triangle t's plane, so the line between them cannot cross it. It is
+ * whole numbers, as the DS has no FPU and crosses() is its slowest part.
+ */
+static int beside(const short *t, const int a[3], const int b[3])
+{
+	int u[3], v[3];
+	long long n[3], from = 0, to = 0, slack = 0;
+
+	for (int j = 0; j < 3; ++j) {
+		u[j] = t[3 + j] - t[j];
+		v[j] = t[6 + j] - t[j];
+	}
+	n[0] = (long long)u[1] * v[2] - (long long)u[2] * v[1];
+	n[1] = (long long)u[2] * v[0] - (long long)u[0] * v[2];
+	n[2] = (long long)u[0] * v[1] - (long long)u[1] * v[0];
+	for (int j = 0; j < 3; ++j) {
+		from += n[j] * (a[j] - t[j]);
+		to += n[j] * (b[j] - t[j]);
+		/* the most the rounding can move either sum */
+		slack += n[j] < 0 ? -n[j] : n[j];
+	}
+	return (from > slack && to > slack) || (from < -slack && to < -slack);
+}
+
 float col_ray(const float a[3], const float b[3], int camera)
 {
 	float d[3], hit = 1.0f;
@@ -527,18 +601,24 @@ float col_ray(const float a[3], const float b[3], int camera)
 			struct box bx;
 			struct near it;
 			unsigned int i;
+			int from[3], to[3];
 
-			if (c)
+			if (c) {
 				box_of(c, k, a, b, 1, &bx);
+				units(c, k, a, from);
+				units(c, k, b, to);
+			}
 			for (near_start(&it, c, &bx); near_next(&it, &i);) {
 				float p[3][3], at;
 				unsigned int flags;
 
-				if (!may_meet(c, i, &bx))
+				const short *t = c->tris + i * (RECORD / 2);
+
+				if (!may_meet(c, i, &bx) ||
+				    (camera && t[9] & SEE_THROUGH) ||
+				    passes(t, from, to) || beside(t, from, to))
 					continue;
 				corners(c, k, i, p, &flags);
-				if (camera && flags & SEE_THROUGH)
-					continue;
 				if (crosses(p, a, d, &at) && at < hit)
 					hit = at;
 			}

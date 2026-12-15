@@ -29,19 +29,26 @@
 #define SAFE2 9
 /* the models held, their lists' memory, and the pieces drawn */
 #define MODELS 48
-#define MODEL_BYTES (384 * 1024)
+#define MODEL_BYTES (192 * 1024)
 #define PIECES 64
 #define LISTS 4
 /* a texture's most bytes: 32 by 32 direct colour */
 #define TEXELS 2048
+/* the distance of a model none of whose pieces stands */
+#define GONE INT64_MAX
 
 enum { DOWN, DOWN_OWN, UP, FLOORS };
 
 struct model {
-	uint16_t item;
-	uint8_t nlist;
+	/* where it starts in the file: items that look alike share it */
+	uint32_t at;
+	uint8_t nlist, ntex;
 	/* 1/16 yalm from the origin */
 	uint16_t reach;
+	uint32_t bytes;
+	/* its nearest piece's distance, squared */
+	int64_t away;
+	uint32_t texture[LISTS];
 	uint32_t *data;
 	struct map3d_list list[LISTS];
 };
@@ -65,6 +72,12 @@ static float middle[2][2];
 static struct model models[MODELS];
 static int nmodels;
 static uint32_t model_bytes;
+/*
+ * Texture memory cannot be given back, so a model dropped leaves its
+ * textures' places, TEXELS bytes each, for the next.
+ */
+static uint32_t spare[MODELS * LISTS];
+static int nspare;
 /* the pieces drawn and the models read at the last log line */
 static int told_pieces, told_models;
 
@@ -155,6 +168,7 @@ void house_close(void)
 	memset(models, 0, sizeof(models));
 	nmodels = 0;
 	model_bytes = 0;
+	nspare = 0;
 	free(head);
 	head = NULL;
 	if (file)
@@ -212,6 +226,21 @@ static const uint8_t *entry_of(uint16_t item)
 	return NULL;
 }
 
+/* Whether there are places for as many textures as a model can have. */
+static bool spare_textures(void)
+{
+	static const uint16_t blank[TEXELS / 2] __attribute__((aligned(32)));
+
+	while (nspare < LISTS) {
+		uint32_t address = map3d_texture(blank, TEXELS);
+
+		if (!address)
+			return false;
+		spare[nspare++] = address;
+	}
+	return true;
+}
+
 /*
  * Puts a model's textures in texture memory and reads its lists, giving
  * each textured one its texture's address.
@@ -226,20 +255,18 @@ static bool read_model(struct model *m, uint32_t at, uint32_t size)
 	    n[0] > LISTS || !n[1] || n[1] > LISTS)
 		return false;
 	for (i = 0; i < n[0]; i++) {
-		uint32_t t[2], address;
+		uint32_t t[2];
 
 		if (fread(t, 4, 2, file) != 2 || t[1] > TEXELS || t[1] & 3 ||
 		    fread(texels, 1, t[1], file) != t[1])
 			return false;
-		address = map3d_texture(texels, t[1]);
-		if (!address)
-			return false;
-		param[i] = t[0] | address;
+		m->texture[i] = spare[--nspare];
+		m->ntex = (uint8_t)(i + 1);
+		map3d_texture_over(m->texture[i], texels, t[1]);
+		param[i] = t[0] | m->texture[i];
 		pos += 8 + t[1];
 	}
 	left = size - pos;
-	if (model_bytes + left > MODEL_BYTES)
-		return false;
 	m->data = malloc(left);
 	if (!m->data || fread(m->data, 1, left, file) != left)
 		return false;
@@ -263,32 +290,60 @@ static bool read_model(struct model *m, uint32_t at, uint32_t size)
 	}
 	DC_FlushRange(m->data, left);
 	m->nlist = (uint8_t)n[1];
+	m->bytes = left;
 	model_bytes += left;
 	return true;
 }
 
-/* An item's model if it has been read; *wants says it is still to be. */
-static struct model *model_of(const uint8_t *e, bool *wants)
+static struct model *model_of(const uint8_t *e)
 {
 	int i;
 
-	*wants = false;
 	for (i = 0; i < nmodels; i++)
-		if (models[i].item == u16_at(e))
-			return models[i].nlist ? &models[i] : NULL;
-	*wants = nmodels < MODELS && u32_at(e + 12);
+		if (models[i].at == u32_at(e + 8))
+			return &models[i];
 	return NULL;
 }
 
-static void load(const uint8_t *e)
+static void drop(struct model *m)
 {
-	struct model *m = &models[nmodels++];
+	int i;
 
+	for (i = 0; i < m->ntex; i++)
+		spare[nspare++] = m->texture[i];
+	model_bytes -= m->bytes;
+	free(m->data);
+	*m = models[--nmodels];
+}
+
+/*
+ * Reads the model of the entry e, whose piece is away off. When there is no
+ * room it first drops the model farthest away, one a frame, if that one is
+ * clearly farther: two near the same distance would else take turns.
+ */
+static void load(const uint8_t *e, int64_t away)
+{
+	uint32_t size = u32_at(e + 12);
+	struct model *m, *far = NULL;
+	int i;
+
+	if (nmodels == MODELS || model_bytes + size > MODEL_BYTES ||
+	    !spare_textures()) {
+		for (i = 0; i < nmodels; i++)
+			if (!far || models[i].away > far->away)
+				far = &models[i];
+		if (far && far->away / 2 > away)
+			drop(far);
+		return;
+	}
 	/* one not read stays, with no lists, and is not tried again */
-	m->item = u16_at(e);
+	m = &models[nmodels++];
+	memset(m, 0, sizeof(*m));
+	m->at = u32_at(e + 8);
 	m->reach = u16_at(e + 6);
-	if (!read_model(m, u32_at(e + 8), u32_at(e + 12))) {
-		log_line("house: item %u not drawn\n", m->item);
+	m->away = away;
+	if (!read_model(m, m->at, size)) {
+		log_line("house: item %u not drawn\n", u16_at(e));
 		free(m->data);
 		m->data = NULL;
 		m->nlist = 0;
@@ -361,7 +416,7 @@ static int gather(const struct xi_zone *z, struct piece *out)
 void house_draw(struct xi_zone *z)
 {
 	static struct piece pieces[PIECES];
-	const uint8_t *next = NULL;
+	const struct piece *next = NULL;
 	int n, i;
 
 	if (!room || !z || !z->in_mog_house)
@@ -371,21 +426,32 @@ void house_draw(struct xi_zone *z)
 	if (!head)
 		return;
 	n = gather(z, pieces);
+	for (i = 0; i < nmodels; i++)
+		models[i].away = GONE;
 	for (i = 0; i < n; i++) {
 		const struct piece *p = &pieces[i];
-		bool wants;
-		struct model *m = model_of(p->entry, &wants);
+		struct model *m = model_of(p->entry);
 
-		if (wants && !next)
-			next = p->entry;
-		if (m)
+		if (m && m->away == GONE)
+			m->away = p->away;
+		else if (!m && !next && u32_at(p->entry + 12))
+			next = p;
+	}
+	/*
+	 * One a frame, as each is read from the card, and before any is queued:
+	 * a model dropped must not be in the frame's list.
+	 */
+	if (next)
+		load(next->entry, next->away);
+	for (i = 0; i < n; i++) {
+		const struct piece *p = &pieces[i];
+		struct model *m = model_of(p->entry);
+
+		if (m && m->nlist)
 			map3d_piece(m->list, m->nlist, p->pos, m->reach,
 				    p->turn * DEGREES_IN_CIRCLE / 4);
 	}
-	/* one a frame, as each is read from the card */
-	if (next)
-		load(next);
-	else if (n != told_pieces || nmodels != told_models) {
+	if (n != told_pieces || nmodels != told_models) {
 		told_pieces = n;
 		told_models = nmodels;
 		log_line("house: %d pieces, %d drawn, %d models in %lu KB\n", n,

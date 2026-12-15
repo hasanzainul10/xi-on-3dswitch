@@ -49,6 +49,9 @@ void map3d_indoors(void);
  */
 uint32_t map3d_texture(const void *texels, uint32_t bytes);
 
+/* Copies another texture over one map3d_texture() placed, none the larger. */
+void map3d_texture_over(uint32_t address, const void *texels, uint32_t bytes);
+
 /*
  * The fog's and the sky's colours at Vana'diel's hour (0 to 24) in a
  * weather (its number, as the zone's 0x00A gives it): the zone's sky's,

@@ -31,9 +31,11 @@ int local_available(void);
 
 /*
  * Starts the servers: 1, or 0 when they cannot start. Their text numbers
- * follow the dialogue files of the named data set ("" for the main one).
+ * follow the dialogue files of the named data set ("" for the main one),
+ * unless match is 0: then they stay as the server has them, and no
+ * zone pays the time of matching them.
  */
-int local_start(const char *set);
+int local_start(const char *set, int match);
 
 /*
  * Runs an SQL statement on the offline database (xi_local_sql): 1, or 0

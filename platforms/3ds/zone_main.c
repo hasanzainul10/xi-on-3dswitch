@@ -28587,8 +28587,11 @@ static const struct sv_setting g_sv[] = {
 	  { "main.ENABLE_ROE" },
 	  { "On", "Off" },
 	  { "1", "0" } },
+	/* the client's own: it keeps no server key */
+	{ "Match dialogue lines", { NULL }, { "On", "Off" }, { "", "" } },
 };
 #define SV_COUNT ((int)ARRAY_SIZE(g_sv))
+#define SV_MATCH (SV_COUNT - 1)
 static int g_sv_step[ARRAY_SIZE(g_sv)];
 static int g_sv_back; /* the profile the page came from */
 
@@ -29516,7 +29519,8 @@ static void title_offline(void)
 	 * show it over the menus.
 	 */
 	consoleSelect(&g_hidden);
-	local_start(g_profiles[k].set);
+	sv_read();
+	local_start(g_profiles[k].set, g_sv_step[SV_MATCH] == 0);
 	while (local_state() == 0 && aptMainLoop()) {
 		snprintf(doing, sizeof(doing), "Starting the offline world: %s",
 			 local_status());

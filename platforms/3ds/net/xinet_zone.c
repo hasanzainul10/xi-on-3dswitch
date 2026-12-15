@@ -40,6 +40,11 @@
  * this late
  */
 #define LOCAL_FIRST_MS 120000
+/*
+ * the same server loads the next zone for a zone change before it
+ * answers again, which took 20 s of the 3DS's time
+ */
+#define LOCAL_SILENCE_MS 90000
 
 static uint16_t rd16(const uint8_t *p)
 {
@@ -2566,9 +2571,10 @@ int xi_zone_poll(struct xi_zone *z, int wait_ms)
 		g_heard = xi_ms();
 		return change_zone(z);
 	}
-	if (xi_ms() - g_heard > (z->login->server.plain && !z->answered ?
-					 LOCAL_FIRST_MS :
-					 SILENCE_MS)) {
+	if (xi_ms() - g_heard >
+	    (z->login->server.plain ?
+		     (z->answered ? LOCAL_SILENCE_MS : LOCAL_FIRST_MS) :
+		     SILENCE_MS)) {
 		if (z->not_sent_in_a_row)
 			snprintf(z->err, sizeof(z->err),
 				 "packets do not go (error %d)", z->send_error);

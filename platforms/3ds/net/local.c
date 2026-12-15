@@ -63,11 +63,11 @@ static int dialogue_path(int zone, char *out, size_t n)
 	return 1;
 }
 
-int local_start(const char *set)
+int local_start(const char *set, int match)
 {
 	if (!started) {
 		snprintf(dialogue_set, sizeof(dialogue_set), "%s", set);
-		if (xi_local_dialogue)
+		if (match && xi_local_dialogue)
 			xi_local_dialogue(dialogue_path);
 	}
 	if (!xi_local_start || !xi_local_start(LOCAL_DIR))

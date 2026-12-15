@@ -38,6 +38,13 @@ def door_places(path):
     return out
 
 
+def put(path, folder):
+    """Copies path into folder, unless that is where it is."""
+    to = os.path.join(folder, os.path.basename(path))
+    if not (os.path.exists(to) and os.path.samefile(path, to)):
+        shutil.copy(path, to)
+
+
 def convert(dump, out, start):
     """One room's mesh.bin, by mesh_nds.py without floors or sights."""
     keep = map_nds.floors_of, mesh_nds.start_place, mesh_nds.cell_sights
@@ -58,11 +65,15 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--rooms', type=int, nargs='*')
     args = ap.parse_args()
+    dumps = sorted(glob.glob(os.path.join(args.dumps, 'mh*.xizd')))
+    if not dumps:
+        raise SystemExit(f'no mh<room>.xizd in {args.dumps}')
     zones = os.path.join(args.data, 'zones')
     doors = door_places(os.path.join(zones, DOORS))
-    os.makedirs(os.path.join(args.out, 'zones'), exist_ok=True)
-    shutil.copy(os.path.join(zones, DOORS), os.path.join(args.out, 'zones'))
-    for dump in sorted(glob.glob(os.path.join(args.dumps, 'mh*.xizd'))):
+    out_zones = os.path.join(args.out, 'zones')
+    os.makedirs(out_zones, exist_ok=True)
+    put(os.path.join(zones, DOORS), out_zones)
+    for dump in dumps:
         room = int(re.search(r'mh(\d+)\.xizd$', dump).group(1))
         if args.rooms and room not in args.rooms:
             continue
@@ -70,7 +81,7 @@ def main():
                 doors.get(room, (0, 0, 0)))
         col = os.path.join(zones, f'mh{room}.col')
         if os.path.exists(col):
-            shutil.copy(col, os.path.join(args.out, 'zones'))
+            put(col, out_zones)
         else:
             print(f'mh{room}: no collision')
 

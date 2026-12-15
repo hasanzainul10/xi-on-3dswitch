@@ -270,8 +270,9 @@ use "Leave Mog House", the last row of More's Options. The door has no
 picture, so its name shows only while it is on the screen.
 
 `tools/build_all_nds.py` makes `furniture.bin` with
-`tools/furniture_nds.py`. `tools/mogroom_nds.py` makes the rooms, and the
-card build does not run it yet.
+`tools/furniture_nds.py`, and the rooms with `tools/mogroom_nds.py`. The
+rooms are made from the room dumps (`mh<room>.xizd`) in the `--room-dumps`
+folder, or in `--dumps` without it.
 
 A piece is drawn only if the room leaves it enough polygons, so many
 pieces are missing from a full house.

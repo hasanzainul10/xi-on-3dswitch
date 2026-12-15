@@ -2,8 +2,8 @@
 
   py -3.12 tools/build_all_nds.py <game folder> --dumps <folder>
       --navs <folder> --tables <folder> --npcs <npc_list.sql>
-      --image <FFXiMain> --out <folder> [--zone N ...] [--jobs N]
-      [--again] [--only STEP ...]
+      --image <FFXiMain> --out <folder> [--room-dumps <folder>]
+      [--zone N ...] [--jobs N] [--again] [--only STEP ...]
 
 Maps, rooms, NPCs, collision and zone lines. For each zone it runs, as
 the zone's own steps would be run by hand:
@@ -22,8 +22,10 @@ and once for all of them, tools/collision3ds.py's collision files,
 tools/lines3ds.py's zone lines (zones/lines.bin), and the game's text
 from the 3DS converters (TEXT, and tools/events3ds.py's events and
 dialogue), tools/gamemap_nds.py's game maps (gmap/), tools/ui_nds.py's
-window art (ui.bin) and tools/furniture_nds.py's Mog House furniture
-(furniture.bin).
+window art (ui.bin), tools/furniture_nds.py's Mog House furniture
+(furniture.bin) and tools/mogroom_nds.py's Mog House rooms
+(maps/mh<room>), from the room dumps (mh<room>.xizd) in --room-dumps,
+or in --dumps without it.
 
 --tables holds files taken from a LandSandBoat database:
 
@@ -45,6 +47,7 @@ Made from your own game files. Keep the output on your own machine.
 """
 import argparse
 import concurrent.futures
+import glob
 import html
 import os
 import struct
@@ -179,18 +182,27 @@ def has(folder, end):
                                          for f in os.listdir(folder))
 
 
+def rooms_made(dumps, data):
+    """Whether each room dump in dumps has its room in data."""
+    found = glob.glob(os.path.join(dumps, 'mh*.xizd'))
+    names = [os.path.splitext(os.path.basename(f))[0] for f in found]
+    return bool(names) and all(
+        current('mesh', os.path.join(data, 'maps', name, 'mesh.bin'))
+        for name in names)
+
+
 def shared(args):
-    """Collision, zone lines and the game's text, for every zone at
-    once. Returns the logs of those that failed."""
+    """Collision, zone lines, the game's text and the Mog House, for
+    every zone at once. Returns the logs of those that failed."""
     data = os.path.join(args.out, 'sd', 'xinds')
     zones = os.path.join(data, 'zones')
-    lines = os.path.join(zones, 'lines.bin')
     steps = [
         ('collision', tool('collision3ds.py', args.game, '--image',
                            args.image, '--out', os.path.dirname(zones)),
          lambda: has(zones, '.col')),
         ('lines', tool('lines3ds.py', args.game, '--out', zones),
-         lambda: os.path.exists(lines)),
+         lambda: all(os.path.exists(os.path.join(zones, name))
+                     for name in ('lines.bin', 'mhdoors.bin'))),
     ]
     # the 3DS converters whose files the DS reads as they are, and a
     # file each makes
@@ -210,6 +222,11 @@ def shared(args):
                   tool('furniture_nds.py', args.game, '--out', data,
                        '--image', args.image),
                   lambda: os.path.exists(os.path.join(data, 'furniture.bin'))))
+    # after collision and lines, whose room files it needs
+    dumps = args.room_dumps or args.dumps
+    steps.append(('mogrooms',
+                  tool('mogroom_nds.py', dumps, data, '--out', data),
+                  lambda: rooms_made(dumps, data)))
     failed = [once(args, *step) for step in steps]
     return [log for log in failed if log]
 
@@ -281,6 +298,8 @@ def parse_args(argv=None):
     p.add_argument('--image', required=True,
                    help='the unpacked FFXiMain, for the collision key')
     p.add_argument('--out', required=True)
+    p.add_argument('--room-dumps',
+                   help="the Mog House rooms' dumps, --dumps without it")
     p.add_argument('--zone', type=int, action='append', default=[])
     # a big field's map takes several GB a worker: one zone at a time,
     # half the cores, keeps it in memory

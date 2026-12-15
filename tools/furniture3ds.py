@@ -169,10 +169,12 @@ def pieces(mesh):
     return out
 
 
-def model(data, keys, name=None):
+def model(data, keys, name=None, plain_first=False):
     """An item's model, as furniture.pak has it, or None.
 
-    The file's first mesh, or the one of that four-letter name.
+    The file's first mesh, or the one of that four-letter name. With
+    plain_first, a piece whose flags are 0 is opaque whatever its
+    texture's alpha says (the alpha only cuts out the pieces after it).
     """
     found = [(at, size) for at, chunk, typ, size in xidat.chunks(data)
              if typ == MESH_TYPE and
@@ -184,7 +186,7 @@ def model(data, keys, name=None):
     textures = char3ds.find_textures([data])
     names, texels, batches = {}, bytearray(), bytearray()
     nbatches = 0
-    for name, _, verts, strip in pieces(mesh):
+    for name, pflags, verts, strip in pieces(mesh):
         if name in textures and name not in names:
             fmt, w, h, levels, tex = zone3ds.convert_texture(
                 *textures[name])
@@ -204,7 +206,8 @@ def model(data, keys, name=None):
             continue
         tex, fmt = names.get(name, (NO_TEXTURE, 0))
         vb, ib, org, scale, uvs, uvo = batch.pack()
-        batches += struct.pack('<4I8f', tex, ALPHA_TESTED if fmt else 0,
+        cut = fmt and not (plain_first and not pflags)
+        batches += struct.pack('<4I8f', tex, ALPHA_TESTED if cut else 0,
                                len(batch.verts), len(ib) // 2, *org, scale,
                                *uvs, *uvo)
         batches += vb + ib + bytes(-len(ib) % 4)

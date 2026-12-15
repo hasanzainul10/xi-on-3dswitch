@@ -116,7 +116,7 @@ def ship(data, keys):
         return None
     mesh = None
     for name in MESHES:
-        mesh = furniture3ds.model(data, keys, name)
+        mesh = furniture3ds.model(data, keys, name, True)
         if mesh:
             break
     if not mesh:

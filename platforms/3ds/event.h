@@ -120,6 +120,32 @@ int ev_music(int *slot, int *song);
 int ev_door(uint32_t *who, int *status);
 /* The next actor whose motion ends (0x5E, 0x6B): 1 with it, 0 for no more */
 int ev_stop(uint32_t *who);
+
+/* a change to an actor's look: a slot of it (0 to 8), or its race */
+#define EV_WEAR_RACE 9
+struct ev_wear {
+	uint32_t who;
+	int slot, value;
+};
+int ev_wear(struct ev_wear *l);
+
+/* a spell an actor casts on another */
+struct ev_magic {
+	uint32_t caster, target;
+	int spell;
+};
+int ev_magic(struct ev_magic *c);
+
+/* a named place to mark on a zone's map */
+struct ev_marker {
+	int zone, index;
+	float x, z;
+	char name[17];
+};
+int ev_marker(struct ev_marker *m);
+
+/* the zone's map the event opens */
+int ev_map(int *zone, int *number);
 /* The viewer's: who's speed, units a second, 0 when unknown */
 float ev_actor_speed(uint32_t who);
 

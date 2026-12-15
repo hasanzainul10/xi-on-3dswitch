@@ -1127,25 +1127,26 @@ static struct {
 static int g_ncut_sounds;
 
 /*
- * A schedule's fades and sounds replace those still waiting. One with none,
- * as a camera path's, leaves them: the event starts it right after a fade.
+ * A camera schedule's fades and sounds replace those still waiting. One
+ * with none, as a camera path's, leaves them: the event starts it right
+ * after a fade. The other sets' (cut<n>.bin from CUT_SET) add to them.
  */
+#define CUT_SET 1000
 static void cut_sounds(const u8 *f, u32 n)
 {
 	if (!n)
 		return;
-	if (!g_nfades)
+	if (!g_nfades && !g_ncut_sounds)
 		g_fade_time = 0.0f;
-	g_ncut_sounds = 0;
-	for (u32 k = 0; k < n && k < SOUNDS_KEPT; ++k, f += CUT_SOUND) {
+	for (u32 k = 0; k < n && g_ncut_sounds < SOUNDS_KEPT;
+	     ++k, f += CUT_SOUND) {
 		u16 start;
 		u32 number;
 
 		memcpy(&start, f, 2);
 		memcpy(&number, f + 4, 4);
-		g_cut_sound[k].start = g_fade_time + start;
-		g_cut_sound[k].number = (int)number;
-		g_ncut_sounds = (int)k + 1;
+		g_cut_sound[g_ncut_sounds].start = g_fade_time + start;
+		g_cut_sound[g_ncut_sounds++].number = (int)number;
 	}
 }
 
@@ -1237,6 +1238,8 @@ static void fade_draw(void)
 			rgb | (u32)(a * 255.0f));
 }
 
+static void rfx_play(int number, u32 caster, u32 id, const float *at);
+
 static void cut_start(int file, const char name[4])
 {
 	char path[64];
@@ -1254,7 +1257,8 @@ static void cut_start(int file, const char name[4])
 	key_size = v3 ? CUT_KEY3 : CUT_KEY;
 	if (!cut || size < 12 || (!v2 && memcmp(cut, "XC3T0001", 8))) {
 		free(cut);
-		ev_cut_done(name);
+		if (file < CUT_SET)
+			ev_cut_done(name);
 		return;
 	}
 	memcpy(&n, cut + 8, 4);
@@ -1283,8 +1287,15 @@ static void cut_start(int file, const char name[4])
 		log_line("cutscene %d %.4s: %lu paths, %lu fades, %lu sounds\n",
 			 file, name, (unsigned long)paths, (unsigned long)fades,
 			 (unsigned long)sounds);
+		if (sounds && file < CUT_SET)
+			g_ncut_sounds = 0;
 		cut_fades(cut + end, fades);
 		cut_sounds(cut + end + CUT_FADE * fades, sounds);
+		/* only the camera's set has paths the viewer plays */
+		if (file >= CUT_SET) {
+			free(cut);
+			return;
+		}
 		/* a schedule of fades alone leaves the camera's playing */
 		if (!paths) {
 			free(cut);
@@ -1312,7 +1323,8 @@ static void cut_start(int file, const char name[4])
 	}
 	free(cut);
 	log_line("cutscene %d %.4s: not found\n", file, name);
-	ev_cut_done(name);
+	if (file < CUT_SET)
+		ev_cut_done(name);
 }
 
 static float catmull(float p0, float p1, float p2, float p3, float t)
@@ -1529,6 +1541,58 @@ static void event_doors(int running)
 }
 
 /* a script's music and volume (0x5C, 0x5D), the volume until it ends */
+/* actors wearing another look for the event, and what they wore */
+#define EVENT_LOOKS 8
+static struct {
+	u32 who;
+	u16 look[9], was[9];
+	u8 race, was_race;
+} g_event_look[EVENT_LOOKS];
+static int g_nevent_looks;
+
+static void event_looks(int running)
+{
+	struct ev_wear l;
+
+	while (ev_wear(&l)) {
+		struct xi_entity *e = entity_of(l.who);
+		int k = 0;
+
+		while (k < g_nevent_looks && g_event_look[k].who != l.who)
+			++k;
+		if (!e || k == EVENT_LOOKS)
+			continue;
+		if (k == g_nevent_looks) {
+			g_event_look[k].who = l.who;
+			memcpy(g_event_look[k].look, e->look, sizeof(e->look));
+			memcpy(g_event_look[k].was, e->look, sizeof(e->look));
+			g_event_look[k].race = e->race;
+			g_event_look[k].was_race = e->race;
+			++g_nevent_looks;
+		}
+		if (l.slot == EV_WEAR_RACE)
+			g_event_look[k].race = (u8)l.value;
+		else
+			g_event_look[k].look[l.slot] = (u16)l.value;
+	}
+	/* set each frame, as the server's updates put its own back */
+	for (int k = 0; k < g_nevent_looks; ++k) {
+		struct xi_entity *e = entity_of(g_event_look[k].who);
+
+		if (!e)
+			continue;
+		memcpy(e->look,
+		       running ? g_event_look[k].look : g_event_look[k].was,
+		       sizeof(e->look));
+		e->race = running ? g_event_look[k].race :
+				    g_event_look[k].was_race;
+	}
+	if (!running)
+		g_nevent_looks = 0;
+}
+
+static void event_map(void);
+
 static void event_music(void)
 {
 	static int at = -1;
@@ -1576,6 +1640,16 @@ static int event_camera(float dt)
 	event_hides(ev_state() != EV_OFF);
 	event_doors(ev_state() != EV_OFF);
 	event_music();
+	event_looks(ev_state() != EV_OFF);
+	event_map();
+	{
+		struct ev_magic c;
+
+		while (ev_magic(&c))
+			if (place_of(c.target))
+				rfx_play(c.spell, c.caster, c.target,
+					 place_of(c.target));
+	}
 	while (ev_stop(&who))
 		gear_still(who);
 	fade_step(dt, ev_state() != EV_OFF);
@@ -6446,6 +6520,10 @@ static const char *const g_gmap_button[GMAP_BUTTONS] = {
 static int g_gmap_zoom = -1; /* -1 till the config says */
 static int g_gmap_follow = 1;
 static float g_gmap_mid[2];
+/* the places events marked (event_map()) */
+#define EVENT_MARKERS 16
+static struct ev_marker g_markers[EVENT_MARKERS];
+static int g_nmarkers;
 static int g_gmap_zone = -1; /* a zone's map picked, or -1: ours */
 /*
  * The Maps list: first its groups (this area, then each region), then a
@@ -7189,6 +7267,19 @@ static int render_game_map(void)
 		x = x0 + x * k;
 		y = y0 + y * k;
 		ui_fill(x - r, y - r, x + r, y + r, rgba);
+	}
+	for (int i = 0; i < g_nmarkers; ++i) {
+		float p[3] = { g_markers[i].x, 0.0f, g_markers[i].z };
+		float x, y;
+
+		if (g_markers[i].zone != m->zone)
+			continue;
+		game_map_texel(m, p, &x, &y);
+		x = x0 + x * k;
+		y = y0 + y * k;
+		ui_fill(x - 4, y - 4, x + 4, y + 4, 0x000000FFu);
+		ui_fill(x - 3, y - 3, x + 3, y + 3, UI_GOLD);
+		ui_print_small(x + 6, y - 6, g_markers[i].name, UI_GOLD);
 	}
 	x = x0 + mx * k;
 	y = y0 + my * k;
@@ -15864,6 +15955,41 @@ static void chr_open_map(int k)
 	shut_main();
 	set_tab(TAB_MAP);
 	g_map_from_guide = 1;
+}
+
+/*
+ * The markers events set, and the map they open: it is shown on the Map
+ * tab once the event is over, so that it covers no line of the event.
+ */
+static void event_map(void)
+{
+	static int zone, number;
+	struct ev_marker m;
+
+	while (ev_marker(&m)) {
+		int k = 0;
+
+		while (k < g_nmarkers && (g_markers[k].zone != m.zone ||
+					  strcmp(g_markers[k].name, m.name)))
+			++k;
+		if (k == EVENT_MARKERS)
+			k = 0;
+		else if (k == g_nmarkers)
+			++g_nmarkers;
+		g_markers[k] = m;
+	}
+	ev_map(&zone, &number);
+	if (!zone || ev_state() != EV_OFF)
+		return;
+	if (game_map((u16)zone, (u8)number) || game_map((u16)zone, 0)) {
+		g_gmap_zone = zone;
+		g_gmap_pick = game_map((u16)zone, (u8)number) ? number : 0;
+		g_gmap_follow = 1;
+		g_gmap_list = 0;
+		g_gmap_mode = 0;
+		set_tab(TAB_MAP);
+	}
+	zone = 0;
 }
 
 /* one of the guide's links: the entry's name and where it is */

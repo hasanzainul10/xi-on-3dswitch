@@ -78,7 +78,9 @@
 /* ticks the part that ends the event may show nothing before it is left */
 #define ENDER_TICKS (20.0f * TICKS)
 /* cutscenes started and not yet taken, and those playing */
-#define CUTS 4
+#define CUTS 16
+/* cut<n>.bin's numbers for each opcode's files (cutscenes3ds.py) */
+#define CUT_SET 1000
 /* actions played on actors (0x66, 0x2C), waiting for the viewer */
 #define ACTIONS 8
 /* the actors whose action files an event loaded (0x66) */
@@ -251,6 +253,13 @@ static struct {
 	/* actors whose motion ends (0x5E, 0x6B), waiting */
 	int nstops;
 	uint32_t stop[CHANGES];
+	/* looks changed (0xB6), spells cast (0x73) and markers (0x8B) */
+	int nlooks, ncasts, nmarkers;
+	struct ev_wear look[CHANGES];
+	struct ev_magic magic[CHANGES];
+	struct ev_marker marker[CHANGES];
+	/* the map to open (0x89, 0x8D): its zone (0 none) and number */
+	int map_zone, map_number;
 } g_set_by;
 
 static struct {
@@ -1018,6 +1027,67 @@ static int cut_playing(const char name[4])
 	return 0;
 }
 
+/*
+ * A schedule of opcode set's files: the viewer plays its sounds and
+ * fades. The script does not wait for it, as its name may be one a
+ * camera's schedule has.
+ */
+static void queue_effects(int set)
+{
+	uint32_t name = code32(11);
+	int n = word(1);
+
+	if (n < 0 || n >= CUT_SET || g_ev.ncuts >= CUTS)
+		return;
+	g_ev.cut_file[g_ev.ncuts] = set * CUT_SET + n;
+	memcpy(g_ev.cut_name[g_ev.ncuts++], &name, 4);
+}
+
+/*
+ * 0xB6: the event's actor wears another look. Mode 0 is its face, 1 its
+ * race, 2 to 10 one slot of its look, 11 the race and all but ranged.
+ */
+static void change_look(int mode)
+{
+	/* each value's place in the opcode and the slot it sets */
+	int n = mode == 11 ? 9 : 1;
+
+	if (mode > 11)
+		return;
+	for (int k = 0; k < n && g_set_by.nlooks < CHANGES; ++k) {
+		struct ev_wear *l = &g_set_by.look[g_set_by.nlooks++];
+
+		l->who = g_ev.npc;
+		l->value = word(2 + 2 * k);
+		if (mode == 11)
+			l->slot = k ? k - 1 : EV_WEAR_RACE;
+		else if (mode >= 2)
+			l->slot = mode - 2;
+		else
+			l->slot = mode ? EV_WEAR_RACE : 0;
+	}
+}
+
+/* 0x8B: a named place marked on the map of the zone at +1 */
+static void add_marker(void)
+{
+	struct ev_marker *m;
+
+	if (g_set_by.nmarkers >= CHANGES)
+		return;
+	m = &g_set_by.marker[g_set_by.nmarkers++];
+	m->zone = word(1);
+	m->index = word(3);
+	m->x = word(5) / 1000.0f;
+	m->z = word(7) / 1000.0f;
+	for (int k = 0; k < 16; ++k) {
+		char c = (char)code8(9 + k);
+
+		m->name[k] = c == '_' ? ' ' : c;
+	}
+	m->name[16] = '\0';
+}
+
 /* the cutscene named so no longer playing */
 static void cut_ended(const char name[4])
 {
@@ -1708,6 +1778,54 @@ static int step(void)
 			memcpy(g_ev.playing[g_ev.nplaying++], &name, 4);
 		break;
 	}
+	case 0xB6:
+		change_look(code8(1));
+		break;
+	case 0x73: {
+		/* the actor at +3 casts the spell at +1 on the one at +7 */
+		struct ev_magic c = { actor(code32(3)), actor(code32(7)),
+				      word(1) };
+
+		if (g_set_by.ncasts < CHANGES)
+			g_set_by.magic[g_set_by.ncasts++] = c;
+		break;
+	}
+	case 0x89:
+		/* the map of the zone at +1 */
+		g_set_by.map_zone = word(1);
+		g_set_by.map_number = 0;
+		break;
+	case 0x8D:
+		/* as 0x89, its map +3; below 0 the client's region maps */
+		if (word(1) > 0) {
+			g_set_by.map_zone = word(1);
+			g_set_by.map_number = word(3);
+		}
+		break;
+	case 0x8B:
+		add_marker();
+		break;
+	case 0x62:
+		queue_effects(1);
+		break;
+	case 0x9F:
+		queue_effects(2);
+		break;
+	case 0xBB:
+		queue_effects(3);
+		break;
+	case 0xC5:
+		queue_effects(4);
+		break;
+	case 0xCD:
+		queue_effects(5);
+		break;
+	case 0xD0:
+		queue_effects(6);
+		break;
+	case 0xD5:
+		queue_effects(7);
+		break;
 	case 0x66:
 		/*
 		 * an action of a player race's character (at +3) from the
@@ -2560,6 +2678,49 @@ int ev_door(uint32_t *who, int *status)
 	--g_set_by.ndoors;
 	memmove(g_set_by.door[0], g_set_by.door[1],
 		sizeof(g_set_by.door[0]) * (size_t)g_set_by.ndoors);
+	return 1;
+}
+
+int ev_wear(struct ev_wear *l)
+{
+	if (!g_set_by.nlooks)
+		return 0;
+	*l = g_set_by.look[0];
+	--g_set_by.nlooks;
+	memmove(g_set_by.look, g_set_by.look + 1,
+		sizeof(*l) * (size_t)g_set_by.nlooks);
+	return 1;
+}
+
+int ev_magic(struct ev_magic *c)
+{
+	if (!g_set_by.ncasts)
+		return 0;
+	*c = g_set_by.magic[0];
+	--g_set_by.ncasts;
+	memmove(g_set_by.magic, g_set_by.magic + 1,
+		sizeof(*c) * (size_t)g_set_by.ncasts);
+	return 1;
+}
+
+int ev_marker(struct ev_marker *m)
+{
+	if (!g_set_by.nmarkers)
+		return 0;
+	*m = g_set_by.marker[0];
+	--g_set_by.nmarkers;
+	memmove(g_set_by.marker, g_set_by.marker + 1,
+		sizeof(*m) * (size_t)g_set_by.nmarkers);
+	return 1;
+}
+
+int ev_map(int *zone, int *number)
+{
+	if (!g_set_by.map_zone)
+		return 0;
+	*zone = g_set_by.map_zone;
+	*number = g_set_by.map_number;
+	g_set_by.map_zone = 0;
 	return 1;
 }
 

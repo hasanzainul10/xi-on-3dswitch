@@ -39,6 +39,16 @@ void map3d_start(int32_t pos[3]);
 /* Reads the zone's skies (tools/sky3ds.py's zones/<zone>.sky). */
 void map3d_sky(int zone);
 
+/* In place of map3d_sky(), for a room: black behind it, in any weather. */
+void map3d_indoors(void);
+
+/*
+ * Copies a direct colour texture into the texture memory the map leaves
+ * free, waiting for a VBlank: its address as TEXIMAGE_PARAM has it, or 0
+ * when there is no room. The next map takes the room back.
+ */
+uint32_t map3d_texture(const void *texels, uint32_t bytes);
+
 /*
  * The fog's and the sky's colours at Vana'diel's hour (0 to 24) in a
  * weather (its number, as the zone's 0x00A gives it): the zone's sky's,
@@ -139,6 +149,23 @@ void map3d_sprite(const struct map3d_sprite *s);
  */
 void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
 		int angle);
+
+/* A list of a piece that stands in the map, and its cost. */
+struct map3d_list {
+	const uint32_t *list;
+	int cost;
+};
+
+/*
+ * Draws a piece of n lists, placed as map3d_leaf() does, in what the map
+ * leaves of the frame: whole or not at all. Give the nearest first. The
+ * lists must stay until map3d_flush().
+ */
+void map3d_piece(const struct map3d_list *lists, int n, const int32_t pos[3],
+		 int reach, int angle);
+
+/* The pieces the last frame had room for. */
+int map3d_pieces_drawn(void);
 
 /* Loads one list the last view wanted. False when none was wanted. */
 bool map3d_work(void);

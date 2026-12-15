@@ -10,6 +10,8 @@
  * is taken.
  */
 bool move_open(int zone);
+/* The same for a Mog House room's (tools/mogroom_nds.py). */
+bool move_open_room(int room);
 
 /*
  * Takes a step of dx, dz yalms from pos, a place in the game's

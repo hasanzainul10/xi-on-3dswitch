@@ -17,11 +17,13 @@
 #include "data.h"
 #include "fx.h"
 #include "gear.h"
+#include "house.h"
 #include "hud.h"
 #include "motion.h"
 #include "page.h"
 #include "pak.h"
 #include "records.h"
+#include "shop.h"
 #include "sound.h"
 
 /* a tap of L or R, not a hold for the cross bar */
@@ -492,6 +494,8 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		else if (target_is_monster(z, g_target)) {
 			face_target(z);
 			target_fight(z, z->pos, facing(z), 1);
+		} else if (g_target == HOUSE_DOOR && z->in_mog_house) {
+			shop_leave_house(z);
 		} else if (!z->entity[g_target].is_player) {
 			face_target(z);
 			xi_zone_act(z, z->entity[g_target].id, (u16)g_target,

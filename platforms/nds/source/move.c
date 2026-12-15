@@ -34,6 +34,14 @@ bool move_open(int zone)
 	return col_file(path, UP);
 }
 
+bool move_open_room(int room)
+{
+	char path[64];
+
+	snprintf(path, sizeof(path), "%s/zones/mh%d.col", data_dir(), room);
+	return col_file(path, UP);
+}
+
 /* Ground h at x, z, heading dx, dz, that is the top or foot of a cliff. */
 static bool cliff(const float pos[3], float x, float z, float dx, float dz,
 		  float h)

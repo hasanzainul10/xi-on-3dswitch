@@ -260,8 +260,23 @@ These take the bottom screen until closed (`source/shop.c`).
   set the count, X shows what they offer, Y confirms and B cancels. Gil
   takes the window's first slot, as the server wants.
 - **Party invite.** Join or refuse.
-- **Mog House.** It has no room drawn. "Leave Mog House", the last row
-  of More's Options, goes back to the town.
+- **Mog House door.** A on it asks to leave.
+
+## Mog House
+
+The room is drawn like a zone, from `maps/mh<room>`, with the furniture
+placed in the Mog Safe and Mog Safe 2. L and R can target the door, or
+use "Leave Mog House", the last row of More's Options. The door has no
+picture, so its name shows only while it is on the screen.
+
+`tools/mogroom_nds.py` makes the rooms and `tools/furniture_nds.py` makes
+`furniture.bin`. The card build does not run them yet.
+
+A piece is drawn only if the room leaves it enough polygons, so many
+pieces are missing from a full house.
+[nds-furniture.md](nds-furniture.md) has the figures and the plan.
+
+The furniture cannot be moved, and the Moogle's menu is not ported.
 
 ## Status effects
 

@@ -105,6 +105,10 @@
 #define SKY_ROWS 4
 /* GXSTAT: the geometry engine is running commands */
 #define GE_BUSY (1u << 27)
+/* what the 3D engine holds of a frame, and the pieces queued for one */
+#define POLYGONS 2048
+#define VERTICES 6144
+#define PIECES 64
 /*
  * texture memory, banks A to D in LCD mode: the map's textures fill A to
  * C, and D is the characters' (npc.c)
@@ -206,6 +210,17 @@ static bool behind;
 static uint32_t skipped;
 /* the cost of the doors and lifts drawn this frame */
 static int leaves_cost;
+/* the textures' bytes taken in the third slot, past the map's */
+static uint32_t slot2_used;
+/* a room: black behind it, and no weather */
+static bool indoors;
+/* the frame's pieces (map3d_piece()), and how many of the last were drawn */
+static struct {
+	const struct map3d_list *lists;
+	int n, cost, angle;
+	int32_t pos[3];
+} pieces[PIECES];
+static int npieces, pieces_drawn;
 /* the most polygons and vertices a frame had since map3d_behind() */
 static int most_polys, most_verts;
 
@@ -337,6 +352,7 @@ static int load_textures(uint32_t bytes)
 		free(step);
 		return -1;
 	}
+	slot2_used = n[2];
 	vramSetPrimaryBanks(VRAM_A_LCD, VRAM_B_LCD, VRAM_C_LCD, VRAM_D_LCD);
 	for (i = 0; i < 3 && !bad; i++) {
 		bad = copy_in(at, n[i], TEXTURE_LCD + i * SLOT_BYTES / 2, step);
@@ -633,8 +649,32 @@ static unsigned int sky_colour(const unsigned int c[SKY_COLOURS],
 	return rgb;
 }
 
+uint32_t map3d_texture(const void *texels, uint32_t bytes)
+{
+	uint32_t at = (slot2_used + 7) & ~7u;
+
+	if (!on || at + bytes > SLOT_BYTES)
+		return 0;
+	DC_FlushRange(texels, bytes);
+	/* the frame being drawn does not read texture memory in VBlank */
+	swiWaitForVBlank();
+	vramSetBankC(VRAM_C_LCD);
+	dmaCopyHalfWords(3, texels, TEXTURE_LCD + SLOT_BYTES + at / 2, bytes);
+	vramSetBankC(VRAM_C_TEXTURE_SLOT2);
+	slot2_used = at + bytes;
+	return (2 * SLOT_BYTES + at) >> 3;
+}
+
+void map3d_indoors(void)
+{
+	indoors = true;
+	sky_on = false;
+	set_fog(0);
+}
+
 void map3d_sky(int zone)
 {
+	indoors = false;
 	sky_on = false;
 	if (!sky_zone(zone))
 		set_fog(NO_SKY);
@@ -652,6 +692,8 @@ void map3d_weather(float hour, int weather)
 				   weathers[weather] :
 				   "fine";
 
+	if (indoors)
+		return;
 	if (sky_lighting(hour, name, &light) ||
 	    sky_lighting(hour, "fine", &light))
 		set_fog(light.fog);
@@ -1339,35 +1381,13 @@ static void draw_sky(void)
 	glLoadIdentity();
 }
 
-void map3d_flush(void)
+/* Loads the matrix of a list standing at pos, turned by angle. */
+static void stand(const int32_t pos[3], int angle)
 {
-	if (on && !behind) {
-		int polys, verts;
-
-		draw_sky();
-		draw_map();
-		polys = GFX_POLYGON_RAM_USAGE;
-		verts = GFX_VERTEX_RAM_USAGE;
-		if (polys > most_polys)
-			most_polys = polys;
-		if (verts > most_verts)
-			most_verts = verts;
-		glFlush(0);
-	}
-}
-
-void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
-		int angle)
-{
-	int32_t mid[3] = { pos[0] >> 4, pos[1] >> 4, pos[2] >> 4 };
 	int32_t c = cosLerp(angle), s = sinLerp(angle);
 	m4x3 m;
 	int k;
 
-	if (!on || behind || !in_view(mid, reach) ||
-	    leaves_cost + cost > BUDGET)
-		return;
-	leaves_cost += cost;
 	/*
 	 * as tile_matrix(), with the list's x and z turned: they go to
 	 * (c, 0, -s) and (s, 0, c) of the world's
@@ -1385,7 +1405,85 @@ void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
 	m.m[11] = -along_fine(pos, 6);
 	glLoadMatrix4x3(&m);
 	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
+}
+
+/*
+ * The pieces go after the map, so a full frame loses them and not the
+ * walls, and each only whole.
+ */
+static void draw_pieces(void)
+{
+	int i, k;
+
+	pieces_drawn = 0;
+	for (i = 0; i < npieces; i++) {
+		/* the counts are of what the engine has worked through */
+		while (GFX_STATUS & GE_BUSY)
+			;
+		if (GFX_POLYGON_RAM_USAGE + pieces[i].cost > POLYGONS ||
+		    GFX_VERTEX_RAM_USAGE + 3 * pieces[i].cost > VERTICES)
+			continue;
+		stand(pieces[i].pos, pieces[i].angle);
+		for (k = 0; k < pieces[i].n; k++)
+			glCallList(pieces[i].lists[k].list);
+		pieces_drawn++;
+	}
+}
+
+void map3d_flush(void)
+{
+	if (on && !behind) {
+		int polys, verts;
+
+		draw_sky();
+		draw_map();
+		draw_pieces();
+		polys = GFX_POLYGON_RAM_USAGE;
+		verts = GFX_VERTEX_RAM_USAGE;
+		if (polys > most_polys)
+			most_polys = polys;
+		if (verts > most_verts)
+			most_verts = verts;
+		glFlush(0);
+	}
+	npieces = 0;
+}
+
+void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
+		int angle)
+{
+	int32_t mid[3] = { pos[0] >> 4, pos[1] >> 4, pos[2] >> 4 };
+
+	if (!on || behind || !in_view(mid, reach) ||
+	    leaves_cost + cost > BUDGET)
+		return;
+	leaves_cost += cost;
+	stand(pos, angle);
 	glCallList(list);
+}
+
+void map3d_piece(const struct map3d_list *lists, int n, const int32_t pos[3],
+		 int reach, int angle)
+{
+	int32_t mid[3] = { pos[0] >> 4, pos[1] >> 4, pos[2] >> 4 };
+	int k, i = npieces;
+
+	if (!on || behind || i == PIECES || !in_view(mid, reach))
+		return;
+	pieces[i].lists = lists;
+	pieces[i].n = n;
+	pieces[i].angle = angle;
+	for (k = 0; k < 3; k++)
+		pieces[i].pos[k] = pos[k];
+	pieces[i].cost = 0;
+	for (k = 0; k < n; k++)
+		pieces[i].cost += lists[k].cost;
+	npieces++;
+}
+
+int map3d_pieces_drawn(void)
+{
+	return pieces_drawn;
 }
 
 void map3d_sprite(const struct map3d_sprite *s)

@@ -39,6 +39,7 @@
 #include "fishing.h"
 #include "gear.h"
 #include "group.h"
+#include "house.h"
 #include "hud.h"
 #include "lines.h"
 #include "macro.h"
@@ -916,23 +917,31 @@ static void say_problem(const char *fmt, int zone)
 
 /*
  * Opens a zone's map, NPCs and collision from the data folder, in
- * place of the zone's open.
+ * place of the zone's open. Inside our Mog House, room's in place of the
+ * town's; else room is 0.
  */
-static void open_zone(int zone)
+static void open_zone(int zone, int room)
 {
 	char dir[64];
 
-	snprintf(dir, sizeof(dir), "%s/maps/%d", data_dir(), zone);
+	house_close();
+	snprintf(dir, sizeof(dir), room ? "%s/maps/mh%d" : "%s/maps/%d",
+		 data_dir(), room ? room : zone);
 	if (map_open(dir))
 		say_problem("No map for zone %d.", zone);
-	map3d_sky(zone);
+	if (room)
+		map3d_indoors();
+	else
+		map3d_sky(zone);
 	doors_open(dir);
-	if (npc_open(dir))
+	if (npc_open(dir) && !room)
 		say_problem("No NPCs in zone %d.", zone);
-	if (!move_open(zone))
+	if (room ? !move_open_room(room) : !move_open(zone))
 		say_problem("No collision for zone %d.", zone);
-	log_line("zone %d open, %d KB free, %d in one piece\n", zone,
-		 total_free_kb(), largest_free_kb());
+	if (room)
+		house_open(room);
+	log_line("zone %d room %d open, %d KB free, %d in one piece\n", zone,
+		 room, total_free_kb(), largest_free_kb());
 	lines_open(zone);
 	dialog_zone(zone);
 }
@@ -1226,6 +1235,8 @@ int main(void)
 	int zoom = 256, zone = 0, seconds = 0;
 	uint32_t changes = 0, moved = 0;
 	bool housed = false;
+	/* the Mog House room open, or 0 */
+	int house = 0;
 	bool turned = false;
 	/* the character the offline viewer walks, in yalms */
 	float me[3] = { start[0] / 256.0f + OFFLINE_ASIDE, start[1] / 256.0f,
@@ -1261,7 +1272,7 @@ int main(void)
 		zone = atoi(settings_get("zone", "0"));
 		if (zone <= 0)
 			zone = OFFLINE_ZONE;
-		open_zone(zone);
+		open_zone(zone, 0);
 		music_play(OFFLINE_MUSIC);
 		npc_ghost(OFFLINE_SELF);
 		/*
@@ -1398,10 +1409,18 @@ int main(void)
 			if (!net_poll())
 				stop("The zone ended");
 			step_to(STEP_ZONE);
-			if (z->zone && z->zone != zone) {
+			/* a room with no map of its own leaves the town's */
+			int inside = !z->in_mog_house	    ? 0 :
+				     z->mog_room == house   ? house :
+				     house_has(z->mog_room) ? z->mog_room :
+							      0;
+
+			if (z->zone && (z->zone != zone || inside != house)) {
+				if (z->zone != zone)
+					cutscene_reset();
 				zone = z->zone;
-				cutscene_reset();
-				open_zone(zone);
+				house = inside;
+				open_zone(zone, house);
 			}
 			/* a new zone, or a place the server put us in it */
 			if (z->changes != changes || z->moved != moved) {
@@ -1432,7 +1451,7 @@ int main(void)
 				doors_tick(z, dt, z->pos);
 				step_to(STEP_EVENTS);
 				/* an event's mark is no zone line crossed */
-				if (!cutscene_running())
+				if (!cutscene_running() && !house)
 					lines_check(z);
 				chat_poll(z);
 				battle_poll(z);
@@ -1502,6 +1521,7 @@ int main(void)
 		changed |= map_view(x, y, zoom);
 		step_to(STEP_DOORS);
 		doors_draw();
+		house_draw(z);
 		step_to(STEP_NPC);
 		npc_draw(x, y, zoom, changed);
 		if (!z)

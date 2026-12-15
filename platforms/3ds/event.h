@@ -156,6 +156,12 @@ struct ev_marker {
 };
 int ev_marker(struct ev_marker *m);
 
+/*
+ * The zone whose map the event's scene is in (0x34, 0x35), 0 when the
+ * script gives none
+ */
+int ev_area(void);
+
 /* the zone's map the event opens */
 int ev_map(int *zone, int *number);
 /* The viewer's: who's speed, units a second, 0 when unknown */

@@ -1551,6 +1551,8 @@ static struct {
 	char name[17]; /* empty as it was */
 } g_event_look[EVENT_LOOKS];
 static int g_nevent_looks;
+/* the zone an event's scene shows in place of ours, 0 when ours */
+static int g_event_area;
 
 /* the name an event gives an actor, or NULL */
 static const char *event_name(u32 id)
@@ -1611,6 +1613,33 @@ static void event_looks(int running)
 }
 
 static void event_map(void);
+static void scenery(u16 zone, const char *path, int ground);
+
+/*
+ * The map an event's scene is in, while it lasts. Our zone's collision
+ * stays, as our character is still in it.
+ */
+static void event_area(void)
+{
+	char path[64];
+	int want = ev_area();
+	FILE *f;
+
+	if (want == (int)g_zone.zone || g_room_in)
+		want = 0;
+	if (want == g_event_area)
+		return;
+	data_path(path, sizeof(path), "zones/z%u.xz3",
+		  want ? (u16)want : g_zone.zone);
+	f = fopen(path, "rb");
+	if (!f) {
+		log_line("event: zone %d has no pack\n", want);
+		return;
+	}
+	fclose(f);
+	g_event_area = want;
+	scenery(want ? (u16)want : g_zone.zone, path, 0);
+}
 
 static void event_music(void)
 {
@@ -1661,6 +1690,7 @@ static int event_camera(float dt)
 	event_music();
 	event_looks(ev_state() != EV_OFF);
 	event_map();
+	event_area();
 	{
 		struct ev_magic c;
 
@@ -6250,7 +6280,7 @@ static void names(const C3D_Mtx *view)
 		float far, fade;
 		C3D_FVec h;
 
-		if (!e->seen || e->hidden)
+		if (!e->seen || e->hidden || g_event_area)
 			continue;
 		far = dx * dx + dz * dz;
 		if (far > g_far * g_far)
@@ -8681,6 +8711,16 @@ static void zone_pack(u16 zone, u16 room)
 		return;
 	}
 	g_pack_zone = zone;
+	g_event_area = 0;
+	scenery(zone, path, 1);
+}
+
+/*
+ * The zone's map, sky and weather in place of those read, and its
+ * collision when ground is set.
+ */
+static void scenery(u16 zone, const char *path, int ground)
+{
 	/*
 	 * the GPU done with the last frame, which draws the old pack and the
 	 * old zone's characters: theirs are made again as they come
@@ -8695,9 +8735,11 @@ static void zone_pack(u16 zone, u16 room)
 		read_near(g_zone.pos[0], g_zone.pos[2]);
 		log_line("zone %u: pack, %lu KB heap free\n", zone,
 			 heap_free_kb());
-		log_line("zone %u: %s, %lu KB heap free\n", zone,
-			 col_zone(zone, g_up) ? "collision" : "no collision",
-			 heap_free_kb());
+		if (ground)
+			log_line("zone %u: %s, %lu KB heap free\n", zone,
+				 col_zone(zone, g_up) ? "collision" :
+							"no collision",
+				 heap_free_kb());
 		log_line("zone %u: %s, %lu KB heap free\n", zone,
 			 sky_zone(zone) ? "sky" : "no sky", heap_free_kb());
 		sky_images_zone(zone);
@@ -8714,8 +8756,12 @@ static void zone_pack(u16 zone, u16 room)
 			(unsigned long)(linearSpaceFree() / 1024),
 			heap_free_kb());
 	} else {
+		FILE *f = fopen(path, "rb");
+
 		log_line("zone %u: no pack (%s)\n", zone,
 			 f ? "not read" : "not on the card");
+		if (f)
+			fclose(f);
 	}
 }
 
@@ -12267,7 +12313,9 @@ static void net_frame(float dt)
 		 */
 		int model = e->kind == XI_MODEL && e->model;
 		int stand_in = model && !gear_model_shown(e->model);
+		/* a scene elsewhere has none of our zone's but us */
 		int here = e->seen && (!e->hidden || event_shown(e->id)) &&
+			   (!g_event_area || e->id == g_login.character) &&
 			   (dressed ||
 			    (model && (!stand_in || world_fx(e->model))));
 		/*

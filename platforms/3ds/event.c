@@ -260,6 +260,7 @@ static struct {
 	struct ev_marker marker[CHANGES];
 	/* the map to open (0x89, 0x8D): its zone (0 none) and number */
 	int map_zone, map_number;
+	int area; /* 0x34's and 0x35's zone */
 } g_set_by;
 
 static struct {
@@ -1894,6 +1895,11 @@ static int step(void)
 		g_set_by.map_zone = word(1);
 		g_set_by.map_number = 0;
 		break;
+	case 0x34:
+	case 0x35:
+		/* the scene moves to the zone at +1, 0 back to ours */
+		g_set_by.area = word(1);
+		break;
 	case 0x8D:
 		/* as 0x89, its map +3; below 0 the client's region maps */
 		if (word(1) > 0) {
@@ -2811,6 +2817,11 @@ int ev_marker(struct ev_marker *m)
 	memmove(g_set_by.marker, g_set_by.marker + 1,
 		sizeof(*m) * (size_t)g_set_by.nmarkers);
 	return 1;
+}
+
+int ev_area(void)
+{
+	return g_ev.state == EV_OFF ? 0 : g_set_by.area;
 }
 
 int ev_map(int *zone, int *number)

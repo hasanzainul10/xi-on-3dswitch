@@ -248,6 +248,32 @@ the radar in three of bank E's 4 KB character slots. A zone drawn as a
 2D map therefore shows 9 characters at most, not 12. The bottom screen's
 font and window tiles share banks H and I with the console's two maps.
 
+## Signing in and Wi-Fi
+
+Before the game, `source/signin.c` can take the bottom screen. It opens
+when there is no `login.txt`, when the login in it fails, or when SELECT
+is held at boot. A good `login.txt` signs in with no page. `login=0` in
+`settings.txt` skips the page and the server: the viewer with no server.
+
+- **Form.** Server, User and Password are touched to open the keyboard
+  (`keys_type`); the password shows as stars. Remember writes `login.txt`
+  (`xinds/` on the card) once a character is in. Sign in, Wi-Fi and
+  Offline are buttons; the D-pad walks the items and A uses one.
+- **Characters.** More than one on the account shows a list, race beside
+  each name. One goes straight in. B goes back to the form.
+- **Wi-Fi** (`source/wifi.c`). The networks in range, strongest first,
+  with their security and signal. A or a touch joins; a secured one asks
+  for its key. The network and key are kept in `wifi.txt`, the next
+  start joins it, and a dropped link joins it again. With no `wifi.txt`
+  the console's own saved connection is used. The page opens by itself
+  when no join works. Keys show as typed.
+- A failed join, sign in or zone start comes back to the form with the
+  reason in red.
+
+Tested in melonDS: the form, scanning and joining its network, a failed
+server connection, the keyboard, Offline. Not tested: a real sign in
+from the page, a secured network, a DSi.
+
 ## Pages the game opens
 
 These take the bottom screen until closed (`source/shop.c`).

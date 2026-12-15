@@ -32,9 +32,15 @@
 #define PROP_SLOT 9
 /* a cached file's kind: a battle kind, or this and a ranged class */
 #define SHOT_KEY 240
-/* and a riding and a working one's */
+/* and a riding and a working one's, and a rider's on another mount */
 #define RIDE_KEY 255
 #define WORK_KEY 254
+#define MOUNT_KEY 253
+/* a piece that is no picture: where a rider sits (x, y less this) */
+#define SEAT_CLASS 2
+#define SEAT_BIAS 128
+/* mount.tab's byte for a mount that has no rider layers */
+#define NO_VARIANT 255
 #define RACES 8
 /* the files kept: a DSi has 16 MB, a DS 4 */
 #define CACHED_DSI 256
@@ -69,6 +75,8 @@ struct file {
 struct piece {
 	const uint8_t *head;
 	int depth, slot;
+	/* where the rider sits on a mount, added to the piece's place */
+	int dx, dy;
 };
 
 /*
@@ -84,6 +92,8 @@ struct piece {
 struct set {
 	struct gear_look look;
 	struct file *files[SLOTS];
+	/* the rider's pose on a mount other than the chocobo, else -1 */
+	int variant;
 	unsigned int used;
 	bool full;
 };
@@ -170,6 +180,21 @@ int gear_kind(int race, uint16_t main)
 	return table_byte(&kinds, "%s/battle/%d.xk", race, main);
 }
 
+/*
+ * The pose of the rider on a mount (g/<race>/mount.tab, a byte a mount),
+ * or -1 for the chocobo's layers: the chocobo, or a mount that has none.
+ */
+static int variant_of(const struct gear_look *look)
+{
+	static struct table poses;
+	int v;
+
+	if (!look->ride || !look->mount)
+		return -1;
+	v = table_byte(&poses, "%s/g/%d/mount.tab", look->race, look->mount);
+	return v == NO_VARIANT ? -1 : v;
+}
+
 int gear_shot(int race, uint16_t ranged)
 {
 	static struct table classes;
@@ -185,6 +210,8 @@ static void load(struct file *f)
 
 	if (f->kind == RIDE_KEY)
 		snprintf(kind, sizeof(kind), ".r");
+	else if (f->kind == MOUNT_KEY)
+		snprintf(kind, sizeof(kind), ".m");
 	else if (f->kind == WORK_KEY)
 		snprintf(kind, sizeof(kind), ".w");
 	else if (f->kind > SHOT_KEY)
@@ -237,9 +264,12 @@ static struct file *file_of(int race, int slot, int model, int kind)
 
 static int model_of(const struct gear_look *look, int slot)
 {
-	/* the chocobo's one model, or the rod, which is the ranged weapon */
-	if (slot == PROP_SLOT)
-		return look->ride ? 0 : look->weapon[2] & 0xFFF;
+	/* the mount, or the rod, which is the ranged weapon */
+	if (slot == PROP_SLOT) {
+		if (!look->ride)
+			return look->weapon[2] & 0xFFF;
+		return variant_of(look) >= 0 ? look->mount : 0;
+	}
 	if (slot >= BODY)
 		return look->weapon[slot - BODY] & 0xFFF;
 	return slot ? look->armour[slot - 1] & 0xFFF : look->face;
@@ -273,6 +303,7 @@ static bool same_look(const struct gear_look *a, const struct gear_look *b)
 {
 	return a->race == b->race && a->face == b->face && a->kind == b->kind &&
 	       a->shot == b->shot && a->ride == b->ride && a->work == b->work &&
+	       a->mount == b->mount &&
 	       !memcmp(a->armour, b->armour, sizeof(a->armour)) &&
 	       ((!a->kind && !a->shot && a->work != GEAR_FISH) ||
 		!memcmp(a->weapon, b->weapon, sizeof(a->weapon)));
@@ -328,6 +359,7 @@ static struct set *set_of(const struct gear_look *look)
 		let_go(t);
 		t->look = *look;
 	}
+	t->variant = variant_of(look);
 	t->used = ++ticks;
 	for (s = 0; s < SLOTS && !t->full; s++) {
 		int slot = slot_at(look, s);
@@ -344,8 +376,10 @@ static struct set *set_of(const struct gear_look *look)
 		    (weapon && ((!look->kind && !look->shot && !look->work) ||
 				!model_of(look, slot))))
 			continue;
-		if (look->ride)
+		if (look->ride && s == BODY)
 			key = RIDE_KEY;
+		else if (look->ride)
+			key = t->variant >= 0 ? MOUNT_KEY : RIDE_KEY;
 		else if (look->work)
 			key = WORK_KEY;
 		else
@@ -386,17 +420,26 @@ static int frames_in(const struct file *f, int motion)
 	return e < 0 ? 0 : frames_at(f, e);
 }
 
+/*
+ * The file whose motions say how the look moves: the first layer, or
+ * the mount, whose layers are one pose each.
+ */
+static const struct file *mover(const struct set *t)
+{
+	return t->variant >= 0 ? t->files[BODY] : t->files[0];
+}
+
 int gear_frames(const struct gear_look *look, int motion)
 {
 	const struct set *t = set_of(look);
 
-	return t ? frames_in(t->files[0], motion) : 0;
+	return t ? frames_in(mover(t), motion) : 0;
 }
 
 int gear_cycle_ms(const struct gear_look *look, int motion)
 {
 	const struct set *t = set_of(look);
-	const struct file *f = t ? t->files[0] : NULL;
+	const struct file *f = t ? mover(t) : NULL;
 	int e = f ? entry_of(f, motion) : -1;
 
 	if (e < 0 || !frames_at(f, e))
@@ -405,12 +448,12 @@ int gear_cycle_ms(const struct gear_look *look, int motion)
 }
 
 /* A view's first byte (how many pieces), or NULL when it is not there. */
-static const uint8_t *view(const struct file *f, int motion, int frame,
-			   int facing, const uint8_t **end)
+static const uint8_t *view_at(const struct file *f, int e, int frame,
+			      int facing, const uint8_t **end)
 {
 	const uint8_t *places = f->data + MOTIONS_AT + ENTRY * f->data[4];
 	uint32_t at, stop;
-	int e = entry_of(f, motion), k = 0, i;
+	int k = 0, i;
 
 	if (e < 0 || frame >= frames_at(f, e))
 		return NULL;
@@ -425,15 +468,51 @@ static const uint8_t *view(const struct file *f, int motion, int frame,
 	return f->data + at;
 }
 
+static const uint8_t *view(const struct file *f, int motion, int frame,
+			   int facing, const uint8_t **end)
+{
+	return view_at(f, entry_of(f, motion), frame, facing, end);
+}
+
+/* A rider's pose view: the file's motion named v<variant>, frame 0. */
+static const uint8_t *pose(const struct file *f, int variant, int facing,
+			   const uint8_t **end)
+{
+	char name[4] = {'v', (char)('0' + variant / 10 % 10),
+			(char)('0' + variant % 10), 0};
+	int i;
+
+	for (i = 0; i < f->data[4]; i++)
+		if (!memcmp(f->data + MOTIONS_AT + ENTRY * i, name, 4))
+			return view_at(f, i, 0, facing, end);
+	return NULL;
+}
+
+/* Where the mount's view says its rider sits; false when it does not. */
+static bool seat_in(const uint8_t *p, const uint8_t *end, int *dx, int *dy)
+{
+	int count = *p++, i;
+
+	for (i = 0; i < count && p + PIECE_HEAD <= end; i++) {
+		if (p[0] == SEAT_CLASS) {
+			*dx = p[1] - SEAT_BIAS;
+			*dy = p[2] - SEAT_BIAS;
+			return true;
+		}
+		p += PIECE_HEAD + u16_at(p + 8);
+	}
+	return false;
+}
+
 /* Puts one piece's pixels down in its slot's colours. */
 static void put(const struct piece *p, uint8_t *pix)
 {
 	static uint8_t rows[SIZE * SIZE / 2];
 	const uint8_t *h = p->head;
-	int x = h[1], y = h[2], w = h[3], ht = h[4], pw = (w + 1) / 2;
-	int len = u16_at(h + 8), i, j;
+	int x = h[1] + p->dx, y = h[2] + p->dy, w = h[3], ht = h[4];
+	int pw = (w + 1) / 2, len = u16_at(h + 8), i, j;
 
-	if (x + w > SIZE || y + ht > SIZE ||
+	if (h[0] == SEAT_CLASS || h[1] + w > SIZE || h[2] + ht > SIZE ||
 	    lz11_size(h + PIECE_HEAD, len) != (size_t)(pw * ht) ||
 	    lz11_decode(h + PIECE_HEAD, len, rows))
 		return;
@@ -441,7 +520,8 @@ static void put(const struct piece *p, uint8_t *pix)
 		for (i = 0; i < w; i++) {
 			int c = (rows[j * pw + i / 2] >> ((i & 1) * 4)) & 15;
 
-			if (c)
+			if (c && x + i >= 0 && x + i < SIZE && y + j >= 0 &&
+			    y + j < SIZE)
 				pix[(y + j) * SIZE + x + i] = p->slot * 15 + c;
 		}
 	}
@@ -490,7 +570,7 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 	struct file *const *files = t ? t->files : NULL;
 	struct piece pieces[PIECES];
 	struct drawing *d = NULL;
-	int hides = 0, n = 0, s, i, j;
+	int hides = 0, n = 0, s, i, j, dx = 0, dy = 0;
 
 	if (!t)
 		return false;
@@ -510,6 +590,13 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 	for (s = 0; s < SLOTS; s++)
 		if (files[s])
 			hides |= u16_at(files[s]->data + 6);
+	if (t->variant >= 0) {
+		const uint8_t *end, *p = view(files[BODY], motion, frame,
+					      facing, &end);
+
+		if (!p || !seat_in(p, end, &dx, &dy))
+			return false;
+	}
 	for (s = 0; s < SLOTS; s++) {
 		const uint8_t *end, *p;
 		int count;
@@ -517,7 +604,10 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 
 		if (!files[s])
 			continue;
-		p = view(files[s], motion, frame, facing, &end);
+		if (t->variant >= 0 && s < BODY)
+			p = pose(files[s], t->variant, facing, &end);
+		else
+			p = view(files[s], motion, frame, facing, &end);
 		if (!p && s >= BODY)
 			continue;
 		if (!p)
@@ -532,6 +622,12 @@ bool gear_draw(const struct gear_look *look, int motion, int frame, int facing,
 				pieces[n].head = p;
 				pieces[n].depth = (int16_t)u16_at(p + 6);
 				pieces[n].slot = s;
+				pieces[n].dx = t->variant >= 0 && s < BODY ?
+						       dx :
+						       0;
+				pieces[n].dy = t->variant >= 0 && s < BODY ?
+						       dy :
+						       0;
 				n++;
 			}
 			p += PIECE_HEAD + len;

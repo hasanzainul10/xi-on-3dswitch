@@ -21,8 +21,10 @@ struct gear_look {
 	uint8_t kind;
 	/* its ranged weapon's class (gear_shot()) while shooting, else 0 */
 	uint8_t shot;
-	/* 1 on a chocobo, drawn without weapons; kind and shot are then 0 */
+	/* 1 on a mount, drawn without weapons; kind and shot are then 0 */
 	uint8_t ride;
+	/* the mount's number; 0 is the chocobo (the 0x0AE list's numbers) */
+	uint8_t mount;
 	/* GEAR_CRAFT or GEAR_FISH while at it, else 0 */
 	uint8_t work;
 	uint16_t armour[5]; /* head, body, hands, legs, feet models */

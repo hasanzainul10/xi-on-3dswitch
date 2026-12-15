@@ -344,8 +344,9 @@ static float walk(struct xi_zone *z, uint32_t held, float dt)
 	return walk_at(z->pos, &z->yaw, z->speed ? z->speed : 40, held, dt);
 }
 
-/* the server's status of a character on a chocobo, and synthesizing */
+/* the server's status of a rider (a chocobo or other mount), synthesizing */
 #define STATUS_CHOCOBO 5
+#define STATUS_MOUNT 85
 #define STATUS_SYNTH 44
 
 /* The motion a character holds while it stands, by its status. */
@@ -491,7 +492,8 @@ static struct gear_look *look_of(const struct xi_entity *e,
 		return NULL;
 	memset(look, 0, sizeof(*look));
 	look->race = e->race;
-	look->ride = e->status == STATUS_CHOCOBO;
+	look->ride = e->status == STATUS_CHOCOBO || e->status == STATUS_MOUNT;
+	look->mount = e->status == STATUS_MOUNT ? e->mount : 0;
 	look->face = e->look[0];
 	for (i = 0; i < 5; i++)
 		look->armour[i] = e->look[i + 1];
@@ -543,7 +545,8 @@ static struct gear_look *our_look(const struct xi_zone *z,
 		}
 	if (!from)
 		return NULL;
-	look->ride = z->status == STATUS_CHOCOBO;
+	look->ride = z->status == STATUS_CHOCOBO || z->status == STATUS_MOUNT;
+	look->mount = z->status == STATUS_MOUNT ? z->mount : 0;
 	look->face = from[0];
 	for (i = 0; i < 5; i++)
 		look->armour[i] = from[i + 1];

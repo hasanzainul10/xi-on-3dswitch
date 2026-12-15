@@ -16,6 +16,7 @@
 #include "net.h"
 #include "page.h"
 #include "settings.h"
+#include "wifi.h"
 
 #define VERSION "30251227_0"
 
@@ -81,26 +82,29 @@ static bool load_huffman(void)
 	return ok && xi_huffman_init(&huffman, table);
 }
 
-struct xi_zone *net_start(void)
+/* the sign-in page draws its own progress, so the start's lines are off */
+static bool quiet;
+
+static void say(const char *fmt, const char *arg)
 {
-	struct in_addr gw, mask, dns[2];
-	char err[160];
+	if (!quiet)
+		page_say(fmt, arg);
+}
+
+bool net_signin(char *err, size_t errn)
+{
 	uint32_t ip;
 
 	if (!load_huffman()) {
-		page_say("No compress.dat in %s", data_dir());
-		return NULL;
+		snprintf(err, errn, "No compress.dat in %s", data_dir());
+		return false;
 	}
-	page_say("Wi-Fi...");
-	if (!Wifi_InitDefault(WFC_CONNECT | WIFI_ATTEMPT_DSI_MODE)) {
-		page_say("No Wi-Fi connection");
-		return NULL;
-	}
-	page_say("IP %s",
-	       inet_ntoa(Wifi_GetIPInfo(&gw, &mask, &dns[0], &dns[1])));
+	if (!wifi_connect(err, errn))
+		return false;
+	say("IP %s", wifi_address());
 	if (!xi_resolve(server, &ip)) {
-		page_say("Can't find %s", server);
-		return NULL;
+		snprintf(err, errn, "Can't find %s", server);
+		return false;
 	}
 	memset(&login, 0, sizeof(login));
 	login.server.ip = ip;
@@ -111,32 +115,93 @@ struct xi_zone *net_start(void)
 	login.server.loader[1] = 2;
 	snprintf(login.server.client_version,
 		 sizeof(login.server.client_version), "%s", VERSION);
-	page_say("Signing in as %s...", user);
-	if (!xi_signin(&login, user, password, err, sizeof(err))) {
-		page_say("%s", err);
-		return NULL;
+	say("Signing in as %s...", user);
+	return xi_signin(&login, user, password, err, errn);
+}
+
+int net_characters(void)
+{
+	return login.ncharacters;
+}
+
+const char *net_character(int i, int *race)
+{
+	*race = login.characters[i].race;
+	return login.characters[i].name;
+}
+
+bool net_enter(int pick, char *err, size_t errn)
+{
+	if (pick < 0 || pick >= login.ncharacters) {
+		snprintf(err, errn, "No character %d", pick);
+		return false;
 	}
-	if (which >= login.ncharacters) {
-		page_say("No character %d", which);
-		return NULL;
-	}
-	page_say("%s", login.characters[which].name);
-	if (!xi_select(&login, which, err, sizeof(err))) {
-		page_say("%s", err);
-		return NULL;
-	}
+	which = pick;
+	say("%s", login.characters[which].name);
+	if (!xi_select(&login, which, err, errn))
+		return false;
 	zone = calloc(1, sizeof(*zone));
 	if (!zone) {
-		page_say("No memory for the zone (%u bytes)",
-		       (unsigned int)sizeof(*zone));
-		return NULL;
+		snprintf(err, errn, "No memory for the zone (%u bytes)",
+			 (unsigned int)sizeof(*zone));
+		return false;
 	}
 	if (!xi_zone_start(zone, &login, &huffman)) {
-		page_say("%s", zone->err);
-		return NULL;
+		snprintf(err, errn, "%s", zone->err);
+		free(zone);
+		zone = NULL;
+		return false;
 	}
 	zone->unity_chat_on = strcmp(settings_get("unity_chat", "1"), "0") != 0;
+	return true;
+}
+
+struct xi_zone *net_start(void)
+{
+	char err[160];
+
+	if (!net_signin(err, sizeof(err)) ||
+	    !net_enter(which, err, sizeof(err))) {
+		page_say("%s", err);
+		return NULL;
+	}
 	return zone;
+}
+
+struct xi_zone *net_zone(void)
+{
+	return zone;
+}
+
+char *net_field(int i, size_t *size)
+{
+	quiet = true;
+	switch (i) {
+	case 0:
+		*size = sizeof(server);
+		return server;
+	case 1:
+		*size = sizeof(user);
+		return user;
+	default:
+		*size = sizeof(password);
+		return password;
+	}
+}
+
+bool net_save(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < sizeof(login_files) / sizeof(*login_files) - 1; i++) {
+		FILE *f = fopen(login_files[i], "w");
+
+		if (!f)
+			continue;
+		fprintf(f, "%s\n%s\n%s\n%d\n", server, user, password, which);
+		return fclose(f) == 0;
+	}
+	return false;
 }
 
 /*
@@ -164,7 +229,7 @@ static void keep_link(void)
 	lost = true;
 	if (xi_ms() - asked >= 5000) {
 		asked = xi_ms();
-		Wifi_AutoConnect();
+		wifi_rejoin();
 	}
 }
 

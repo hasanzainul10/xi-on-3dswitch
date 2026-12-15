@@ -192,3 +192,46 @@ void keys_draw(const char *to, const char *line, const char *hint)
 			draw_key(&k, row);
 		}
 }
+
+bool keys_type(const char *to, char *text, size_t size)
+{
+	char line[KEYS_TEXT_MAX + 1];
+	size_t n;
+	bool dirty = true;
+
+	snprintf(line, sizeof(line), "%s", text);
+	n = strlen(line);
+	keys_open();
+	for (;;) {
+		uint32_t down;
+		touchPosition touch = { 0 };
+		int key;
+
+		if (dirty) {
+			keys_draw(to, line, "A sends  B leaves it");
+			dirty = false;
+		}
+		cothread_yield_irq(IRQ_VBLANK);
+		scanKeys();
+		down = keysDown();
+		if (down & KEY_TOUCH)
+			touchRead(&touch);
+		if (down & KEY_B)
+			return false;
+		key = down ? keys_input(down, touch.px, touch.py) : KEYS_NONE;
+		if (key == KEYS_SEND || down & KEY_A) {
+			snprintf(text, size, "%s", line);
+			return true;
+		}
+		if (key == '\b' && n) {
+			line[--n] = 0;
+		} else if (key >= ' ' && key < 127 && n + 1 < size &&
+			   n < KEYS_TEXT_MAX) {
+			line[n++] = (char)key;
+			line[n] = 0;
+		} else if (key != KEYS_REDRAW) {
+			continue;
+		}
+		dirty = true;
+	}
+}

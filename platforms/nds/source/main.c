@@ -48,6 +48,7 @@
 #include "mapview.h"
 #include "move.h"
 #include "net.h"
+#include "signin.h"
 #include "fx.h"
 #include "menu.h"
 #include "music.h"
@@ -1230,6 +1231,26 @@ static int zoom_toward(int zoom, int mark)
 	return zoom + step;
 }
 
+/*
+ * The zone to play in on a server, or NULL for the viewer with no server.
+ * login.txt is used as it is, unless SELECT is held or it fails; then the
+ * page asks. settings.txt's login=0 skips all of it.
+ */
+static struct xi_zone *go_online(void)
+{
+	bool saved;
+
+	if (!strcmp(settings_get("login", "1"), "0"))
+		return NULL;
+	scanKeys();
+	saved = net_configured();
+	if (saved && !(keysHeld() & KEY_SELECT) && net_start())
+		return net_zone();
+	return signin_run(saved ? "Could not play online" : NULL) ?
+		       net_zone() :
+		       NULL;
+}
+
 int main(void)
 {
 	struct xi_zone *z = NULL;
@@ -1262,10 +1283,8 @@ int main(void)
 	dialog_init();
 	crossbar_init();
 	music_init();
-	if (net_configured()) {
-		z = net_start();
-		if (!z)
-			stop("Could not play online");
+	z = go_online();
+	if (z) {
 		npc_show_listed(false);
 		npc_ghost(z->login->character);
 	} else {

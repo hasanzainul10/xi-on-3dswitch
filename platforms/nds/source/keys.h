@@ -7,6 +7,8 @@
 #ifndef XINDS_KEYS_H
 #define XINDS_KEYS_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define KEYS_TEXT_MAX 100
@@ -32,5 +34,10 @@ int keys_input(uint32_t down, int x, int y);
  * one
  */
 void keys_draw(const char *to, const char *line, const char *hint);
+/*
+ * Takes over the screen to type a line, starting from text (size bytes).
+ * True with the line in text when A or Send ends it, false on B.
+ */
+bool keys_type(const char *to, char *text, size_t size);
 
 #endif

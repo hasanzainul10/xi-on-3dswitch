@@ -317,13 +317,13 @@ def download(url, dest):
 # libraries, linked into the CIA, and its folder for the card. Their
 # source is https://github.com/hasanzainul10/xi3ds-lsb.
 OFFLINE_URL = ('https://github.com/hasanzainul10/xi-on-3dswitch/'
-               'releases/download/3ds-v0.5/')
+               'releases/download/3ds-v0.6/')
 OFFLINE_LIBS = 'xiserver-libs.zip'
 OFFLINE_CARD = 'xiserver-card.zip'
 OFFLINE_SHA256 = {
     OFFLINE_LIBS: (
-        '67e58a44580e11862c3da9bcce065032'
-        '1de2f72075c0d6632790065ab7145e1f'),
+        'f31d2d7f4f6a732b07f58251384f9d51'
+        'd954b831b5fddd696c353977bd92840e'),
     OFFLINE_CARD: (
         '06d8f2401ee94389633fac5adfb09121'
         'd982dcfc8c3108e31e12f8e4b06161f5'),

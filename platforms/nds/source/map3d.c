@@ -1591,10 +1591,10 @@ static bool heap_spared(void)
 
 /*
  * Lets one list go for e: the one drawn longest ago, or with all of them
- * in this frame, the farthest one that is farther than e. False when
- * there is none.
+ * in this frame, the farthest one that is farther than e. With only
+ * stale, never one drawn in this frame. False when there is none.
  */
-static bool let_go(const struct entry *e)
+static bool let_go(const struct entry *e, bool stale)
 {
 	int i, old = -1, far = -1, most = list_away(e);
 
@@ -1610,6 +1610,8 @@ static bool let_go(const struct entry *e)
 	}
 	if (old >= 0 && cache[old].drawn != frame)
 		far = old;
+	else if (stale)
+		far = -1;
 	if (far < 0)
 		return false;
 	drop(far);
@@ -1618,11 +1620,15 @@ static bool let_go(const struct entry *e)
 
 /*
  * A free slot for e, and the memory to load it into, letting other lists
- * go until it fits. A list read ahead takes only what is free.
+ * go until it fits. A list read ahead takes only what is free. When the
+ * heap is short, only lists not in view go: freeing those in view may
+ * not make room in one piece, and would leave no map at all.
  */
 static bool make_room(const struct entry *e, int *c, uint8_t **packed,
 		      uint32_t **list)
 {
+	bool short_heap = false;
+
 	for (;;) {
 		int i, empty = -1;
 
@@ -1638,8 +1644,9 @@ static bool make_room(const struct entry *e, int *c, uint8_t **packed,
 			}
 			free(*packed);
 			free(*list);
+			short_heap = true;
 		}
-		if (wanted_ahead || !let_go(e))
+		if (wanted_ahead || !let_go(e, short_heap))
 			return false;
 	}
 }

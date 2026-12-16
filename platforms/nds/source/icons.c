@@ -15,9 +15,11 @@
 /* the file's icons are RGBA4, in the PICA200's 8 by 8 tiles */
 #define ICON_BYTES (ICON_PX * ICON_PX * 2)
 
-/* the file is opened only to read an icon, as the DS can hold few open */
+/*
+ * The file is opened only to read an icon, as the DS can hold few open.
+ * Its index stays there too: in RAM it would take 88 KB the map needs.
+ */
 static char path[64];
-static u16 *index_of;
 static u32 count;
 
 void icons_init(void)
@@ -37,33 +39,34 @@ void icons_init(void)
 		goto fail;
 	memcpy(&count, head + 8, 4);
 	memcpy(&px, head + 12, 4);
-	step = "heap";
-	index_of = px == ICON_PX ? malloc(4 * (size_t)count) : NULL;
-	if (!index_of)
-		goto fail;
-	step = "index";
-	if (fread(index_of, 4, count, file) != count)
+	step = "size";
+	if (px != ICON_PX)
 		goto fail;
 	fclose(file);
 	log_line("%s: %lu icons\n", path, (unsigned long)count);
 	return;
 fail:
 	log_line("%s: not read at %s, errno %d\n", path, step, errno);
-	free(index_of);
-	index_of = NULL;
 	count = 0;
 	if (file)
 		fclose(file);
 }
 
-/* where item's icon is among the file's, or -1 (index: 2 words each) */
-static int place_of(u16 item)
+/*
+ * Where item's icon is among the file's, or -1. The index after the
+ * head has 2 words an icon, the item's number first.
+ */
+static int place_of(FILE *file, u16 item)
 {
 	u32 lo = 0, hi = count;
 
 	while (lo < hi) {
 		u32 mid = (lo + hi) / 2;
-		u16 number = index_of[2 * mid];
+		u16 number;
+
+		if (fseek(file, 16 + 4 * (long)mid, SEEK_SET) ||
+		    fread(&number, 2, 1, file) != 1)
+			return -1;
 
 		if (number == item)
 			return (int)mid;
@@ -92,14 +95,15 @@ static u16 texel(const u16 *t, int x, int y)
 bool icon_read(uint16_t item, uint16_t *px)
 {
 	u16 buf[ICON_PX * ICON_PX];
-	int place = count && item && item != 0xFFFF ? place_of(item) : -1;
 	FILE *file;
 	bool read;
+	int place;
 
-	if (place < 0)
+	if (!count || !item || item == 0xFFFF)
 		return false;
 	file = fopen(path, "rb");
-	read = file &&
+	place = file ? place_of(file, item) : -1;
+	read = place >= 0 &&
 	       !fseek(file, 16 + 4 * (long)count + (long)place * ICON_BYTES,
 		      SEEK_SET) &&
 	       fread(buf, 1, ICON_BYTES, file) == ICON_BYTES;

@@ -13,8 +13,12 @@
 
 #include "net/xinet.h"
 
-/* who a spell or ability may target: us, and an enemy */
+/* who a spell or ability may target, as the game's tables say */
 #define TARGETS_US 0x01
+#define TARGETS_PLAYER 0x02
+#define TARGETS_PARTY 0x04
+#define TARGETS_ALLY 0x08
+#define TARGETS_NPC 0x10
 #define TARGETS_ENEMY 0x20
 
 /*
@@ -83,7 +87,8 @@ const char *ability_name(int kind, u16 id);
 /*
  * Whether a spell (XI_MAGIC), weapon skill or job ability meant for
  * entity t goes on us instead: with on_us or no t, and, as the game's,
- * when it may not be used on t but may on us (Enaero on a monster)
+ * when it may not be used on t but may on us (Enaero on a monster, Cure
+ * on a shop's NPC)
  */
 int use_on_us(const struct xi_zone *z, int action, u16 id, int t, int on_us);
 

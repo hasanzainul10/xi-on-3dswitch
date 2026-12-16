@@ -228,8 +228,15 @@ int use_on_us(const struct xi_zone *z, int action, u16 id, int t, int on_us)
 	if (action == XI_WEAPON_SKILL)
 		return 0;
 	can = action == XI_MAGIC ? spell_targets(id) : ability_targets(id);
-	fits = target_is_monster(z, t) ? can & TARGETS_ENEMY :
-					 can & ~TARGETS_US & ~TARGETS_ENEMY;
+	/* the NPC bit is for our pet; other NPCs take no spells */
+	if (target_is_monster(z, t))
+		fits = can & TARGETS_ENEMY;
+	else if (target_in_party(z, t))
+		fits = can & (TARGETS_PARTY | TARGETS_ALLY);
+	else if (z->entity[t].is_player)
+		fits = can & TARGETS_PLAYER;
+	else
+		fits = z->pet.index && t == z->pet.index && (can & TARGETS_NPC);
 	return can && !fits && (can & TARGETS_US);
 }
 

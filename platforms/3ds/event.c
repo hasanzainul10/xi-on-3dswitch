@@ -36,6 +36,9 @@
 #include "datadir.h"
 #include "event.h"
 
+uint64_t xi_ms(void);
+void log_line(const char *fmt, ...);
+
 #define ZONE_ACTOR 0x7FFFFFF0u
 #define ANY_EVENT 0xFFFE
 #define LOCALS 80
@@ -72,7 +75,10 @@
 
 /* the set of an event file and its dialogue in use */
 static FILE *g_evt, *g_msg;
-static uint32_t g_blocks, *g_block_at, *g_block_size;
+/* g_block_actor: the actor each block is for, read once at load */
+static uint32_t g_blocks, *g_block_at, *g_block_size, *g_block_actor;
+/* the blocks in order of actor, then place: a search by actor is a bisection */
+static uint32_t *g_block_order;
 static uint32_t g_lines, *g_line_at, g_msg_size;
 
 /*
@@ -84,8 +90,27 @@ static struct ev_set {
 	FILE *evt, *msg;
 	uint32_t blocks, *block_at, *block_size;
 	uint32_t lines, *line_at, msg_size;
+	uint32_t *block_actor, *block_order;
 } g_set[SETS];
 static int g_nsets, g_now;
+
+/*
+ * The block find_longest chose for a scene, kept for the zone: finding it
+ * reads every block of the file.
+ */
+#define LONGEST 16
+static struct longest {
+	int known;
+	uint16_t id;
+	uint32_t best;
+} g_longest[SETS][LONGEST];
+
+/*
+ * The name of each block's actor, 16 bytes each, made the first time a
+ * search by name needs them: finding a name is slow for an id the zone
+ * does not list, and a search asks for every block.
+ */
+static char (*g_block_name[SETS])[16];
 
 static struct {
 	uint32_t id, level, job, race;
@@ -210,7 +235,8 @@ static void use_set(int k)
 {
 	g_set[g_now] = (struct ev_set){ g_evt,	    g_msg,	  g_blocks,
 					g_block_at, g_block_size, g_lines,
-					g_line_at,  g_msg_size };
+					g_line_at,  g_msg_size, g_block_actor,
+					g_block_order };
 	g_now = k;
 	g_evt = g_set[k].evt;
 	g_msg = g_set[k].msg;
@@ -220,6 +246,8 @@ static void use_set(int k)
 	g_lines = g_set[k].lines;
 	g_line_at = g_set[k].line_at;
 	g_msg_size = g_set[k].msg_size;
+	g_block_actor = g_set[k].block_actor;
+	g_block_order = g_set[k].block_order;
 }
 
 static void close_zone(void)
@@ -233,12 +261,45 @@ static void close_zone(void)
 		g_evt = g_msg = NULL;
 		free(g_block_at);
 		free(g_block_size);
+		free(g_block_actor);
+		free(g_block_order);
 		free(g_line_at);
 		g_block_at = g_block_size = g_line_at = NULL;
+		g_block_actor = g_block_order = NULL;
 		g_blocks = g_lines = 0;
 	}
 	use_set(0);
 	g_nsets = 0;
+	memset(g_longest, 0, sizeof(g_longest));
+	for (int k = 0; k < SETS; ++k) {
+		free(g_block_name[k]);
+		g_block_name[k] = NULL;
+	}
+}
+
+static int by_actor(const void *a, const void *b)
+{
+	uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+
+	if (g_block_actor[x] != g_block_actor[y])
+		return g_block_actor[x] < g_block_actor[y] ? -1 : 1;
+	return x < y ? -1 : x > y;
+}
+
+/* where in g_block_order the blocks of actor start; g_blocks for none */
+static uint32_t first_of(uint32_t actor)
+{
+	uint32_t lo = 0, hi = g_blocks;
+
+	while (lo < hi) {
+		uint32_t mid = (lo + hi) / 2;
+
+		if (g_block_actor[g_block_order[mid]] < actor)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	return lo;
 }
 
 static int read_blocks(void)
@@ -253,7 +314,11 @@ static int read_blocks(void)
 		return 0;
 	g_block_at = malloc(4 * g_blocks + 4);
 	g_block_size = malloc(4 * g_blocks + 4);
-	if (!g_block_at || !g_block_size)
+	g_block_actor = malloc(4 * g_blocks + 4);
+	if (!g_block_at || !g_block_size || !g_block_actor)
+		return 0;
+	g_block_order = malloc(4 * g_blocks + 4);
+	if (!g_block_order)
 		return 0;
 	at = 4 + 4 * g_blocks;
 	for (uint32_t i = 0; i < g_blocks; ++i) {
@@ -263,6 +328,17 @@ static int read_blocks(void)
 		g_block_at[i] = at;
 		at += g_block_size[i];
 	}
+	/* one pass now, so a search later reads no block it does not need */
+	for (uint32_t i = 0; i < g_blocks; ++i) {
+		g_block_actor[i] = 0xFFFFFFFF;
+		if (g_block_size[i] >= 4 &&
+		    !fseek(g_evt, g_block_at[i], SEEK_SET) &&
+		    fread(w, 4, 1, g_evt) == 1)
+			g_block_actor[i] = rd32(w);
+	}
+	for (uint32_t i = 0; i < g_blocks; ++i)
+		g_block_order[i] = i;
+	qsort(g_block_order, g_blocks, 4, by_actor);
 	return 1;
 }
 
@@ -328,9 +404,12 @@ int ev_zone(int zone)
 			fclose(g_msg);
 		free(g_block_at);
 		free(g_block_size);
+		free(g_block_actor);
+		free(g_block_order);
 		free(g_line_at);
 		g_evt = g_msg = NULL;
 		g_block_at = g_block_size = g_line_at = NULL;
+		g_block_actor = g_block_order = NULL;
 		g_blocks = g_lines = 0;
 		g_nsets = 1;
 	}
@@ -1573,11 +1652,16 @@ static int step(void)
 	return 1;
 }
 
+/* blocks read since the event began, for the log of a slow start */
+static uint32_t g_reads, g_read_bytes;
+
 /* block i of the file, read; NULL when it cannot be */
 static uint8_t *read_block(uint32_t i)
 {
 	uint8_t *b;
 
+	g_reads++;
+	g_read_bytes += g_block_size[i];
 	if (g_block_size[i] < 16 || fseek(g_evt, g_block_at[i], SEEK_SET))
 		return NULL;
 	b = malloc(g_block_size[i]);
@@ -1642,7 +1726,6 @@ static void use_block(uint8_t *b, uint32_t i, uint16_t id, int any)
 static struct side *side_of(uint32_t who)
 {
 	struct side *s;
-	uint8_t head[4];
 	uint32_t n, events;
 
 	for (int k = 0; k < g_nsides; ++k)
@@ -1650,12 +1733,12 @@ static struct side *side_of(uint32_t who)
 			return &g_side[k];
 	if (g_nsides == SIDES || who == g_ev.npc || who == g_me.id)
 		return NULL;
-	for (uint32_t i = 0; i < g_blocks; ++i) {
+	for (uint32_t j = first_of(who); j < g_blocks; ++j) {
+		uint32_t i = g_block_order[j];
 		uint8_t *b;
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1 || rd32(head) != who)
-			continue;
+		if (g_block_actor[i] != who)
+			break;
 		b = read_block(i);
 		n = g_block_size[i];
 		events = b && n >= 12 ? rd32(b + 4) : 0;
@@ -1837,15 +1920,14 @@ static void free_sides(void)
  */
 static int find_event(uint32_t actor_id, uint16_t id, int any)
 {
-	uint8_t head[4];
 	uint32_t pc, len;
 
-	for (uint32_t i = 0; i < g_blocks; ++i) {
+	for (uint32_t k = first_of(actor_id); k < g_blocks; ++k) {
+		uint32_t i = g_block_order[k];
 		uint8_t *b;
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1 || rd32(head) != actor_id)
-			continue;
+		if (g_block_actor[i] != actor_id)
+			break;
 		b = read_block(i);
 		if (b && event_in(b, g_block_size[i], id, any, &pc, &len)) {
 			use_block(b, i, id, any);
@@ -1873,18 +1955,23 @@ static int same_name(const char *a, const char *b)
 static int find_named(uint32_t npc, uint16_t id)
 {
 	char name[32];
-	uint8_t head[4];
+	char (*names)[16] = g_block_name[g_now];
 
-	snprintf(name, sizeof(name), "%s", ev_name_of(npc));
+	snprintf(name, sizeof(name), "%.15s", ev_name_of(npc));
+	if (name[0] && !names && g_blocks) {
+		names = calloc(g_blocks, 16);
+		g_block_name[g_now] = names;
+		for (uint32_t i = 0; names && i < g_blocks; ++i)
+			snprintf(names[i], 16, "%.15s",
+				 ev_name_of(g_block_actor[i]));
+	}
+	if (!names)
+		return 0;
 	for (uint32_t i = 0; name[0] && i < g_blocks; ++i) {
-		uint32_t actor_id;
+		uint32_t actor_id = g_block_actor[i];
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1)
-			continue;
-		actor_id = rd32(head);
 		if (actor_id != npc && actor_id != ZONE_ACTOR &&
-		    same_name(ev_name_of(actor_id), name) &&
+		    same_name(names[i], name) &&
 		    (find_event(actor_id, id, 0) ||
 		     find_event(actor_id, id, 1)))
 			return 1;
@@ -1902,15 +1989,22 @@ static int find_longest(uint16_t id)
 {
 	uint32_t best = 0xFFFFFFFF, best_len = 0, pc, len;
 	uint8_t *b;
+	struct longest *m = &g_longest[g_now][id % LONGEST];
 
-	for (uint32_t i = 0; i < g_blocks; ++i) {
-		b = read_block(i);
-		if (b && event_in(b, g_block_size[i], id, 0, &pc, &len) &&
-		    (best == 0xFFFFFFFF || len > best_len)) {
-			best = i;
-			best_len = len;
+	if (m->known && m->id == id) {
+		best = m->best;
+	} else {
+		for (uint32_t i = 0; i < g_blocks; ++i) {
+			b = read_block(i);
+			if (b && event_in(b, g_block_size[i], id, 0, &pc,
+					  &len) &&
+			    (best == 0xFFFFFFFF || len > best_len)) {
+				best = i;
+				best_len = len;
+			}
+			free(b);
 		}
-		free(b);
+		*m = (struct longest){ 1, id, best };
 	}
 	b = best == 0xFFFFFFFF ? NULL : read_block(best);
 	if (!b)
@@ -1981,6 +2075,9 @@ static int find_set(uint32_t npc, uint16_t id)
 
 int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 {
+	uint64_t t0;
+	int found;
+
 	free(g_ev.block);
 	free_sides();
 	memset(&g_ev, 0, sizeof(g_ev));
@@ -1991,7 +2088,14 @@ int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 	g_ev.actor = npc;
 	g_ev.index = index;
 	g_ev.id = id;
-	if (!find_set(npc, id))
+	g_reads = g_read_bytes = 0;
+	t0 = xi_ms();
+	found = find_set(npc, id);
+	if (xi_ms() - t0 >= 20)
+		log_line("event start %d npc %08x: %d ms, %u blocks read, "
+			 "%u bytes\n", id, npc, (int)(xi_ms() - t0), g_reads,
+			 g_read_bytes);
+	if (!found)
 		return 0;
 	g_zone_w[0] = g_zone_w[1] = 0;
 	for (int i = 0; i < 8; ++i)

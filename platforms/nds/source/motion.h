@@ -51,6 +51,16 @@ enum {
 };
 
 /*
+ * The emotes' motions (emote.c) come after the fixed ones: MOTIONS and
+ * on, each named in motion.c's table. A file that lacks one is drawn in
+ * its idle.
+ */
+#define MOTION_NAMED MOTIONS
+
+/* The id of the emote motion with a name (4 bytes: 3 letters, 0), or -1. */
+int motion_named(const char *name);
+
+/*
  * Where a motion is in a file's table of count entries, stride bytes
  * apart, each starting with its 4-byte name: -1 when it is not there.
  */

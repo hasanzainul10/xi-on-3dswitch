@@ -33,6 +33,14 @@ void chat_say(struct xi_zone *z, int kind, const char *to,
  * lines only go to the log.
  */
 void chat_input(struct xi_zone *z, uint32_t down, int touch_x, int touch_y);
+/*
+ * A touch on the row of buttons over the Log tab's lines: CHAT_L3 (heal,
+ * or lock the camera on the target) at its left, CHAT_R3 (the view from
+ * our eyes) at its right, CHAT_ROW between them, else 0. The keyboard
+ * stays shut for all three.
+ */
+enum { CHAT_L3 = 1, CHAT_R3, CHAT_ROW };
+int chat_button(uint32_t down, int touch_x, int touch_y);
 /* the Log tab, or the keyboard */
 void chat_draw(void);
 

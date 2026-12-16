@@ -21,6 +21,7 @@
 
 #include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
+#include "../../3ds/collide.h"
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "../../3ds/walk.h"
@@ -32,6 +33,7 @@
 #include "battle.h"
 #include "chat.h"
 #include "craft.h"
+#include "command.h"
 #include "crossbar.h"
 #include "death.h"
 #include "dialog.h"
@@ -109,6 +111,8 @@ static void setup_video(void)
  * if it stops for 3 seconds, the vertical blank's interrupt says where
  */
 static volatile int step;
+/* the part of a step being run, to name where the game stopped */
+static volatile int sub;
 static volatile uint32_t loops;
 /* the main loop's steps, in the order it takes them */
 enum {
@@ -132,12 +136,14 @@ enum {
 	STEP_LOAD,
 	STEP_IDLE, /* waiting for the vertical blank */
 	STEP_VBLANK,
+	STEP_MUSIC,
+	STEP_SOUND,
 	STEPS
 };
 static const char *const step_name[STEPS] = {
 	"",	 "input", "net",  "zone", "walk",  "events", "eye",
 	"chars", "cam",	  "turn", "view", "doors", "npc",    "fx",
-	"map",	 "hud",	  "tab",  "load", "idle",  "vblank",
+	"map",	 "hud",	  "tab",  "load", "idle",  "vblank", "music", "sound",
 };
 /*
  * The system counter's ticks each step took, summed, and its longest
@@ -162,6 +168,26 @@ static void step_to(int next)
 		step_most[step] = took;
 	step_at = now;
 	step = next;
+}
+
+/*
+ * A tab draw over TAB_SLOW_MS goes to the log with what was on screen: the
+ * steps' sums say a spike happened but not in which tab.
+ */
+#define TAB_SLOW_MS 40
+#define TAB_SLOW_LINES 40
+static void tab_slow(uint64_t began, uint32_t keys, uint32_t frame)
+{
+	static int lines;
+	uint32_t ms = (uint32_t)((systemCounterGetTicks() - began) * 1000 /
+				 (BUS_CLOCK / 64));
+
+	if (ms < TAB_SLOW_MS || lines >= TAB_SLOW_LINES)
+		return;
+	lines++;
+	log_line("slow tab %lu ms: tab %d menu %d keys %08lx frame %lu\n",
+		 (unsigned long)ms, (int)tab_shown(), (int)menu_open(),
+		 (unsigned long)keys, (unsigned long)frame);
 }
 
 static unsigned long ticks_us(uint32_t ticks, uint32_t frames)
@@ -207,7 +233,7 @@ static void watch(void)
 {
 	static uint32_t seen;
 	static int still;
-	char text[] = " stuck at 00 ";
+	char text[] = " stuck at 00.0 s0 ";
 
 	if (loops != seen) {
 		seen = loops;
@@ -218,11 +244,16 @@ static void watch(void)
 		return;
 	text[10] = (char)('0' + step / 10 % 10);
 	text[11] = (char)('0' + step % 10);
+	text[13] = (char)('0' + sub % 10);
+	text[16] = (char)('0' + sound_at() % 10);
 	page_text(0, 0, text, 0xFFFFFFFFu);
 }
 
 static void stop(const char *why)
 {
+	/* nothing feeds the stream here: it would repeat its last buffer */
+	music_play(0);
+	sound_silence();
 	page_say("%s", why);
 	for (;;)
 		cothread_yield_irq(IRQ_VBLANK);
@@ -323,6 +354,109 @@ static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt)
 	return (yaw != map_yaw() && map_set_yaw(yaw)) || tilt != 0 || closer;
 }
 
+/* Y tapped twice within this is the map, not a target. */
+#define DOUBLE_TAP_MS 350
+
+/*
+ * Y pressed and let go on its own, with no camera key used between: the
+ * next friend to target, us first. The camera and L or R held keep the
+ * button, as do the pages. Called every frame with the keys as read.
+ */
+static bool friend_tap(uint32_t held, uint32_t down, uint32_t up, bool free)
+{
+	const uint32_t used = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT |
+			      KEY_L | KEY_R;
+	static bool ours;
+
+	if (down & KEY_Y)
+		ours = free && !(held & used);
+	if (held & KEY_Y && held & used)
+		ours = false;
+	if (up & KEY_Y && ours) {
+		ours = false;
+		return true;
+	}
+	return false;
+}
+
+/*
+ * Auto run: UP tapped twice within DOUBLE_TAP_MS runs us ahead, with
+ * left and right still steering. UP tapped twice again or DOWN stops it,
+ * as does anything that takes the D-pad. Keys the camera or the cross
+ * bar use (Y, B, L, R held) are not taps. Called every frame; true
+ * while it runs.
+ */
+static bool autorun(uint32_t down, bool blocked)
+{
+	static bool on;
+	static uint64_t last;
+	uint64_t now;
+
+	if (blocked || down & KEY_DOWN) {
+		on = false;
+		last = 0;
+		return false;
+	}
+	if (!(down & KEY_UP))
+		return on;
+	now = xi_ms();
+	if (last && now - last < DOUBLE_TAP_MS) {
+		on = !on;
+		last = 0;
+	} else {
+		last = now;
+	}
+	return on;
+}
+
+/*
+ * The Log tab's L3: with a target, the camera locks on it or lets go;
+ * with none, we sit to rest or stand up, as /heal does.
+ */
+static void button_l3(struct xi_zone *z)
+{
+	const struct xi_entity *self;
+
+	if (g_target >= 0) {
+		camera_set_locked(!camera_locked());
+		return;
+	}
+	if (!z || !z->logged_in)
+		return;
+	self = z->self_index < XI_ENTITIES ? &z->entity[z->self_index] : NULL;
+	if (self && self->status == 33)
+		xi_zone_stand(z);
+	else
+		xi_zone_rest(z);
+}
+
+/*
+ * Turns a 3D map's camera to face the target while the camera is locked
+ * on it, and us too when we stand. False once the lock lets go: the
+ * target is gone or the map is not 3D.
+ */
+static bool lock_on_target(struct xi_zone *z, bool moving)
+{
+	const struct xi_entity *t;
+	float dx, dz;
+
+	if (!camera_locked())
+		return false;
+	if (!z || g_target < 0 || !z->entity[g_target].seen || !map_is_3d()) {
+		camera_set_locked(false);
+		return false;
+	}
+	t = &z->entity[g_target];
+	dx = t->pos[0] - z->pos[0];
+	dz = t->pos[2] - z->pos[2];
+	if (dx * dx + dz * dz < 0.01f)
+		return true;
+	map_set_yaw(atan2f(dx, dz) * 180.0f / (float)M_PI);
+	if (!moving)
+		z->yaw = atan2f(-dz, dx);
+	return true;
+}
+
 /*
  * Swings a 3D map's camera round behind a character walking at yaw (the
  * game's: radians, 0 east), at most FOLLOW_RATE degrees a second.
@@ -339,6 +473,10 @@ static void follow(float yaw, float dt)
 		turn = -most;
 	map_set_yaw(map_yaw() + turn);
 }
+
+/* the server's logout countdown, and when we asked (0 for none) */
+#define LOGOUT_MS 30000
+static uint64_t logout_at;
 
 static float walk(struct xi_zone *z, uint32_t held, float dt)
 {
@@ -413,10 +551,12 @@ struct work {
 static void take_stance(struct gear_look *look, int motion)
 {
 	int kind = -1;
+	int named = motion;
+	bool emote = motion >= MOTION_NAMED && !(look && look->ride);
 
 	if (!look)
 		return;
-	if (look->ride)
+	if (look->ride || motion >= MOTION_NAMED)
 		motion = MOTION_IDLE;
 	if (motion == MOTION_BATTLE || motion >= MOTION_ATTACK0)
 		kind = gear_kind(look->race, look->weapon[0]);
@@ -425,7 +565,10 @@ static void take_stance(struct gear_look *look, int motion)
 	if (motion >= MOTION_DRAW && motion <= MOTION_SHOT)
 		look->shot = (uint8_t)gear_shot(look->race, look->weapon[2]);
 	look->work = 0;
-	if (motion >= MOTION_KNEEL)
+	look->emote = emote ? (uint8_t)(named - MOTION_NAMED) : 0;
+	if (emote)
+		look->work = GEAR_EMOTE;
+	else if (motion >= MOTION_KNEEL)
 		look->work = motion >= MOTION_FISH_CAST ? GEAR_FISH :
 							  GEAR_CRAFT;
 }
@@ -573,6 +716,8 @@ static struct gear_look *our_look(const struct xi_zone *z,
 
 /* yalms: past this the screen does not reach, so no gear is read */
 #define DRESS_REACH 20.0f
+/* the most a character is moved to stand on the floor (yalms) */
+#define SNAP_MAX 1.0f
 /* yalms either way: characters further are not drawn or moved */
 #define SHOW_REACH 24.0f
 
@@ -666,6 +811,40 @@ static int worked(struct work *w, int status, int motion,
 	return held;
 }
 
+#define EMOTE_LOAD_MS 3000
+
+/*
+ * The swing, shot or emote id plays, with its phase, or -1. An emote
+ * lasts one cycle of its motion, which its layers or sprite say; one
+ * they lack is not played.
+ */
+static int swung(uint32_t id, struct gear_look *look, int sprite,
+		 uint16_t *phase)
+{
+	int motion = battle_motion(id, phase), ms;
+	uint32_t t;
+
+	if (motion < MOTION_NAMED)
+		return motion;
+	take_stance(look, motion);
+	ms = look && gear_ready(look) ? gear_cycle_ms(look, motion) : 0;
+	if (!ms)
+		ms = npc_cycle_ms(sprite, motion);
+	t = battle_elapsed(id);
+	/* the layers load a few a frame: wait for them before giving up */
+	if (!ms && t < EMOTE_LOAD_MS)
+		return -1;
+	if (!ms || t >= (uint32_t)ms) {
+		if (!ms)
+			log_line("emote %u: no layers, ready %d\n", motion,
+				 look && gear_ready(look));
+		battle_stop(id);
+		return -1;
+	}
+	*phase = (uint16_t)((uint64_t)t * 65535 / ms);
+	return motion;
+}
+
 /*
  * add_characters()'s parts, timed in scanlines (63.5 us each, counted
  * by the display, which needs no timer of the Wi-Fi's), for the log
@@ -744,6 +923,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	static uint64_t we_died;
 	static struct work our_work;
 	static uint32_t frame;
+	static float floor_off[XI_ENTITIES];
 	struct pose *pose;
 	struct gear_look look;
 	struct gear_look *dress = NULL;
@@ -760,7 +940,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	phase = (uint16_t)(our_phase * 65535);
 	motion = fallen(&we_died, motion, sprite, dress, &phase);
 	motion = worked(&our_work, z->status, motion, dress, &phase);
-	swing = battle_motion(z->login->character, &phase);
+	swing = swung(z->login->character, dress, sprite, &phase);
 	take_stance(dress, swing >= 0 ? swing : motion);
 	if (!cutscene_hides(z->login->character))
 		npc_add(z->login->character, at, z->yaw, sprite, dress,
@@ -798,6 +978,24 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
 		place[2] = place[1];
 		place[1] = e->pos[1];
+		/*
+		 * The server's height is for where the character is, but it is
+		 * drawn behind that on a slope, so it can stand inside the
+		 * ground. The floor under the drawn place is found every few
+		 * frames.
+		 */
+		if (map_is_3d() && col_ready()) {
+			float h;
+
+			if (((frame + i) & 3) == 0) {
+				floor_off[i] = 0.0f;
+				if (col_floor(place[0], place[1], place[2],
+					      SNAP_MAX, 0, &h) &&
+				    fabsf(h - place[1]) < SNAP_MAX)
+					floor_off[i] = h - place[1];
+			}
+			place[1] += floor_off[i];
+		}
 		to_fixed(place, at);
 		part_end(PART_WALK);
 		pose = pose_for(i, frame);
@@ -806,7 +1004,7 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		phase = (uint16_t)(pose->phase * 65535);
 		motion = fallen(&pose->died, motion, sprite, dress, &phase);
 		motion = worked(&pose->work, e->status, motion, dress, &phase);
-		swing = battle_motion(e->id, &phase);
+		swing = swung(e->id, dress, sprite, &phase);
 		take_stance(dress, swing >= 0 ? swing : motion);
 		part_end(PART_GAIT);
 		npc_add(e->id, at, e->yaw, sprite, dress,
@@ -1021,12 +1219,12 @@ static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		     int walk_ms, int cx, int cy, int room, const char *near)
 {
-	const char *hint = "A act  L/R target  X menu";
+	const char *hint = "A command  L/R foe  Y friend  X menu";
 	/* an event's line is the top screen's; its questions are asked here */
 	bool asked = dialog_open() && !dialog_reading();
 
 	mapview_show(tab_shown() == TAB_MAP && !chat_typing() && !asked &&
-		     !death_open() && !shop_open());
+		     !death_open() && !shop_open() && !command_open());
 	if (mapview_shown()) {
 		mapview_draw(zone, z ? z->pos : me, z);
 		return;
@@ -1049,13 +1247,15 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		return;
 	}
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
-	if (asked || death_open() || shop_open()) {
+	if (asked || death_open() || shop_open() || command_open()) {
 		if (asked)
 			dialog_draw();
 		else if (death_open())
 			death_draw();
-		else
+		else if (shop_open())
 			shop_draw();
+		else
+			command_draw();
 		party_draw(z);
 		tabs_draw(NULL);
 		return;
@@ -1185,7 +1385,9 @@ static void hud_online(const struct xi_zone *z, int layer)
 		hpp = k < first && (e->monster || e->is_player) ? e->hpp : -1;
 		hud_label(k, tag_name(z, tag[k].i), hpp, tag[k].x, tag[k].y);
 	}
+	sub = 2;
 	crossbar_draw(z, layer);
+	sub = 3;
 	effects_show(z);
 }
 
@@ -1231,6 +1433,28 @@ static int zoom_toward(int zoom, int mark)
 	if (!step)
 		return mark;
 	return zoom + step;
+}
+
+/*
+ * The zone ended (the link or the server went away): sign in again a few
+ * times, then ask on the sign-in page. False when neither worked.
+ */
+#define RECONNECTS 4
+static bool reconnect(void)
+{
+	/* nothing feeds the streams while the sign-in blocks */
+	music_play(0);
+	sound_silence();
+	for (int i = 1; i <= RECONNECTS; i++) {
+		page_say("Connection lost: %s", net_error());
+		page_say("Signing in again (%d of %d)...", i, RECONNECTS);
+		log_line("signing in again (%d of %d)\n", i, RECONNECTS);
+		if (net_start())
+			return true;
+		for (int k = 0; k < 180; k++)
+			cothread_yield_irq(IRQ_VBLANK);
+	}
+	return signin_run("Connection lost") != 0;
 }
 
 /*
@@ -1326,6 +1550,7 @@ int main(void)
 	for (;;) {
 		uint32_t held, down;
 		int layer;
+		bool tapped;
 		touchPosition touch = { 0 };
 		bool changed, was_typing;
 		const char *near;
@@ -1384,6 +1609,10 @@ int main(void)
 		if (mapview_shown() && down & KEY_TOUCH &&
 		    touch.py < SCREEN_HEIGHT - 8)
 			mapview_zoom();
+		tapped = friend_tap(held, down, keysUp(),
+				    !chat_typing() && !dialog_open() &&
+					    !death_open() && !shop_open() &&
+					    !menu_open() && !command_open());
 		down = dialog_input(down, touch.px, touch.py);
 		if (!chat_typing() && !dialog_open())
 			down = death_input(down);
@@ -1394,6 +1623,9 @@ int main(void)
 			down = shop_input(down, touch.px, touch.py);
 		if (!chat_typing() && !dialog_open() && !death_open() &&
 		    !shop_open())
+			down = command_input(down, touch.py);
+		if (!chat_typing() && !dialog_open() && !death_open() &&
+		    !shop_open() && !command_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.px, touch.py);
 		/* a touch on the Party tab's list opens its page */
@@ -1405,7 +1637,7 @@ int main(void)
 			down &= ~KEY_TOUCH;
 		}
 		if (menu_open() || dialog_open() || death_open() ||
-		    shop_open() || cutscene_running()) {
+		    shop_open() || command_open() || cutscene_running()) {
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 			/* a tell begun from a page types with touches */
 			if (!was_typing || !chat_typing())
@@ -1421,17 +1653,87 @@ int main(void)
 		if (held & (KEY_L | KEY_R))
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
 		layer = 0;
+		if (tapped) {
+			static uint64_t last_tap;
+			uint64_t now = xi_ms();
+
+			if (last_tap && now - last_tap < DOUBLE_TAP_MS) {
+				/* a second tap: the map, or back to the log */
+				tab_show(tab_shown() == TAB_MAP ? TAB_LOG :
+								  TAB_MAP);
+				last_tap = 0;
+			} else {
+				last_tap = now;
+				if (z && z->logged_in)
+					target_party_step(z, 1);
+			}
+		}
+		switch (chat_button(down, touch.px, touch.py)) {
+		case CHAT_L3:
+			button_l3(z);
+			down &= ~KEY_TOUCH;
+			break;
+		case CHAT_R3:
+			camera_set_first(!camera_first());
+			down &= ~KEY_TOUCH;
+			break;
+		case CHAT_ROW:
+			down &= ~KEY_TOUCH;
+			break;
+		}
 		if (!chat_typing() && !group_typing() && !ask_typing())
 			layer = battle_input(z && z->logged_in ? z : NULL, down,
 					     held, keysUp());
 		chat_input(z, down, touch.px, touch.py);
+		{
+			const uint32_t other = KEY_Y | KEY_B | KEY_L | KEY_R;
+			bool blocked =
+				menu_open() || dialog_open() || death_open() ||
+				shop_open() || command_open() ||
+				cutscene_running() || chat_typing() ||
+				(z && z->logged_in &&
+				 (fishing_busy(z) || craft_busy(z)));
+
+			if (keysHeld() & other) {
+				if (blocked)
+					autorun(0, true);
+			} else if (autorun(down, blocked)) {
+				held |= KEY_UP;
+			}
+		}
 		if (z) {
 			if (down & KEY_START && !chat_typing() &&
-			    !group_typing() && !ask_typing())
-				xi_zone_logout(z);
+			    !group_typing() && !ask_typing()) {
+				uint64_t now = xi_ms();
+
+				/* a second Start leaves without the wait */
+				if (logout_at && now - logout_at < LOGOUT_MS) {
+					logout_at = 0;
+					net_leave();
+				} else {
+					xi_zone_logout(z);
+					logout_at = now;
+				}
+			}
 			step_to(STEP_NET);
-			if (!net_poll())
-				stop("The zone ended");
+			if (!net_poll()) {
+				/* a logout goes to the sign-in page, not on */
+				if (z->logged_out) {
+					music_play(0);
+					sound_silence();
+					if (!signin_run("Logged out"))
+						stop("Logged out");
+				} else if (!reconnect()) {
+					stop("The zone ended");
+				}
+				npc_show_listed(false);
+				npc_ghost(z->login->character);
+				zone = 0;
+				changes = moved = 0;
+				house = 0;
+				housed = false;
+				continue;
+			}
 			step_to(STEP_ZONE);
 			/* a room with no map of its own leaves the town's */
 			int inside = !z->in_mog_house	    ? 0 :
@@ -1471,6 +1773,9 @@ int main(void)
 
 				step_to(STEP_WALK);
 				went = walk(z, held, dt);
+				/* walking cancels the server's countdown */
+				if (went > 0)
+					logout_at = 0;
 				walk_ms = xi_ms() - t;
 				doors_tick(z, dt, z->pos);
 				step_to(STEP_EVENTS);
@@ -1479,6 +1784,7 @@ int main(void)
 					lines_check(z);
 				chat_poll(z);
 				battle_poll(z);
+				command_poll(z);
 				dialog_poll(z);
 				cutscene_poll(z, dt);
 				death_poll(z);
@@ -1524,7 +1830,8 @@ int main(void)
 			camera_follow(cx, cy, went > 0, dt, &vx, &vy);
 		}
 
-		if (map_is_3d() && camera_follows() && went > 0)
+		if (!lock_on_target(z, went > 0) && map_is_3d() &&
+		    camera_follows() && went > 0)
 			follow(z ? z->yaw : me_yaw, dt);
 		changed = map_show_room(room);
 		zoom = zoom_toward(zoom, room ? INDOOR_ZOOM : 256);
@@ -1555,21 +1862,29 @@ int main(void)
 		step_to(STEP_MAP);
 		map_flush();
 		step_to(STEP_HUD);
+		sub = 1;
 		if (z)
 			hud_online(z, layer);
 		else
 			hud_sample(layer, frames);
+		sub = 4;
 		if (!(frames & 3) && (!z || z->logged_in))
 			radar_draw(z, z ? z->pos : me, zone, vana_seconds(z));
+		sub = 5;
 		hud_draw();
+		sub = 0;
 
 		frames++;
 		if (keysDown() || g_tab_dirty || !(frames & 15)) {
 			g_tab_dirty = 0;
+			uint64_t began = systemCounterGetTicks();
+			uint32_t keys = keysDown();
+
 			step_to(STEP_TAB);
 			near = npc_near(cx, cy, 24);
 			draw_tab(z, me, zone, fps, (int)walk_ms, cx, cy, room,
 				 near);
+			tab_slow(began, keys, frames);
 		}
 		step_to(STEP_LOAD);
 		map_work();
@@ -1582,7 +1897,9 @@ int main(void)
 		hud_vblank();
 		shade_vblank();
 		oamUpdate(&oamMain);
+		step_to(STEP_MUSIC);
 		music_frame();
+		step_to(STEP_SOUND);
 		sound_frame(z && z->logged_in ? z : NULL);
 	}
 }

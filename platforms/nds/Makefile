@@ -27,9 +27,10 @@ LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/maxmod \
 # 0x9FF is the highest entity index a server sends: the DS's 4 MB need the
 # rest
 # a dropped link is joined again (source/net.c), which takes some seconds
-# WALKERS and HIST_TABS shrink the 3DS's shared tables to what the DS shows
+# WALKERS and HIST_TABS shrink the 3DS's shared tables to what the DS shows.
+# FAR_CACHED holds a page of names so the card is not read again each frame.
 DEFINES		:= -std=gnu11 -DXI_ENTITIES=2560 -DXI_SILENCE_MS=45000 \
-		   -DWALKERS=128 -DHIST_TABS=1
+		   -DWALKERS=128 -DHIST_TABS=1 -DFAR_CACHED=10
 INCLUDEDIRS	:= shim
 
 # mbedTLS comes built with a server and every cipher: see source/tlstrim.c

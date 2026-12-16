@@ -74,6 +74,12 @@ void map3d_view(void);
  */
 bool map3d_player(const int32_t pos[3]);
 
+/*
+ * The camera on the player's eyes (true), or behind them as it was. The
+ * player is not drawn, and the camera's zoom keeps still.
+ */
+void map3d_first(bool on);
+
 /* Whether the camera has moved or turned since the last call. */
 bool map3d_camera_moved(void);
 

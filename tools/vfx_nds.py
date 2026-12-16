@@ -235,16 +235,31 @@ def layers(glow, rgb, cover):
     return (lit, glow_on), (np.clip(colour, 0, 1), dark_on)
 
 
+def median_cut(pixels, count):
+    """At most count colours (n, 3) of pixels (m, 3), 0 to 1."""
+    strip = Image.fromarray((pixels * 255).astype(np.uint8).reshape(1, -1, 3))
+    q = strip.quantize(count, method=Image.Quantize.MEDIANCUT)
+    return np.array(q.getpalette(), np.float64).reshape(-1, 3)[:count] / 255
+
+
 def palette(pixels):
     """Up to 15 colours for an effect's layer (n, 3) and the index of
     each pixel's nearest, 1 to 15.
+
+    A median cut alone spends every colour on the many dim pixels and
+    averages the few bright ones into grey, so the brightest pixels get
+    colours of their own.
     """
     if pixels.size == 0:
         return np.zeros((0, 3)), np.zeros(0, np.uint8)
-    strip = Image.fromarray((pixels * 255).astype(np.uint8).reshape(1, -1, 3))
-    q = strip.quantize(15, method=Image.Quantize.MEDIANCUT)
-    pal = np.array(q.getpalette(), np.float64).reshape(-1, 3)[:15] / 255
-    return pal, np.asarray(q).reshape(-1).astype(np.uint8) + 1
+    bright = pixels @ LUM >= BRIGHT
+    if bright.sum() < 8 or (~bright).sum() < 8:
+        pal = median_cut(pixels, 15)
+    else:
+        pal = np.concatenate([median_cut(pixels[bright], 7),
+                              median_cut(pixels[~bright], 8)])
+    d = ((pixels[:, None, :] - pal[None]) ** 2).sum(-1)
+    return pal, d.argmin(-1).astype(np.uint8) + 1
 
 
 def bgr555(pal):

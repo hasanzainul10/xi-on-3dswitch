@@ -696,6 +696,14 @@ void map_tilt(float degrees, int closer)
 	map3d_camera(axes, origin, &scale);
 }
 
+void map_first(bool on)
+{
+	if (!three_d)
+		return;
+	map3d_first(on);
+	map3d_camera(axes, origin, &scale);
+}
+
 int map_sprite_scale(int depth)
 {
 	return three_d ? map3d_scale(depth) : 256;

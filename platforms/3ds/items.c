@@ -129,10 +129,20 @@ void open_gear(const char *path)
 static const u8 *far_gear_row(u16 id)
 {
 	u32 lo = 0, hi = g_ngear;
-	struct far_row *c = &far_rows[id % FAR_ROWS];
+	/*
+	 * Two places for each id, so two that share one do not push each
+	 * other out each frame.
+	 */
+	struct far_row *set = &far_rows[id % (FAR_ROWS / 2) * 2];
+	struct far_row *c = &set[0];
 
-	if (c->known && c->id == id)
-		return c->found ? c->row : NULL;
+	for (int i = 0; i < 2; i++)
+		if (set[i].known && set[i].id == id)
+			return set[i].found ? set[i].row : NULL;
+	if (set[0].known && !set[1].known)
+		c = &set[1];
+	else if (set[0].known)
+		c = &set[id >> 9 & 1];
 	c->id = id;
 	c->known = 1;
 	c->found = 0;

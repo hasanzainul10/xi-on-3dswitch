@@ -20,9 +20,13 @@ struct names {
 
 /*
  * A table of names read on the card when one is asked for, as few are:
- * the heap keeps none of it, but the last FAR_CACHED found
+ * the heap keeps none of it, but the last FAR_CACHED found. A list drawn
+ * each frame needs room for all its rows, or every row is looked up on the
+ * card again each frame.
  */
+#ifndef FAR_CACHED
 #define FAR_CACHED 4
+#endif
 #define FAR_LONGEST 384
 struct far_names {
 	FILE *f;

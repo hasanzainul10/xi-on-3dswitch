@@ -2,7 +2,8 @@
 from them.
 
   py -3.12 tools/gearpack_nds.py <game folder> <parts file> <out folder>
-      [--image <FFXiMain>] [--jobs N] [--battle | --shot | --ride | --work | --mount]
+      [--image <FFXiMain>] [--jobs N]
+      [--battle | --shot | --ride | --work | --mount | --emote]
 
 <parts file> has a line a part: its race, slot (0 the face to 8 the
 ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
@@ -38,6 +39,9 @@ what it plays:
       (tools/work_nds.py): with --work, every face and armour part.
   <out>/g/<race>/9/<model>.w.bin  with --work, each fishing rod the game
       has for a race listed, in two pieces as the chocobo's.
+  <out>/g/<race>/<slot>/<model>.e<n>.bin  one emote (EMOTE_NAMES[n]): with
+      --emote, every face and armour part, a file an emote. A file holds
+      the one motion.
   <out>/g/<race>/<slot>/<model>.m.bin  on a mount other than the chocobo:
       with --mount, every face and armour part. Each motion is a variant
       of the rider (a pose set, a turn on the seat and a level of its
@@ -97,6 +101,15 @@ FACE = 0
 STILL = (('idl', 1), ('wlk', 8), ('run', 8), ('ded', 4), ('cor', 1),
          ('ma0', 2), ('ma1', 4), ('ma2', 2), ('si0', 3), ('si1', 1),
          ('si2', 3), ('lo0', 3), ('lo1', 1), ('lo2', 3))
+# the emotes the client plays (platforms/nds/source/motion.c names them),
+# each cut into EMOTE_FRAMES frames; a file's number is its place here and
+# in motion.c's table
+EMOTE_NAMES = (
+    'poi bow sl1 sl2 sl3 kne lau wee den nod wav wel gla che clp pok sta '
+    'sig cmf sur why blu ang ups pan thk fum gut ye6 tos dc0 dc1 dc2 dc3 '
+    'def dig mow bel xe0 xe1 xe2 xe3 xe4 xe5 xe6 ce0 ce1 ce2 ce3 ce4 ce5 '
+    'ce6').split() + [f'j{job:02d}' for job in range(1, 23)]
+EMOTE_FRAMES = 3
 BATTLE = (('btl', 2), ('at0', 4), ('at1', 4), ('at2', 4))
 KINDS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 127)
 # a ranged weapon's class, byte 14 of its info chunk, and the game's
@@ -112,7 +125,7 @@ ONE_HANDED = (1, 3, 7, 127)
 MAIN, SUB, RANGED = WEAPONS
 # a job's kind for a rider's layers and its chocobo, and for a worker's
 # and its rod; a chocobo or a rod is in the slot PROP
-RIDE, WORK, MOUNT = 'ride', 'work', 'mount'
+RIDE, WORK, MOUNT, EMOTE = 'ride', 'work', 'mount', 'emote'
 PROP = 9
 
 
@@ -207,6 +220,8 @@ def draw(job):
             row = dict(zip(('set', 'turn', 'level', 'size'), motions))
             return job, draw_prop(args, mount_nds.mount_layers(
                 args, race, model, row))
+    elif str(kind).startswith(EMOTE):
+        args.kind = None
     elif kind == WORK:
         args.kind = None
         args.size = list(mount_nds.CANVAS)
@@ -335,6 +350,8 @@ def main():
                     help='draw the riders and their chocobos')
     ap.add_argument('--work', action='store_true',
                     help='draw crafting, fishing and the rods')
+    ap.add_argument('--emote', action='store_true',
+                    help='draw the emotes')
     ap.add_argument('--mount', action='store_true',
                     help='draw the riders and mounts other than the '
                     'chocobo')
@@ -374,6 +391,12 @@ def main():
                         for n, (s, turn, level) in enumerate(variants[race])),
                   MOUNT, '.m')
                  for race, slot, model in parts if slot not in WEAPONS]
+        parts = []
+    if args.emote:
+        todo = [(race, slot, model, ((name, EMOTE_FRAMES),), f'{EMOTE}{n}',
+                 f'.e{n}')
+                for race, slot, model in parts if slot not in WEAPONS
+                for n, name in enumerate(EMOTE_NAMES)]
         parts = []
     if args.work:
         files = xifiles.Files(args.game)
@@ -429,7 +452,7 @@ def main():
                                           tail))]
     tails = {(r, s, m, k): t for r, s, m, _, k, t in todo}
     made = 0
-    with multiprocessing.Pool(args.jobs) as pool:
+    with multiprocessing.Pool(args.jobs, maxtasksperchild=500) as pool:
         for n, (job, data) in enumerate(pool.imap_unordered(draw, jobs)):
             _, _, race, slot, model, _, kind = job
             path = path_of(args.out, race, slot, model,

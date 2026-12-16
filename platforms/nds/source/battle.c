@@ -13,8 +13,10 @@
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "battle.h"
+#include "command.h"
 #include "crossbar.h"
 #include "data.h"
+#include "emote.h"
 #include "fx.h"
 #include "gear.h"
 #include "house.h"
@@ -36,6 +38,8 @@
 #define SHOT_MS 900
 /* an aim ends by itself after this, if the server never says */
 #define AIM_MOST_MS 20000
+/* an emote ends with its motion; this is the most it plays if that is lost */
+#define EMOTE_MOST_MS 20000
 /* the start of a begun shot's action arg, "ca"; "sp" ends it early */
 #define SHOT_BEGUN 0x6163
 /*
@@ -246,6 +250,15 @@ int battle_motion(uint32_t id, uint16_t *phase)
 		if (swings[i].id != id)
 			continue;
 		t = now - swings[i].from;
+		/* an emote's end is the caller's, by its motion's length */
+		if (swings[i].motion >= MOTION_NAMED) {
+			if (t >= EMOTE_MOST_MS) {
+				swings[i].id = 0;
+				return -1;
+			}
+			*phase = 0;
+			return swings[i].motion;
+		}
 		if (swings[i].motion == MOTION_DRAW && t >= DRAW_MS) {
 			swings[i].motion = MOTION_AIM;
 			swings[i].from += DRAW_MS;
@@ -269,6 +282,52 @@ int battle_motion(uint32_t id, uint16_t *phase)
 		return swings[i].motion;
 	}
 	return -1;
+}
+
+
+/* What each emote the server sent plays, on whoever did it. */
+static void emotes(struct xi_zone *z)
+{
+	static u32 seen;
+	int i;
+
+	if (seen > z->nemotes || z->nemotes - seen > XI_EMOTES)
+		seen = z->nemotes > XI_EMOTES ? z->nemotes - XI_EMOTES : 0;
+	for (; seen < z->nemotes; ++seen) {
+		const struct xi_emote *m = &z->emotes[seen % XI_EMOTES];
+		int status = -1, motion;
+
+		if (m->actor == z->login->character) {
+			status = z->status;
+		} else {
+			for (i = 0; i < XI_ENTITIES; i++)
+				if (z->entity[i].seen &&
+				    z->entity[i].id == m->actor)
+					status = z->entity[i].status;
+		}
+		if (status < 0)
+			continue;
+		motion = emote_motion(m, status);
+		log_line("emote %u by %u: motion %d\n", m->emote, m->actor,
+			 motion);
+		if (motion >= 0)
+			play(m->actor, motion);
+	}
+}
+
+uint32_t battle_elapsed(uint32_t id)
+{
+	int i;
+
+	for (i = 0; i < SWINGS; i++)
+		if (swings[i].id == id)
+			return (uint32_t)(xi_ms() - swings[i].from);
+	return 0;
+}
+
+void battle_stop(uint32_t id)
+{
+	play(id, -1);
 }
 
 static void basics(struct xi_zone *z)
@@ -428,6 +487,21 @@ void battle_shoot(struct xi_zone *z)
 	xi_zone_act(z, z->entity[g_target].id, (u16)g_target, XI_RANGED);
 }
 
+void battle_attack(struct xi_zone *z, int on)
+{
+	if (on)
+		face_target(z);
+	target_fight(z, z->pos, facing(z), on);
+}
+
+void battle_talk(struct xi_zone *z)
+{
+	if (g_target < 0)
+		return;
+	face_target(z);
+	xi_zone_act(z, z->entity[g_target].id, (u16)g_target, XI_TALK);
+}
+
 void battle_poll(struct xi_zone *z)
 {
 	static int was_dead;
@@ -449,6 +523,7 @@ void battle_poll(struct xi_zone *z)
 	if (g_engaged)
 		face_target(z);
 	basics(z);
+	emotes(z);
 	actions(z);
 	recasts_came(z);
 }
@@ -487,20 +562,12 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		g_target = -1;
 	}
 	if (down & KEY_A) {
-		if (g_engaged)
-			target_fight(z, z->pos, facing(z), 0);
-		else if (g_target < 0)
+		if (g_target < 0)
 			target_step(z, z->pos, facing(z), 1);
-		else if (target_is_monster(z, g_target)) {
-			face_target(z);
-			target_fight(z, z->pos, facing(z), 1);
-		} else if (g_target == HOUSE_DOOR && z->in_mog_house) {
+		else if (g_target == HOUSE_DOOR && z->in_mog_house)
 			shop_leave_house(z);
-		} else if (!z->entity[g_target].is_player) {
-			face_target(z);
-			xi_zone_act(z, z->entity[g_target].id, (u16)g_target,
-				    XI_TALK);
-		}
+		else
+			command_open_for(z);
 	}
 	return 0;
 }

@@ -31,6 +31,9 @@ static int which;
 static struct xi_login login;
 static struct xi_huffman huffman;
 static struct xi_zone *zone;
+/* the zone ended: why, and that it did */
+static char ended[160];
+static bool dead;
 
 static void line(FILE *f, char *out, size_t n)
 {
@@ -140,7 +143,15 @@ bool net_enter(int pick, char *err, size_t errn)
 	say("%s", login.characters[which].name);
 	if (!xi_select(&login, which, err, errn))
 		return false;
-	zone = calloc(1, sizeof(*zone));
+	/*
+	 * The same memory again after a lost zone: the rest of the client
+	 * keeps its pointer to it.
+	 */
+	if (zone)
+		memset(zone, 0, sizeof(*zone));
+	else
+		zone = calloc(1, sizeof(*zone));
+	dead = false;
 	if (!zone) {
 		snprintf(err, errn, "No memory for the zone (%u bytes)",
 			 (unsigned int)sizeof(*zone));
@@ -148,8 +159,7 @@ bool net_enter(int pick, char *err, size_t errn)
 	}
 	if (!xi_zone_start(zone, &login, &huffman)) {
 		snprintf(err, errn, "%s", zone->err);
-		free(zone);
-		zone = NULL;
+		dead = true;
 		return false;
 	}
 	zone->unity_chat_on = strcmp(settings_get("unity_chat", "1"), "0") != 0;
@@ -235,15 +245,31 @@ static void keep_link(void)
 
 bool net_poll(void)
 {
-	if (!zone)
+	if (!zone || dead)
 		return false;
 	keep_link();
 	if (!xi_zone_poll(zone, 0)) {
-		page_say("%s", zone->err);
-		zone = NULL;
+		snprintf(ended, sizeof(ended), "%s", zone->err);
+		log_line("zone ended: %s\n", ended);
+		xi_zone_stop(zone);
+		dead = true;
 		return false;
 	}
 	return true;
+}
+
+void net_leave(void)
+{
+	if (!zone || dead)
+		return;
+	zone->logged_out = 1;
+	xi_zone_stop(zone);
+	dead = true;
+}
+
+const char *net_error(void)
+{
+	return ended;
 }
 
 int net_race(void)

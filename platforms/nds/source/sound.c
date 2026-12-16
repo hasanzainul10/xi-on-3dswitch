@@ -30,6 +30,8 @@
 #define ROOM_DS (256 * 1024)
 /* effects waiting to play */
 #define DUE 16
+/* how long past its time an effect still plays, in ms */
+#define LATE 2000
 /* the cries' table: a row's bytes and its choices of effect */
 #define ROW 40
 #define CHOICES 8
@@ -46,7 +48,6 @@ struct kept {
 	uint32_t n;
 	uint8_t *file;
 	size_t size;
-	mm_ds_sample sample;
 	uint32_t rate;
 	unsigned int used;
 	uint64_t until;
@@ -65,8 +66,30 @@ static uint32_t u32_at(const uint8_t *p)
 	return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
 }
 
+/*
+ * The engine plays an effect by its number in this table: where its
+ * header is, less the table's base. Maxmod's ARM7 refuses a number
+ * past its sample count, so the table is what lets us play at all.
+ */
+#define BANK_BASE 0x02000008u
+static uint32_t bank[KEPT] __attribute__((aligned(32)));
+
+void sound_init(mm_ds_system *sys)
+{
+	sys->mod_count = 0;
+	sys->samp_count = KEPT;
+	sys->mem_bank = bank;
+}
+
+static void bank_set(const struct kept *k, uint32_t value)
+{
+	bank[k - kept] = value;
+	DC_FlushRange(&bank[k - kept], sizeof(uint32_t));
+}
+
 static void let_go(struct kept *k)
 {
+	bank_set(k, 0);
 	held -= k->size;
 	free(k->file);
 	memset(k, 0, sizeof(*k));
@@ -103,82 +126,172 @@ static struct kept *room_for(size_t size)
 /* why the last effect asked for did not play, for the log */
 static const char *why_not;
 
-/* Effect n, read if it is not kept; NULL when it cannot be. */
-static struct kept *effect(uint32_t n)
+/* Effect n if it is kept, else NULL. */
+static struct kept *find_kept(uint32_t n)
 {
-	char path[96];
-	struct kept *k;
-	uint8_t *file;
-	size_t size = 0;
-	uint32_t words, loop;
 	int i;
 
 	for (i = 0; i < KEPT; i++) {
 		if (kept[i].file && kept[i].n == n)
 			return &kept[i];
 	}
-	snprintf(path, sizeof(path), "%s/se/%lu.xse", data_dir(),
-		 (unsigned long)n);
-	why_not = "not on the card";
-	if (card_size(path) < 0)
-		return NULL;
-	why_not = "no memory to read it into";
-	file = card_read(path, &size);
-	if (!file || size < XSE_HEAD || memcmp(file, "XSE1", 4)) {
+	return NULL;
+}
+
+/* Keeps file, size bytes, as effect n. It is freed if it cannot be. */
+static void install(uint32_t n, uint8_t *file, size_t size)
+{
+	struct kept *k;
+	uint32_t words, loop, hdr;
+	uint16_t rate;
+	uint8_t mode;
+
+	why_not = "not an effect";
+	if (size < XSE_HEAD || memcmp(file, "XSE1", 4)) {
 		free(file);
-		return NULL;
+		return;
 	}
 	words = u32_at(file + 8);
 	loop = u32_at(file + 12);
+	why_not = "no room for it";
 	k = words && XSE_HEAD + 4 * (size_t)words <= size ? room_for(size) :
 							    NULL;
 	if (!k) {
 		free(file);
-		return NULL;
+		return;
 	}
 	k->n = n;
 	k->file = file;
 	k->size = size;
 	k->rate = file[4] | file[5] << 8;
 	held += size;
-	k->sample = (mm_ds_sample){
-		.loop_start = file[6] ? loop : 0,
-		.length = file[6] ? words - loop : words,
-		.format = 2,
-		.repeat_mode = file[6] ? 1 : 2,
-		.base_rate = (mm_hword)(k->rate * 1024 / 32768),
-		.data = file + XSE_HEAD,
-	};
+	/*
+	 * The engine's header sits just before the samples, in the file's
+	 * own head: its loop, length, format, mode and rate.
+	 */
+	hdr = file[6] ? loop : 0;
+	words = file[6] ? words - loop : words;
+	rate = (uint16_t)(k->rate * 1024 / 32768);
+	mode = file[6] ? 1 : 2;
+	memcpy(file + 4, &hdr, 4);
+	memcpy(file + 8, &words, 4);
+	file[12] = 2;
+	file[13] = mode;
+	memcpy(file + 14, &rate, 2);
 	/* the ARM7 reads main RAM, not the ARM9's cache */
 	DC_FlushRange(file, size);
-	return k;
+	bank_set(k, (uint32_t)(file + 4) - BANK_BASE);
 }
 
-void sound_play(uint32_t n)
+/*
+ * An effect being read from the card, a piece a frame: a big one read
+ * at once held the game up for half a second.
+ */
+#define PIECE (64 * 1024)
+
+static struct {
+	uint32_t n;
+	uint8_t *buf;
+	size_t size, got;
+	char path[96];
+} load;
+
+static bool load_start(uint32_t n)
 {
-	/* the first few effects asked for, logged */
+	long size;
+
+	snprintf(load.path, sizeof(load.path), "%s/se/%lu.xse", data_dir(),
+		 (unsigned long)n);
+	why_not = "not on the card";
+	size = card_size(load.path);
+	if (size < XSE_HEAD)
+		return false;
+	why_not = "no memory to read it into";
+	load.buf = malloc(size);
+	if (!load.buf)
+		return false;
+	load.n = n;
+	load.size = size;
+	load.got = 0;
+	return true;
+}
+
+/* where sound_frame is, for the watchdog's "stuck" text: see sound_at() */
+static volatile int at;
+
+int sound_at(void)
+{
+	return at;
+}
+
+static void load_step(void)
+{
+	size_t n;
+
+	if (!load.buf)
+		return;
+	n = load.size - load.got < PIECE ? load.size - load.got : PIECE;
+	at = 2;
+	if (card_part(load.path, load.got, n, load.buf + load.got)) {
+		why_not = "could not be read";
+		free(load.buf);
+		load.buf = NULL;
+		return;
+	}
+	load.got += n;
+	if (load.got == load.size) {
+		at = 3;
+		install(load.n, load.buf, load.size);
+		load.buf = NULL;
+	}
+}
+
+static void play_kept(struct kept *k)
+{
+	/* the first few effects played, logged */
 	static int logged;
-	struct kept *k = n ? effect(n) : NULL;
 	mm_sound_effect fx = {
 		.rate = 1024,
 		.volume = 255,
 		.panning = 128,
+		.id = (mm_hword)(k - kept),
 	};
+	mm_sfxhand handle;
 
-	if (logged < 8 && n) {
-		logged++;
-		log_line("sound %lu: %s\n", (unsigned long)n,
-			 k ? "played" : why_not);
-	}
-	if (!k)
-		return;
-	fx.sample = &k->sample;
 	k->used = ++ticks;
 	/* two samples a byte past the head and the decoder's state */
 	if (k->rate)
 		k->until = xi_ms() + (uint64_t)(k->size - XSE_HEAD - 4) * 2 *
 					     1000 / k->rate;
-	mmEffectEx(&fx);
+	at = 4;
+	handle = mmEffectEx(&fx);
+	at = 5;
+	if (logged < 24) {
+		logged++;
+		log_line("sound %lu: handle %u at %p, %lu bytes, %lu Hz\n",
+			 (unsigned long)k->n, (unsigned)handle,
+			 (void *)k->file, (unsigned long)k->size,
+			 (unsigned long)k->rate);
+	}
+}
+
+void sound_play(uint32_t n)
+{
+	struct kept *k = n ? find_kept(n) : NULL;
+
+	if (k)
+		play_kept(k);
+	else if (n)
+		sound_later(n, 0);
+}
+
+void sound_silence(void)
+{
+	int i;
+
+	mmEffectCancelAll();
+	for (i = 0; i < DUE; i++)
+		due[i].n = 0;
 }
 
 void sound_later(uint32_t n, uint32_t ms)
@@ -220,34 +333,109 @@ static uint32_t cries(const char **path)
 	return rows;
 }
 
-/* One of a model's choices for an action, each of its rows, in time. */
-static void cry(uint16_t model, int action)
+/*
+ * Bytes of the cries' table. The file stays open: opening it for each
+ * of the search's reads held a fight up for most of a second.
+ */
+static int cries_part(const char *path, uint32_t at, uint32_t n,
+		      uint8_t *out)
+{
+	static FILE *f;
+
+	if (!f)
+		f = fopen(path, "rb");
+	if (!f)
+		return -1;
+	return !fseek(f, at, SEEK_SET) && fread(out, 1, n, f) == n ? 0 : -1;
+}
+
+/*
+ * The rows found for a model's action, kept: finding them reads the
+ * card a dozen times, and a fight asks for the same few over and over.
+ * An entry without rows says there are none.
+ */
+#define CRIES 48
+#define CRY_ROWS 3
+
+struct cry_set {
+	uint32_t key;
+	uint8_t rows;
+	struct cry_row {
+		uint16_t ms;
+		uint8_t n;
+		uint32_t se[CHOICES];
+	} row[CRY_ROWS];
+};
+
+static void find_rows(uint16_t model, int action, struct cry_set *k)
 {
 	const char *path;
 	uint32_t rows = cries(&path), lo = 0, hi = rows;
 	uint8_t row[ROW];
 
+	k->rows = 0;
 	/* the model's first row */
 	while (lo < hi) {
 		uint32_t mid = (lo + hi) / 2;
 
-		if (card_part(path, 12 + mid * ROW, 2, row))
+		if (cries_part(path, 12 + mid * ROW, 2, row))
 			return;
 		if ((row[0] | row[1] << 8) < model)
 			lo = mid + 1;
 		else
 			hi = mid;
 	}
-	for (; lo < rows && !card_part(path, 12 + lo * ROW, ROW, row); lo++) {
-		uint32_t se;
+	for (; lo < rows && !cries_part(path, 12 + lo * ROW, ROW, row) &&
+	       k->rows < CRY_ROWS;
+	     lo++) {
+		struct cry_row *r = &k->row[k->rows];
+		int i;
 
 		if ((row[0] | row[1] << 8) != model)
 			break;
 		if (row[2] != action || !row[3] || row[3] > CHOICES)
 			continue;
-		se = u32_at(row + 8 + 4 * (rand() % row[3]));
+		r->n = row[3];
+		r->ms = row[4] | row[5] << 8;
+		for (i = 0; i < r->n; i++)
+			r->se[i] = u32_at(row + 8 + 4 * i);
+		k->rows++;
+	}
+}
+
+/* One of a model's choices for an action, each of its rows, in time. */
+static void cry(uint16_t model, int action)
+{
+	static struct cry_set sets[CRIES];
+	static int next, cry_logged;
+	const char *path;
+	uint32_t key = (uint32_t)model << 8 | (uint32_t)action;
+	struct cry_set *k = NULL;
+	int i;
+
+	for (i = 0; i < CRIES; i++) {
+		if (sets[i].key == key + 1) {
+			k = &sets[i];
+			break;
+		}
+	}
+	if (!k) {
+		k = &sets[next];
+		next = (next + 1) % CRIES;
+		find_rows(model, action, k);
+		k->key = key + 1;
+		if (cry_logged < 16) {
+			cry_logged++;
+			log_line("cry model %x action %d: %d rows of %lu\n",
+				 model, action, k->rows,
+				 (unsigned long)cries(&path));
+		}
+	}
+	for (i = 0; i < k->rows; i++) {
+		uint32_t se = k->row[i].se[rand() % k->row[i].n];
+
 		if (se)
-			sound_later(se, (row[4] | row[5] << 8) * 1000u / 60u);
+			sound_later(se, k->row[i].ms * 1000u / 60u);
 	}
 }
 
@@ -278,16 +466,41 @@ void sound_frame(const struct xi_zone *z)
 {
 	/* each entity's status the frame before, plus 1; 0 if not seen */
 	static uint8_t status[XI_ENTITIES];
+	static unsigned int turn;
 	uint64_t now = xi_ms();
 	int i;
 
+	at = 1;
+	load_step();
 	for (i = 0; i < DUE; i++) {
-		if (due[i].n && now >= due[i].at) {
-			sound_play(due[i].n);
+		struct kept *k;
+
+		if (!due[i].n || now < due[i].at)
+			continue;
+		k = find_kept(due[i].n);
+		if (k) {
+			play_kept(k);
+			due[i].n = 0;
+		} else if (now > due[i].at + LATE) {
+			due[i].n = 0;
+		} else if (!load.buf && (at = 6, !load_start(due[i].n))) {
+			static int logged;
+
+			if (logged < 24) {
+				logged++;
+				log_line("sound %lu: %s\n",
+					 (unsigned long)due[i].n, why_not);
+			}
 			due[i].n = 0;
 		}
 	}
-	for (i = 0; z && i < XI_ENTITIES; i++) {
+	at = 7;
+	/* a death is heard a few frames late: checking them all costs 2 ms */
+	if (!z || (++turn & 3)) {
+		at = 0;
+		return;
+	}
+	for (i = 0; i < XI_ENTITIES; i++) {
 		const struct xi_entity *e = &z->entity[i];
 		bool dead = e->status == DEAD || e->status == DEAD_TOO;
 		bool was = status[i] == DEAD + 1 || status[i] == DEAD_TOO + 1;
@@ -296,4 +509,5 @@ void sound_frame(const struct xi_zone *z)
 			sound_heard(z, e->id, SOUND_DIES);
 		status[i] = e->seen ? e->status + 1 : 0;
 	}
+	at = 0;
 }

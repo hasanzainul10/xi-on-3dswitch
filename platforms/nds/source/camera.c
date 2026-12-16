@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "camera.h"
+#include "map.h"
 #include "page.h"
 #include "settings.h"
 
@@ -23,6 +24,7 @@ static enum camera_mode mode = CAMERAS;
 /* the camera's middle, in map pixels, kept as floats to ease smoothly */
 static float at_x, at_y, still;
 static bool placed;
+static bool locked, first;
 
 enum camera_mode camera_mode(void)
 {
@@ -62,6 +64,27 @@ void camera_set_follows(bool on)
 {
 	settings_set("follow", on ? "on" : "off");
 	log_line("follow %s\n", on ? "on" : "off");
+}
+
+bool camera_locked(void)
+{
+	return locked;
+}
+
+void camera_set_locked(bool on)
+{
+	locked = on;
+}
+
+bool camera_first(void)
+{
+	return first;
+}
+
+void camera_set_first(bool on)
+{
+	first = on;
+	map_first(on);
 }
 
 void camera_snap(int cx, int cy)

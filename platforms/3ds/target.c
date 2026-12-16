@@ -121,7 +121,8 @@ void target_party_step(const struct xi_zone *z, int dir)
 		const struct xi_member *p = &z->member[i];
 
 		if (p->id != z->login->character && p->index < XI_ENTITIES &&
-		    p->zone == z->zone && z->entity[p->index].seen &&
+		    (p->zone == z->zone || p->id >= TRUST_FIRST) &&
+		    z->entity[p->index].seen &&
 		    z->entity[p->index].id == p->id)
 			list[n++] = p->index;
 	}

@@ -40,6 +40,14 @@ struct xi_zone *net_zone(void);
 
 /* Takes what the server sent. False once the zone has ended. */
 bool net_poll(void);
+/*
+ * Ends the zone as a logout the server has begun: net_poll says false
+ * with the zone's logged_out set. The server still finishes its own
+ * countdown.
+ */
+void net_leave(void);
+/* Why the zone ended, after net_poll said false. */
+const char *net_error(void);
 
 /* Our character's race, 1 to 8. */
 int net_race(void);

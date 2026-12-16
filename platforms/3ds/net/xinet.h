@@ -340,6 +340,9 @@ struct xi_talk {
 
 #define XI_TALKS 8
 
+/* a trust's id is an NPC's: players' are lower */
+#define TRUST_FIRST 0x01000000u
+
 /* a party member (0x0DD), trusts as well */
 struct xi_member {
 	uint32_t id;

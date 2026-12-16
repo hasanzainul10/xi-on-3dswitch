@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include <maxmod9.h>
+
 #include "../../3ds/net/xinet.h"
 
 /* the menus' effects, as the game's (se 1 to 4) */
@@ -22,7 +24,20 @@ enum {
 enum { SOUND_ATTACKS, SOUND_IS_HIT, SOUND_DIES };
 
 /* Plays effect n at once. */
+/* Fills in what maxmod's start-up needs for the effects. */
+void sound_init(mm_ds_system *sys);
+
+/*
+ * Where sound_frame is (0 when it is not running), for the "stuck at"
+ * text: 1 start, 2 reading a piece, 3 installing, 4 in the sound engine,
+ * 5 after it, 6 starting a read, 7 the death scan.
+ */
+int sound_at(void);
+
 void sound_play(uint32_t n);
+
+/* Stops every effect and drops those waiting to play. */
+void sound_silence(void);
 
 /* Plays effect n ms from now. */
 void sound_later(uint32_t n, uint32_t ms);

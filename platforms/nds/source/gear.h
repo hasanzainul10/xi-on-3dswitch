@@ -13,7 +13,7 @@
  * one before filling it, as two are compared byte by byte.
  */
 /* gear_look's work */
-enum { GEAR_CRAFT = 1, GEAR_FISH };
+enum { GEAR_CRAFT = 1, GEAR_FISH, GEAR_EMOTE };
 
 struct gear_look {
 	uint8_t race, face;
@@ -25,8 +25,10 @@ struct gear_look {
 	uint8_t ride;
 	/* the mount's number; 0 is the chocobo (the 0x0AE list's numbers) */
 	uint8_t mount;
-	/* GEAR_CRAFT or GEAR_FISH while at it, else 0 */
+	/* GEAR_CRAFT, GEAR_FISH or GEAR_EMOTE while at it, else 0 */
 	uint8_t work;
+	/* the emote (motion.h, from MOTION_NAMED) while GEAR_EMOTE */
+	uint8_t emote;
 	uint16_t armour[5]; /* head, body, hands, legs, feet models */
 	/* main hand, off hand and ranged, drawn fighting or shooting */
 	uint16_t weapon[3];

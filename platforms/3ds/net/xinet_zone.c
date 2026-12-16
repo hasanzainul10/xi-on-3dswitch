@@ -372,9 +372,6 @@ static void read_name(struct xi_entity *e, const uint8_t *m, size_t n,
 	e->name[len] = 0;
 }
 
-/* a trust's id is an NPC's: players' are lower */
-#define TRUST_FIRST 0x01000000u
-
 #define TRUST_ALL 0xFFFFFFFFu
 
 /*

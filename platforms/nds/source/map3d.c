@@ -184,6 +184,10 @@ static uint32_t late;
  */
 static float yaw = 45.0f, pitch = PITCH_FIRST;
 static int away = AWAY_FIRST;
+/* seen from the player's eyes: no distance, and what it was is kept */
+static bool first_person;
+static int away_kept;
+static float pitch_kept;
 /* how far it stands now, pulled in by what is in the way (1/16 yalm) */
 static int pulled = AWAY_FIRST;
 static float axis[9];
@@ -561,11 +565,13 @@ static void place_eye(void)
 		was_yaw = yaw;
 		was_pitch = pitch;
 		was_away = away;
-		clear = col_ready() ? col_ray(from, to, 1) : 1.0f;
+		clear = col_ready() && away ? col_ray(from, to, 1) : 1.0f;
 	}
 	most = (int)(away * clear) - (clear < 1.0f ? PULL_GAP : 0);
-	if (most < PULL_LEAST)
+	if (most < PULL_LEAST && !first_person)
 		most = PULL_LEAST;
+	if (most < 0)
+		most = 0;
 	if (most < pulled)
 		pulled = most;
 	else
@@ -738,11 +744,29 @@ void map3d_tilt(float degrees, int closer)
 		pitch = PITCH_MIN;
 	if (pitch > PITCH_MAX)
 		pitch = PITCH_MAX;
-	away -= closer;
-	if (away < AWAY_MIN)
+	away -= first_person ? 0 : closer;
+	if (away < AWAY_MIN && !first_person)
 		away = AWAY_MIN;
 	if (away > AWAY_MAX)
 		away = AWAY_MAX;
+	set_axes();
+	place_eye();
+}
+
+void map3d_first(bool on)
+{
+	if (on == first_person)
+		return;
+	first_person = on;
+	if (on) {
+		away_kept = away;
+		pitch_kept = pitch;
+		away = 0;
+		pitch = PITCH_MIN;
+	} else {
+		away = away_kept;
+		pitch = pitch_kept;
+	}
 	set_axes();
 	place_eye();
 }

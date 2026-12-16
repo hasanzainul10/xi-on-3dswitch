@@ -20,6 +20,7 @@
 #include "data.h"
 #include "music.h"
 #include "page.h"
+#include "sound.h"
 
 #define HEAD 24
 #define MOST_CHANNELS 2
@@ -123,6 +124,7 @@ void music_init(void)
 	if (started)
 		return;
 	started = true;
+	sound_init(&sys);
 	mmInit(&sys);
 }
 

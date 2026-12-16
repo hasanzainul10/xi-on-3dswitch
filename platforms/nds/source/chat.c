@@ -5,6 +5,8 @@
 #include <nds.h>
 
 #include "../../3ds/chatlog.h"
+#include "../../3ds/target.h"
+#include "camera.h"
 #include "chat.h"
 #include "hud.h"
 #include "keys.h"
@@ -14,7 +16,11 @@
 
 #define TEXT_MAX KEYS_TEXT_MAX
 /* the log's rows and columns, inside its window */
-#define LOG_ROWS (TAB_ROWS - 2)
+#define LOG_ROWS (TAB_ROWS - 4)
+/* the rows of buttons over the log, and how wide each is */
+#define BUTTON_ROW (TAB_Y + 1)
+#define BUTTON_ROWS 2
+#define BUTTON_COLS 9
 #define LOG_COLS (PAGE_COLS - 2)
 
 static bool typing;
@@ -125,6 +131,28 @@ static void next_mode(int step)
 	g_tab_dirty = 1;
 }
 
+int chat_button(uint32_t down, int touch_x, int touch_y)
+{
+	if (typing || !(down & KEY_TOUCH) || tab_shown() != TAB_LOG ||
+	    touch_y / 8 < BUTTON_ROW || touch_y / 8 >= BUTTON_ROW + BUTTON_ROWS)
+		return 0;
+	if (touch_x / 8 < 1 + BUTTON_COLS)
+		return CHAT_L3;
+	if (touch_x / 8 >= PAGE_COLS - 1 - BUTTON_COLS)
+		return CHAT_R3;
+	return CHAT_ROW;
+}
+
+static void draw_buttons(void)
+{
+	const uint32_t off = 0xB0B0C0FFu, on = 0xFFD060FFu;
+
+	page_text(BUTTON_ROW, 1, g_target >= 0 ? "[L3 Lock]" : "[L3 Heal]",
+		  camera_locked() ? on : off);
+	page_text(BUTTON_ROW, PAGE_COLS - 1 - BUTTON_COLS, "[R3 View]",
+		  camera_first() ? on : off);
+}
+
 void chat_input(struct xi_zone *z, uint32_t down, int touch_x, int touch_y)
 {
 	int key;
@@ -195,7 +223,7 @@ static void draw_log(void)
 			colour[n] = h->colour;
 		}
 	}
-	first = TAB_Y + 1 + LOG_ROWS - n;
+	first = BUTTON_ROW + BUTTON_ROWS + LOG_ROWS - n;
 	for (k = 0; k < n; k++)
 		page_text(first + k, 1, wrapped[n - 1 - k], colour[n - 1 - k]);
 }
@@ -211,5 +239,6 @@ void chat_draw(void)
 	if (!g_nhist[0])
 		page_text(TAB_Y + 1, 1, "No messages yet. Touch to chat.",
 			  0x9090A0FFu);
+	draw_buttons();
 	draw_log();
 }

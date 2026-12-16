@@ -48,6 +48,9 @@
 /* how many effects play at once: a new one takes the oldest's place */
 #define PLAYS 2
 #define MOST_FRAMES 1024
+/* the biggest effect file kept whole: a DS's heap is small */
+#define BLOB_MAX (160 * 1024)
+#define BLOB_MAX_DS (48 * 1024)
 /* the nearest an effect is drawn to the camera (1/16 yalm), in 3D */
 #define FX_NEAREST 32
 
@@ -64,6 +67,9 @@ struct play {
 	uint64_t start;
 	int fps, frames, shown;
 	uint32_t *starts;
+	/* the whole file, when it fits: frames then cost no card reads */
+	uint8_t *blob;
+	size_t blob_len;
 	uint16_t palette[2][16];
 	/* the frame shown's cells: step, layer, place, VRAM cell, or -1 */
 	int ncells;
@@ -99,11 +105,28 @@ static void stop(int i)
 
 	free(plays[i].starts);
 	plays[i].starts = NULL;
+	free(plays[i].blob);
+	plays[i].blob = NULL;
 	plays[i].on = false;
 	for (k = 0; k < NPC_FX_CELLS; k++) {
 		if (owner[k] == i)
 			owner[k] = -1;
 	}
+}
+
+/*
+ * n bytes of an effect's file at at: in its blob, else read into
+ * scratch. NULL when they are not there.
+ */
+static const uint8_t *view(const struct play *p, uint32_t at, uint32_t n,
+			   uint8_t *scratch)
+{
+	if (p->blob) {
+		if (at > p->blob_len || n > p->blob_len - at)
+			return NULL;
+		return p->blob + at;
+	}
+	return card_part(p->path, at, n, scratch) ? NULL : scratch;
 }
 
 /*
@@ -141,7 +164,9 @@ void fx_play(int n, uint32_t caster, uint32_t target, const int32_t from[3],
 	static int logged;
 	struct play *p = &plays[0];
 	uint8_t head[HEAD + 4];
+	const uint8_t *rows;
 	uint32_t table;
+	long size;
 	int i;
 
 	for (i = 0; i < PLAYS; i++) {
@@ -166,14 +191,19 @@ void fx_play(int n, uint32_t caster, uint32_t target, const int32_t from[3],
 	p->frames = head[6] | head[7] << 8;
 	if (!p->fps || !p->frames || p->frames > MOST_FRAMES)
 		return;
+	size = card_size(p->path);
+	if (size > 0 && size <= (isDSiMode() ? BLOB_MAX : BLOB_MAX_DS))
+		p->blob = card_read(p->path, &p->blob_len);
 	p->starts = malloc(4 * (p->frames + 1));
 	if (!p->starts ||
 	    !recorded(p->path, head[HEAD] | head[HEAD + 1] << 8, &table) ||
-	    card_part(p->path, table, 4 * (p->frames + 1),
-		      (uint8_t *)p->starts)) {
+	    !(rows = view(p, table, 4 * (p->frames + 1),
+			  (uint8_t *)p->starts))) {
 		stop(i);
 		return;
 	}
+	if (rows != (uint8_t *)p->starts)
+		memcpy(p->starts, rows, 4 * (p->frames + 1));
 	memcpy(p->palette, head + 8, sizeof(p->palette));
 	p->caster = caster;
 	p->target = target;
@@ -218,23 +248,24 @@ static int take_cell(int i)
 }
 
 /*
- * Unpacks a cell's picture into its VRAM, in 8 x 8 tiles of 4 bits, or
- * for a 3D map into its texture, as the rows are.
+ * Unpacks a cell's picture, len bytes at src, into its VRAM, in 8 x 8
+ * tiles of 4 bits, or for a 3D map into its texture, as the rows are.
  */
-static bool put_cell(const char *path, uint32_t at, uint32_t len, int k)
+static bool put_cell(const uint8_t *src, uint32_t len, int k)
 {
 	uint16_t *vram = npc_fx_cell(k);
 	int x, y;
 
-	if (!vram || len > sizeof(packed) || card_part(path, at, len, packed) ||
-	    lz11_size(packed, len) != CELL_BYTES ||
-	    lz11_decode(packed, len, pixels))
+	if (!vram || len > sizeof(packed) || lz11_size(src, len) != CELL_BYTES)
 		return false;
 	if (map_is_3d()) {
-		memcpy(tex_cells[k], pixels, CELL_BYTES);
+		if (lz11_decode(src, len, tex_cells[k]))
+			return false;
 		cells_dirty |= 1 << k;
 		return true;
 	}
+	if (lz11_decode(src, len, pixels))
+		return false;
 	for (y = 0; y < CELL; y++) {
 		for (x = 0; x < CELL; x += 4) {
 			const uint8_t *row = pixels + y * (CELL / 2) + x / 2;
@@ -247,11 +278,18 @@ static bool put_cell(const char *path, uint32_t at, uint32_t len, int k)
 	return true;
 }
 
-/* Reads frame f of effect i: its cells into VRAM. */
+/*
+ * Reads frame f of effect i: its cells into VRAM. From the card, the
+ * frame's record and its pictures, which lie one after the other, are
+ * each read in one go: every read waits on the card.
+ */
 static void load_frame(int i, int f)
 {
 	struct play *p = &plays[i];
-	uint8_t entries[MOST_CELLS * CELL_ENTRY], count[4];
+	static uint8_t span[NPC_FX_CELLS * sizeof(packed)];
+	uint8_t record[4 + MOST_CELLS * CELL_ENTRY];
+	const uint8_t *rec, *entries, *pics = NULL;
+	uint32_t lo = 0xFFFFFFFFu, hi = 0;
 	int n, c, k;
 
 	for (k = 0; k < NPC_FX_CELLS; k++) {
@@ -259,20 +297,50 @@ static void load_frame(int i, int f)
 			owner[k] = -1;
 	}
 	p->ncells = 0;
-	if (card_part(p->path, p->starts[f], 4, count))
-		return;
-	n = count[0] | count[1] << 8;
+	rec = view(p, p->starts[f], sizeof(record), record);
+	if (!rec) {
+		uint8_t count[4];
+
+		rec = view(p, p->starts[f], 4, count);
+		if (!rec)
+			return;
+		n = rec[0] | rec[1] << 8;
+		n = n > MOST_CELLS ? MOST_CELLS : n;
+		memcpy(record, rec, 2);
+		if (!view(p, p->starts[f] + 4, n * CELL_ENTRY, record + 4))
+			return;
+		rec = record;
+	}
+	n = rec[0] | rec[1] << 8;
 	n = n > MOST_CELLS ? MOST_CELLS : n;
-	if (card_part(p->path, p->starts[f] + 4, n * CELL_ENTRY, entries))
-		return;
+	entries = rec + 4;
+	for (c = 0; !p->blob && c < n && c < NPC_FX_CELLS; c++) {
+		uint32_t at = u32_at(entries + c * CELL_ENTRY + 8);
+		uint32_t len = u32_at(entries + c * CELL_ENTRY + 12);
+
+		if (len > sizeof(packed))
+			continue;
+		lo = at < lo ? at : lo;
+		hi = at + len > hi ? at + len : hi;
+	}
+	if (hi > lo && hi - lo <= sizeof(span))
+		pics = view(p, lo, hi - lo, span);
 	for (c = 0; c < n; c++) {
 		const uint8_t *e = entries + c * CELL_ENTRY;
+		uint32_t at = u32_at(e + 8), len = u32_at(e + 12);
+		const uint8_t *src = NULL;
 		struct cell *cell = &p->cells[p->ncells];
 
 		k = take_cell(i);
 		if (k < 0)
 			break;
-		if (!put_cell(p->path, u32_at(e + 8), u32_at(e + 12), k)) {
+		if (len > sizeof(packed))
+			src = NULL;
+		else if (pics && at >= lo && at + len <= hi)
+			src = pics + (at - lo);
+		else
+			src = view(p, at, len, packed);
+		if (!src || !put_cell(src, len, k)) {
 			owner[k] = -1;
 			continue;
 		}

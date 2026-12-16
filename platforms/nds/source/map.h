@@ -53,6 +53,9 @@ bool map_camera_moved(void);
 /* Tilts a 3D map's camera and brings it closer (map3d_tilt()). */
 void map_tilt(float degrees, int closer);
 
+/* A 3D map seen from the player's eyes, or behind them (map3d_first). */
+void map_first(bool on);
+
 /* A 3D map's camera turn, degrees clockwise from north. */
 float map_yaw(void);
 

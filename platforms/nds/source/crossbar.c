@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <stdio.h>
+#include <string.h>
 
 #include <nds.h>
 
@@ -43,6 +44,20 @@ void crossbar_set(int layer, int k, struct hb_slot s)
 	snprintf(line, sizeof(line), "%s set to %s+%s.", xbar_name(&bar, &s),
 		 layer == 1 ? "L" : "R", hb_button_name(k));
 	chat_line(0, line);
+}
+
+int crossbar_macro(const char *name, const char *line)
+{
+	int k;
+
+	for (k = 0; k < bar.nmacros; k++)
+		if (!strcmp(bar.macro[k].name, name) &&
+		    !strcmp(bar.macro[k].line[0], line))
+			return k;
+	k = hb_macro_new(&bar, name);
+	if (k >= 0)
+		snprintf(bar.macro[k].line[0], HB_LINE, "%s", line);
+	return k;
 }
 
 void crossbar_use(struct xi_zone *z, int layer, int k)

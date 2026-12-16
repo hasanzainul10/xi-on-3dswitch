@@ -10,13 +10,15 @@ what, and what is still missing.
 | Button | Does |
 |---|---|
 | D-pad | walks, the way the camera looks; moves a list's cursor while a list is open |
-| A | talks to the NPC targeted, attacks the monster targeted, or stops |
+| A | with no target, picks the nearest monster. With one, opens its command menu: Attack or Disengage, Ranged, Magic, Abilities, Weapon Skills, Items and Check for a monster; Talk for an NPC; Magic, Abilities, Items and Check for a player; Magic, Abilities and Items for us. The menu's lists use their entry on the target. B closes it |
 | B | lets the target go, when let go of; goes back in a list |
-| X | opens the menu, or shuts it |
+| X | opens the menu, or shuts it and goes back to the Log |
 | Y held, and the D-pad | turns the camera (left, right) and tilts it (up, down) |
 | Y held, and L or R | brings the camera closer (L) or further (R) |
 | B held, and up or down | brings the camera closer (up) or further (down) |
-| L or R tapped | the next target, the nearest first |
+| L or R tapped | the next monster to target, the nearest first |
+| Y tapped | the next friend to target: us first, then each party member |
+| Y tapped twice | the Map tab; twice again on the map, back to the Log |
 | L or R held, and the D-pad or A, B, X or Y | uses a cross bar slot. The buttons do nothing else meanwhile |
 | SELECT | the next bottom-screen tab |
 | START | logs out |
@@ -92,8 +94,11 @@ The tabs:
 - **Menu.** A grid of squares, as the 3DS client's Main Menu: Magic,
   Abilities and Weapon Skills (their kinds, then what we know with MP
   and recasts), Items, Equipment (each slot, and what may be worn
-  there), Status, Trade and More. L or R held and a D-pad or face
-  button over a list's row puts it on the cross bar. TP shows in Status.
+  there), Status, Trade, Actions and More. Actions lists Attack,
+  Disengage, Ranged Attack, Check, Fish, Target Me and the like, then
+  the emotes; A does one. L or R held and a D-pad or face
+  button over a list's row puts it on the cross bar, an action or emote
+  as a one-line macro. TP shows in Status.
   More has a second set of squares: Quests, Missions, Key Items,
   Options, Party, Search, Linkshell, Bazaar, Synthesis, Fish, Records,
   Unity and, in our own Mog House, Delivery Box and Change Job.

@@ -649,7 +649,9 @@ WORKER = {}
 def floors_of(args):
     nav = read_nav(args.nav)
     if args.npcs or args.places:
-        nav = reached(nav, places_of(args))
+        found = reached(nav, places_of(args))
+        # no listed spot on the navmesh: its largest piece, as with no one
+        nav = found if found.size else reached(nav, [])
     return Floors(nav)
 
 

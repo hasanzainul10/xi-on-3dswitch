@@ -557,6 +557,10 @@ def tile_lists(kept, params, sizes):
     where = np.full(len(corners), -1, np.int64)
     for (r, c, _), tris in sorted(cells.items()):
         tris = np.array(tris)
+        # a stray vertex far outside the zone has no tile the file can name
+        if not (-32768 <= c < 32768 and -32768 <= r < 32768):
+            dropped += len(tris)
+            continue
         # as mesh.bin keeps it, so the vertices sit where the DS puts them
         height = round(float(np.median(mid[tris, 1])) * 16) / 16
         centre = np.array([(c + 0.5) * TILE_YALMS, height,

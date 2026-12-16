@@ -30,6 +30,15 @@ bool camera_follows(void);
 /* Sets whether it follows, and saves it in settings.txt. */
 void camera_set_follows(bool on);
 
+/*
+ * The Log tab's L3 and R3 buttons: the camera locked on the target (it
+ * turns to face it), and the view from the character's eyes.
+ */
+bool camera_locked(void);
+void camera_set_locked(bool on);
+bool camera_first(void);
+void camera_set_first(bool on);
+
 /* Puts the camera on the character at map pixel cx, cy at once. */
 void camera_snap(int cx, int cy);
 

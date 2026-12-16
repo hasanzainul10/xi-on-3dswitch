@@ -69,6 +69,14 @@ LID_CORNERS = 40
 LID_MISS = 0.02
 # the share of a model's height, from its top, its head is found in
 HEAD_TOP = 0.45
+# a trust's model is a person's, whatever its pose: the first model and
+# how many times taller than wide it must be to take the default shape
+TRUST_FIRST = 3000
+TRUST_SLIM = 1.44
+# a trust shorter than this (yalms) is a small animal: it keeps its shape
+TRUST_TALL = 1.0
+# trusts that look worse with the default shape
+TRUST_PLAIN = {3107}
 
 SIZE = npcpack_nds.SIZE
 # the motions, and how many frames each is cut into
@@ -214,16 +222,17 @@ class Model(sprite_nds.Character):
         self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
         return True
 
-    def take_shape(self, profile):
+    def take_shape(self, profile, slim=2.0, short=0.0):
         """The proportions found from the shape, for a model that stands
-        on two feet; False when it does not.
+        on two feet, is slim times taller than wide and is not shorter than
+        short; False when it does not.
         """
         pos = self.corners(0, 0.0, {})[0].reshape(-1, 3)
         bone = self.ba
         top, low = pos[:, 1].min(), pos[:, 1].max()
         tall = low - top
         wide = max(np.ptp(pos[:, 0]), np.ptp(pos[:, 2]))
-        if tall <= 0 or tall < 2 * wide:
+        if tall <= 0 or tall < slim * wide or tall < short:
             return False
         # the game's y grows downward: the top band is the smallest y
         head = bone[pos[:, 1] < top + 0.15 * tall]
@@ -424,8 +433,13 @@ def drawn_model(game, image, data, npc=False, model=None):
     marks.
     """
     ch = Model(data)
+    trust = (model is not None and model >= TRUST_FIRST and
+             model not in TRUST_PLAIN)
+    npc = npc or trust
     if not ch.take_race(race_fits(game, image)) and npc:
-        ch.take_shape(sprite_nds.profile_of(sprite_nds.PROPORTIONS, 0))
+        ch.take_shape(sprite_nds.profile_of(sprite_nds.PROPORTIONS, 0),
+                      TRUST_SLIM if trust else 2.0,
+                      TRUST_TALL if trust else 0.0)
     own = sprite_nds.features_of('models', model)
     if own:
         ch.take_features(own)

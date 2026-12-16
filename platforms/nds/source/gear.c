@@ -27,15 +27,19 @@
  * chocobo ridden or the rod fished with
  */
 #define BODY 6
+#define FACE_SLOT 0
+#define BODY_SLOT 2
 #define SLOTS 8
 #define RANGED_SLOT 8
 #define PROP_SLOT 9
 /* a cached file's kind: a battle kind, or this and a ranged class */
 #define SHOT_KEY 240
-/* and a riding and a working one's, and a rider's on another mount */
+/* and a riding and a working one's, and a rider's on a mount */
 #define RIDE_KEY 255
 #define WORK_KEY 254
 #define MOUNT_KEY 253
+/* an emote's: this plus its number (motion.h) is its files' kind */
+#define EMOTE_KEY 160
 /* a piece that is no picture: where a rider sits (x, y less this) */
 #define SEAT_CLASS 2
 #define SEAT_BIAS 128
@@ -212,6 +216,8 @@ static void load(struct file *f)
 		snprintf(kind, sizeof(kind), ".r");
 	else if (f->kind == MOUNT_KEY)
 		snprintf(kind, sizeof(kind), ".m");
+	else if (f->kind >= EMOTE_KEY && f->kind < SHOT_KEY)
+		snprintf(kind, sizeof(kind), ".e%u", f->kind - EMOTE_KEY);
 	else if (f->kind == WORK_KEY)
 		snprintf(kind, sizeof(kind), ".w");
 	else if (f->kind > SHOT_KEY)
@@ -280,7 +286,8 @@ static int slot_at(const struct gear_look *look, int s)
 {
 	if ((!look->shot && !look->ride && !look->work) || s < BODY)
 		return s;
-	if (s != BODY || look->work == GEAR_CRAFT)
+	if (s != BODY || look->work == GEAR_CRAFT ||
+	    look->work == GEAR_EMOTE)
 		return -1;
 	return look->shot ? RANGED_SLOT : PROP_SLOT;
 }
@@ -302,7 +309,8 @@ bool gear_may_load(void)
 static bool same_look(const struct gear_look *a, const struct gear_look *b)
 {
 	return a->race == b->race && a->face == b->face && a->kind == b->kind &&
-	       a->shot == b->shot && a->ride == b->ride && a->work == b->work &&
+	       a->shot == b->shot && a->ride == b->ride &&
+	       a->work == b->work && a->emote == b->emote &&
 	       a->mount == b->mount &&
 	       !memcmp(a->armour, b->armour, sizeof(a->armour)) &&
 	       ((!a->kind && !a->shot && a->work != GEAR_FISH) ||
@@ -380,11 +388,27 @@ static struct set *set_of(const struct gear_look *look)
 			key = RIDE_KEY;
 		else if (look->ride)
 			key = t->variant >= 0 ? MOUNT_KEY : RIDE_KEY;
+		else if (look->work == GEAR_EMOTE)
+			key = EMOTE_KEY + look->emote;
 		else if (look->work)
 			key = WORK_KEY;
 		else
 			key = look->shot ? SHOT_KEY + look->shot : look->kind;
 		f = file_of(look->race, slot, model_of(look, slot), key);
+		/*
+		 * Battle layers are drawn for bare armour slots only. Worn
+		 * armour shows bare in a fight, so the swing still plays.
+		 */
+		if (f && !f->data && !weapon && s && key > 0 && key < SHOT_KEY)
+			f = file_of(look->race, slot, 0, key);
+		/*
+		 * An emote has layers for the face, the body and the bare
+		 * parts. A slot without one stays bare. A file the frame could not
+		 * read yet is not a missing one.
+		 */
+		if (look->work == GEAR_EMOTE && s != FACE_SLOT &&
+		    s != BODY_SLOT && f && !f->data)
+			continue;
 		/* no one rides thin air */
 		if (!f || (!f->data && !weapon))
 			return NULL;

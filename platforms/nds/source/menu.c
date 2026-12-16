@@ -16,6 +16,7 @@
 #include "craft.h"
 #include "fishing.h"
 #include "logs.h"
+#include "macro.h"
 #include "nametag.h"
 #include "page.h"
 #include "records.h"
@@ -51,16 +52,42 @@ enum {
 	/* the Mog House's job change: main or support, then which */
 	PAGE_JOBS,
 	PAGE_JOB_LIST,
+	/* the actions and emotes: used here, or put on the cross bar */
+	PAGE_ACTIONS,
 	PAGES
 };
 /* the first page's squares past the pages it opens */
 #define LISTED (PAGE_STATUS - PAGE_TOP)
-enum { SQUARE_TRADE = LISTED, SQUARE_MORE, SQUARES };
+enum { SQUARE_TRADE = LISTED, SQUARE_ACTIONS, SQUARE_MORE, SQUARES };
+/* more squares than this are drawn thin */
+#define GRID_TALL 8
 static const char *const page_name[PAGES] = {
 	"Menu",	     "Magic",	  "Abilities",	"Weapon Skills",
 	"Items",     "Equipment", "Status",	"Options",
 	"Equipment", "More",	  "Change Job", "Change Job",
+	"Actions",
 };
+/* the macro lines the Actions page's first rows run */
+static const struct {
+	const char *name, *line;
+} action[] = {
+	{ "Attack", "/attack <t>" },	  { "Disengage", "/attackoff" },
+	{ "Ranged Attack", "/ra <t>" },	  { "Check", "/check <t>" },
+	{ "Fish", "/fish" },		  { "Target Me", "/target <me>" },
+	{ "Assist", "/assist <p1>" },	  { "Heal", "/heal" },
+	{ "Lock On", "/lockon" },	  { "Mount", "/mount" },
+	{ "Dismount", "/dismount" },	  { "Dig", "/dig" },
+};
+#define ACTIONS ((int)(sizeof(action) / sizeof(action[0])))
+/* the emotes the Actions page lists after them: hotbar.c knows each word */
+static const char *const emote[] = {
+	"point",   "bow",    "salute", "kneel", "laugh",	"cry",	 "no",
+	"yes",	   "wave",   "goodbye", "welcome", "joy",	"cheer", "clap",
+	"praise",  "smile",  "poke",   "sigh",	"comfort", "surprised",
+	"stare",   "blush",  "angry",  "doze",	"panic",	"grin",	 "dance",
+	"think",   "hurray", "toss",
+};
+#define EMOTES ((int)(sizeof(emote) / sizeof(emote[0])))
 /*
  * The More page's squares: the logs first in enum log_kind's order, the
  * group pages in enum group_page's, the records' in enum records_page's.
@@ -108,6 +135,12 @@ static const char *const camera_label[CAMERAS] = { "Drift", "Stay", "Centred" };
 #define PICKS (GEAR_BAGS * XI_BAG_SLOTS + 1)
 static struct pick picks[PICKS];
 static int pick_slot;
+/*
+ * Building the list reads the gear table for every item carried. It is
+ * rebuilt once a second, not each frame.
+ */
+#define PICK_REFRESH 60
+static int pick_age = PICK_REFRESH, pick_n;
 
 static bool open;
 static int page;
@@ -141,7 +174,7 @@ static int squares(void)
 
 static int grid_h(void)
 {
-	return squares() > SQUARES ? GRID_SHORT : GRID_H;
+	return squares() > GRID_TALL ? GRID_SHORT : GRID_H;
 }
 
 /* the squares' first row: a seventh row of them takes the title's */
@@ -227,13 +260,21 @@ static void count(void)
 		n = 16;
 		break;
 	case PAGE_PICK:
-		n = equip_picks(zone, pick_slot, picks, PICKS);
+		if (pick_age >= PICK_REFRESH) {
+			pick_n = equip_picks(zone, pick_slot, picks, PICKS);
+			pick_age = 0;
+		}
+		pick_age++;
+		n = pick_n;
 		break;
 	case PAGE_JOBS:
 		n = 2;
 		break;
 	case PAGE_JOB_LIST:
 		n = JOBS;
+		break;
+	case PAGE_ACTIONS:
+		n = ACTIONS + EMOTES;
 		break;
 	}
 }
@@ -400,6 +441,26 @@ static void menu_row(int k, struct row *r)
 	case PAGE_JOB_LIST:
 		job_list_row(k, r);
 		return;
+	case PAGE_ACTIONS:
+		if (k < ACTIONS)
+			snprintf(r->left, sizeof(r->left), "%s", action[k].name);
+		else
+			snprintf(r->left, sizeof(r->left), "/%s",
+				 emote[k - ACTIONS]);
+		return;
+	}
+}
+
+/* the Actions page's row k as a macro line, and its name */
+static void action_line(int k, char *name, size_t nsize, char *line,
+			size_t lsize)
+{
+	if (k < ACTIONS) {
+		snprintf(name, nsize, "%s", action[k].name);
+		snprintf(line, lsize, "%s", action[k].line);
+	} else {
+		snprintf(name, nsize, "%s", emote[k - ACTIONS]);
+		snprintf(line, lsize, "/%s", emote[k - ACTIONS]);
 	}
 }
 
@@ -425,6 +486,7 @@ static void enter_pick(int k)
 	int i;
 
 	pick_slot = k;
+	pick_age = PICK_REFRESH;
 	enter(PAGE_PICK);
 	at[PAGE_PICK] = top[PAGE_PICK] = 0;
 	for (i = 1; i < n && w->slot; i++)
@@ -490,7 +552,18 @@ static void choose(int k, bool on_us)
 				shop_trade(zone);
 			return;
 		}
-		enter(k == SQUARE_MORE ? PAGE_MORE : k + 1);
+		enter(k == SQUARE_MORE    ? PAGE_MORE :
+		      k == SQUARE_ACTIONS ? PAGE_ACTIONS :
+					    k + 1);
+		return;
+	}
+	if (page == PAGE_ACTIONS) {
+		char name[HB_NAME], line[HB_LINE];
+
+		action_line(k, name, sizeof(name), line, sizeof(line));
+		open = false;
+		page = PAGE_TOP;
+		macro_line_now(zone, line);
 		return;
 	}
 	if (page == PAGE_MORE) {
@@ -571,9 +644,10 @@ static void choose(int k, bool on_us)
 
 static void back(void)
 {
-	if (page == PAGE_TOP)
+	if (page == PAGE_TOP) {
 		open = false;
-	else if (page == PAGE_PICK)
+		tab_show(TAB_LOG);
+	} else if (page == PAGE_PICK)
 		enter(PAGE_WORN);
 	else if (page == PAGE_OPTIONS || page == PAGE_JOBS)
 		enter(PAGE_MORE);
@@ -605,8 +679,34 @@ static struct hb_slot menu_slot(int k)
 	else if (page == PAGE_ITEMS) {
 		s.kind = HB_ITEM;
 		s.id = zone->bag[0][ids[k]].id;
+	} else if (page == PAGE_ACTIONS) {
+		char name[HB_NAME], line[HB_LINE];
+		int m;
+
+		action_line(k, name, sizeof(name), line, sizeof(line));
+		m = crossbar_macro(name, line);
+		if (m >= 0) {
+			s.kind = HB_MACRO;
+			s.id = (u16)m;
+		}
 	}
 	return s;
+}
+
+void menu_command(struct xi_zone *z, enum menu_list to)
+{
+	static const int pages[] = { PAGE_MAGIC, PAGE_ABILITY, PAGE_SKILL,
+				     PAGE_ITEMS };
+
+	zone = z;
+	open = true;
+	tab_show(TAB_MENU);
+	logs_close();
+	records_close();
+	bags_close();
+	group_close();
+	craft_close();
+	enter(pages[to]);
 }
 
 void menu_group(struct xi_zone *z, enum group_page to)
@@ -684,6 +784,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 			craft_close();
 			open = false;
 			page = PAGE_TOP;
+			tab_show(TAB_LOG);
 			sound_play(SOUND_CANCEL);
 		} else if (logs_shown()) {
 			logs_input(z, down, touch_y);
@@ -737,9 +838,12 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (held & (KEY_L | KEY_R)) {
 		int layer = held & KEY_L ? 1 : 2;
 		int slot = crossbar_slot(layer, down);
-		struct hb_slot s = menu_slot(*c);
+		struct hb_slot s;
 
-		if (slot < 0 || !s.kind)
+		if (slot < 0)
+			return down;
+		s = menu_slot(*c);
+		if (!s.kind)
 			return down;
 		crossbar_set(layer, slot, s);
 		return down & ~mine;
@@ -747,6 +851,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (down & KEY_X) {
 		open = false;
 		page = PAGE_TOP;
+		tab_show(TAB_LOG);
 		sound_play(SOUND_CANCEL);
 		return down & ~mine;
 	}
@@ -816,6 +921,8 @@ static const char *keys_of(void)
 		return "A choose  B back";
 	if (page == PAGE_ITEMS)
 		return "A use or wear  Y on target  Right bags  B back";
+	if (page == PAGE_ACTIONS)
+		return "A do  L/R+key bind  B back";
 	if (page == PAGE_WORN || page == PAGE_OPTIONS)
 		return "A change  B back";
 	if (page == PAGE_PICK)
@@ -841,6 +948,7 @@ static void draw_squares(int lit)
 		const char *name = page == PAGE_MORE ? more_name[k] :
 				   k < LISTED	     ? page_name[k + 1] :
 				   k == SQUARE_TRADE ? "Trade" :
+				   k == SQUARE_ACTIONS ? "Actions" :
 						       "More";
 
 		/* a short square has room for its name in a thin frame only */
@@ -917,7 +1025,7 @@ void menu_draw(void)
 			 zone->bag_size[0] ? zone->bag_size[0] - 1 : 80);
 	else if (page != PAGE_WORN && page != PAGE_PICK &&
 		 page != PAGE_OPTIONS && page != PAGE_JOBS &&
-		 page != PAGE_JOB_LIST)
+		 page != PAGE_JOB_LIST && page != PAGE_ACTIONS)
 		snprintf(corner, sizeof(corner), "MP %lu TP %lu",
 			 (unsigned long)zone->mp, (unsigned long)zone->tp);
 	page_list(title, corner, n, *cursor(), *first(), menu_row, "None known.",

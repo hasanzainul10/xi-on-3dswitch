@@ -25,6 +25,11 @@ void crossbar_init(void);
 int crossbar_slot(int layer, uint32_t down);
 /* slot k of a layer set to s, and kept */
 void crossbar_set(int layer, int k, struct hb_slot s);
+/*
+ * The macro of that name and one line: the one we have, or a new one.
+ * Its number for a slot's id, or -1 when the list is full.
+ */
+int crossbar_macro(const char *name, const char *line);
 /* the slot used: its command on the target */
 void crossbar_use(struct xi_zone *z, int layer, int k);
 /*

@@ -78,7 +78,8 @@ int net_signin(struct xi_login *l, const struct net_profile *p, int k,
 	       char *err, size_t errn);
 /*
  * Whether the server signed in to runs XI: Forever Offline's service
- * (xifo.h), and one request to it with that sign-in: as xifo_ask.
+ * (xifo.h), as xifo_hello answers, and one request to it with that
+ * sign-in: as xifo_ask.
  */
 int net_xifo_up(const struct xi_login *l);
 /* why the last check or request found no service */
@@ -90,6 +91,16 @@ const char *net_xifo_why(void);
 int net_signin_again(struct xi_login *l, char *err, size_t errn);
 int net_xifo(const struct xi_login *l, const char *fields, char *reply,
 	     size_t n, char *err, size_t errn);
+/*
+ * The home PC's service, for a visit's profile: home is the home
+ * world's address, and the request carries the home profile's sign-in.
+ * As xifo_hello (with ip set) and xifo_ask; 0 when home does not
+ * resolve.
+ */
+int net_xifo_home_up(const char *home, uint32_t *ip);
+int net_xifo_at(uint32_t ip, const char *user, const char *password,
+		const char *fields, char *reply, size_t n, char *err,
+		size_t errn);
 /* Picks character which and enters its zone; 1, or 0 with a message */
 int net_enter(struct xi_login *l, struct xi_zone *z, const struct xi_huffman *h,
 	      int which, char *err, size_t errn);

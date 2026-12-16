@@ -2145,6 +2145,89 @@ the zone's own music takes over in the game. The song is made again
 only when the MP3 is newer. Like the game's data, it stays on this PC
 and the card.
 
+### The builder, for players without the launcher
+
+`XI3DS-Builder.exe`, on each 3DS release, is one file to download. Put it
+in a folder with about 25 GB free and run it:
+
+1. It fetches the newest 3DS source release and checks it against the
+   release's `SHA256SUMS.txt`.
+2. It unpacks it into `xi3ds\` beside itself.
+3. It opens the setup window (`platforms\3ds\setup-3ds.bat`), which
+   installs Python 3.12 when it is missing.
+
+Run it again for a newer release: it fetches only when there is one, and
+what was built stays. It is not signed, so Windows SmartScreen asks once
+("More info", then "Run anyway").
+
+`tools/build_3ds_builder.py` compiles it from
+`platforms/3ds/builder/builder.cs` with the C# compiler that comes with
+Windows. `tools/release_3ds_src.py <tag> --with build/3ds/XI3DS-Builder.exe`
+attaches it and lists it in `SHA256SUMS.txt`.
+
+### From the kit, and over Wi-Fi
+
+`--kit <Forever Offline folder>` fills in the rest of the command from
+the kit:
+
+- the game folder (`ffxi_client_dir`)
+- the client version, from the server's `settings/login.lua`
+- the loader `3.0.0`. The 3DS takes the server's own number when it
+  wants another.
+- the PC's LAN address as the server
+- the kit's song as the theme
+
+When the main set was made from another game build, the kit's data
+goes in set `xifo`. The card's `profiles.txt` gets a profile named
+"XI Forever Offline" for the PC's address.
+
+```
+py -3.12 tools/setup_3ds.py --kit "D:\Games\XI Forever Offline" --sd E:\
+```
+
+`--sd` can be any folder, not only the card. On the same drive as
+`build\3ds` the folder gets hard links, so the 20 GB are not kept twice.
+`tools/card3ds.py` then puts that folder on the 3DS:
+
+```
+py -3.12 tools/card3ds.py drives
+py -3.12 tools/card3ds.py send <folder> --to E:\
+py -3.12 tools/card3ds.py send <folder> --ftp 192.168.1.30
+```
+
+`--ftp` sends to an FTP server on the 3DS, such as ftpd: start it, and
+give the address it shows (port 5000 unless you add another). Both keep a
+list of what they sent in `3ds/xinet/card.json`:
+
+- the next run sends only what changed;
+- a stopped send carries on;
+- a file the folder lost is deleted from the card.
+
+The folder's `profiles.txt` is merged into the card's. Profiles made on
+the 3DS stay, and the kit's profile takes the folder's versions and
+set.
+
+`card3ds.py send <folder> --to <folder> --link` is for an emulator's
+card on the same drive, such as Azahar's: the files are hard links, so
+nothing is copied. The files right in `3ds/xinet/` are copied all the
+same, since the app writes there. The Forever Offline launcher's 3DS
+page uses it for Play in Azahar, which downloads Azahar into the kit,
+runs it portable (its settings and card in `azahar/user/`) and starts
+the app. The app's sound needs `3ds/dspfirm.cdc`, which only a real 3DS
+can dump, but Azahar's usual sound emulation (HLE) never runs it, so the
+launcher puts a small stand-in on Azahar's card. Azahar set to LLE sound
+needs the real file.
+
+`--json`, on both tools, prints one JSON object a line in place of text,
+for a launcher: steps, notes, progress, and a last `done` or `error`
+event. The top of each tool lists the events. `setup_3ds.py --check
+--json` lists what this PC lacks without building anything.
+
+The service answers `hello` with the oldest 3DS app it serves (`min`).
+When a kit's service is newer than the app, the 3DS still signs in and
+plays, without the Forever Offline pages. Its title page says the menus
+need a newer 3DS app.
+
 ### The Forever Offline pages
 
 `tools/forever_offline_menu.py` gives the 3DS what the kit's launcher
@@ -2245,6 +2328,64 @@ the visit in Visit a world makes it again.
 
 The friend's world must be one the 3DS can reach: on the same network,
 or at an address the friend opens. The 3DS has no Tailscale.
+
+#### Playing a visit with the PC off
+
+A visit's profile signs in to the friend's world, or The Hub, without
+the home PC. The character is safe there. While it is away, that world
+holds the only live copy, and the home world keeps its own copy locked
+until it comes home. The title screen says so after signing in.
+
+Once the PC is on again, the service looks in on the visit at once and
+keeps a fresh copy. Coming home needs the PC on, with the world
+started and the 3DS's service running. There are two ways:
+
+- **Come home** in the visit's own profile menu, in place of Squad. It
+  asks the home PC's service first and says so when the PC is not
+  answering. Then the service brings the character back, the visit's
+  profile is forgotten, and the 3DS signs in at home. It needs the home
+  profile on the card, signed in to once.
+- X on the visit in the home profile's Visit a world.
+
+Come home from the visit's profile:
+
+```
+3DS (on "<char> @ The Hub")      home PC's service (54290)      The Hub
+---------------------------      -------------------------      -------
+A on Come home
+| the home profile on the card
+| (its server = this one's home)
+|   none: "This visit's home profile is not on this 3DS."
+|-- hello ----------------------> answers?
+|   no answer: "Your PC isn't answering: turn it on and press
+|   PLAY." The trip stays as it is.
+|-- visits (home sign-in) ------> this account's trips
+|   the one with this profile's guest login
+|   none: "Your PC has no visit for this profile."
+|-- visit_home -----------------> come_home --- go_home ------> last copy
+|                                 merged at home <-------------
+|                                 folder on: <name>.xichar saved,
+|                                 <name>.away.json removed
+|   things held there: "A again: without them"
+|<- ok -------------------------
+the visit's profile forgotten, signed in at home:
+"<name> is home."
+```
+
+In the game, the Forever Offline page's Co-op says to log out and use
+Come home on the title menu.
+
+With the launcher's character folder on (its CO-OP page, "play on
+another PC"), the service also:
+
+- saves the character to the folder as soon as it comes home, as the
+  launcher's own sync would when the world stops;
+- leaves a `<name>.away.json` in the folder while it is away. The other
+  PCs' launchers then say, on PLAY and on their 3DS page, that the
+  character is on a trip from another PC, so nobody plays a stale copy.
+
+The PC's launcher does the same on PLAY with "Let the 3DS play on this
+world" on. With that switch off, the launcher does none of this.
 
 ### Hosting friends
 
@@ -2845,3 +2986,17 @@ session, **medium** for something regular, **low** for something rare.
 ### Next to build
 
 Every item on it is now done; see the tables above.
+
+## Offline play
+
+The app can hold a LandSandBoat server of its own and play with no other
+machine. It is optional: `setup_3ds.py --offline`, or the box in the setup
+window. The setup then fetches the server built from the release, links it
+into the `.cia` and copies the server's folder to `sdmc:/3ds/xiserver`.
+
+The server comes from the
+[xi3ds-lsb](https://github.com/hasanzainul10/xi3ds-lsb) fork and is
+GPL-3.0, so a `.cia` built with it is too. It needs a New 3DS. A `.cia`
+with it has 8 MB less linear memory than one without, also when playing
+online. **Play offline** shows on the sign-in page only when the server's
+folder is on the card.

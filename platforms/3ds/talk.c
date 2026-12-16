@@ -94,6 +94,12 @@ static void news(struct xi_zone *z)
 	}
 }
 
+/* A client that wants to act on a line as it is said defines this. */
+__attribute__((weak)) void talk_said(const char *line)
+{
+	(void)line;
+}
+
 /* a line the event shows, or ends on without waiting, said in the log */
 static void say_shown(void)
 {
@@ -111,6 +117,7 @@ static void say_shown(void)
 			*c = ' ';
 	chat_line(0, line);
 	log_line("event text: %.300s\n", line);
+	talk_said(line);
 }
 
 int talk_run(struct xi_zone *z)

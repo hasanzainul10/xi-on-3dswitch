@@ -7,6 +7,8 @@
 #ifndef IOLOCK_H
 #define IOLOCK_H
 
+#include <stdio.h>
+
 void io_lock(void);
 void io_unlock(void);
 /*
@@ -16,5 +18,11 @@ void io_unlock(void);
 void io_lock_first(void);
 /* The lock, once no io_lock_first() waits for it (the models' reads) */
 void io_lock_after(void);
+/*
+ * fopen() that asks again when the card refuses a file that is there:
+ * it fails now and then while other files are open. The code is logged
+ * once a file.
+ */
+FILE *io_fopen(const char *path, const char *mode);
 
 #endif

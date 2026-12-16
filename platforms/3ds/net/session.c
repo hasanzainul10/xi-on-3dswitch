@@ -7,6 +7,7 @@
 #include <3ds.h>
 
 #include "account.h"
+#include "local.h"
 #include "session.h"
 #include "xifo.h"
 #include "xinet_sock.h"
@@ -309,6 +310,64 @@ int net_profile_versions(struct net_profile *p)
 	return 1;
 }
 
+/*
+ * Signs in to the offline server inside this app (local.h) with the local
+ * account, made on the server the first time
+ */
+static int local_signin(struct xi_login *l, const struct net_settings *s,
+			const char *path, char *err, size_t errn)
+{
+	char user[64] = { 0 }, password[64] = { 0 };
+	struct xi_server server;
+	int ok;
+
+	if (!local_account(path, user, sizeof(user), password,
+			   sizeof(password))) {
+		snprintf(err, errn, "the offline account cannot be kept");
+		return 0;
+	}
+	memset(&server, 0, sizeof(server));
+	local_address(&server);
+	memcpy(server.loader, s->loader, sizeof(server.loader));
+	snprintf(server.client_version, sizeof(server.client_version), "%s",
+		 s->version);
+
+	memset(l, 0, sizeof(*l));
+	l->server = server;
+	ok = xi_signin(l, user, password, err, errn);
+	if (!ok && strstr(err, "invalid name or password")) {
+		int made =
+			xi_create_account(&server, user, password, err, errn);
+
+		/*
+		 * The database keeps an account whose password this console
+		 * lost. Start a new one beside it and leave the old save.
+		 */
+		for (int n = 0; !made && n < 4 && strstr(err, "taken"); ++n) {
+			u8 r[2];
+
+			PS_GenerateRandomBytes(r, sizeof(r));
+			snprintf(user, sizeof(user), "player%02x%02x", r[0],
+				 r[1]);
+			made = xi_create_account(&server, user, password, err,
+						 errn) &&
+			       account_save(path, user, password);
+		}
+		if (made) {
+			memset(l, 0, sizeof(*l));
+			l->server = server;
+			ok = xi_signin(l, user, password, err, errn);
+		}
+	}
+	memset(g_password, 0, sizeof(g_password));
+	if (ok) {
+		snprintf(g_user, sizeof(g_user), "%s", user);
+		snprintf(g_password, sizeof(g_password), "%s", password);
+	}
+	memset(password, 0, sizeof(password));
+	return ok;
+}
+
 int net_signin(struct xi_login *l, const struct net_profile *p, int k,
 	       char *err, size_t errn)
 {
@@ -325,6 +384,8 @@ int net_signin(struct xi_login *l, const struct net_profile *p, int k,
 		memcpy(s.loader, p->loader, sizeof(s.loader));
 	xi_tls_pin(p->pin);
 	net_account_path(k, path, sizeof(path));
+	if (!strcmp(s.server, LOCAL_SERVER))
+		return local_signin(l, &s, path, err, errn);
 	/* none here, or sealed to another console (an emulator's): ask */
 	typed = !account_load(path, user, sizeof(user), password,
 			      sizeof(password));
@@ -377,6 +438,20 @@ int net_xifo(const struct xi_login *l, const char *fields, char *reply,
 {
 	return xifo_ask(l->server.ip, g_user, g_password, fields, reply, n, err,
 			errn);
+}
+
+int net_xifo_home_up(const char *home, uint32_t *ip)
+{
+	if (!xi_resolve(home, ip))
+		return 0;
+	return xifo_hello(*ip, 3000);
+}
+
+int net_xifo_at(uint32_t ip, const char *user, const char *password,
+		const char *fields, char *reply, size_t n, char *err,
+		size_t errn)
+{
+	return xifo_ask(ip, user, password, fields, reply, n, err, errn);
 }
 
 int net_enter(struct xi_login *l, struct xi_zone *z, const struct xi_huffman *h,

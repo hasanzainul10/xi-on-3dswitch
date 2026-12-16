@@ -24,6 +24,8 @@ int talk_start(struct xi_zone *z, const char *name, int race);
  * 1 when the event's end went to the server.
  */
 int talk_run(struct xi_zone *z);
+/* called with each line talk_run says; the default does nothing */
+void talk_said(const char *line);
 /* choice k of the choices shown, without its leading spaces */
 void talk_choice(int k, char *out, size_t size);
 /*

@@ -191,6 +191,13 @@ class App:  # pylint: disable=too-many-instance-attributes
                                                 columnspan=2, sticky='w',
                                                 padx=10)
         row += 1
+        self.offline = tk.BooleanVar(value=self.saved.get('offline', False))
+        ttk.Checkbutton(frm, text='Offline play with no server (New 3DS, '
+                        'needs the .cia; GPL-3, about 270 MB download)',
+                        variable=self.offline).grid(row=row, column=1,
+                                                    columnspan=2, sticky='w',
+                                                    padx=10)
+        row += 1
         self.redo = tk.BooleanVar(value=False)
         ttk.Checkbutton(frm, text="Make all the game's data again",
                         variable=self.redo).grid(row=row, column=1,
@@ -413,7 +420,9 @@ class App:  # pylint: disable=too-many-instance-attributes
                '--zones', self.zones()]
         if self.data_set.get().strip():
             cmd += ['--set', self.data_set.get().strip()]
-        if not self.cia.get():
+        if self.offline.get():
+            cmd.append('--offline')
+        elif not self.cia.get():
             cmd.append('--no-cia')
         if self.redo.get():
             cmd.append('--redo-data')

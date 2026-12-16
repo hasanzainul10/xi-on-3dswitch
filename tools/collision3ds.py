@@ -71,6 +71,8 @@ MAGIC = b'XC3C0002'
 # Ceizak Battlegrounds' is, millions away, is left out
 FAR = 8192
 ZONES = 300
+# areas only an event scene uses; their file is at 100 + the number
+SCENE_AREAS = (541,)
 # The Mog House rooms' files: 100 + the room for the towns' rooms
 ROOM_FILES = {room: 100 + room for room in
               (199, 214, 219, 256, 257, 258, 288, 289, 290, 291, 292)}
@@ -209,7 +211,16 @@ def write(path, tris):
 
 
 def zone_file(files, zone):
-    return files.path(100 + zone if zone < 256 else 83635 + zone)
+    """The zone's DAT: 83635 + zone from zone 256 on, else 100 + zone.
+
+    The scene-only areas (541) have no table entry; their file is at
+    100 + zone on installs that keep it there.
+    """
+    if zone >= 256:
+        path = files.path(83635 + zone)
+        if path and os.path.exists(path):
+            return path
+    return files.path(100 + zone)
 
 
 def main():
@@ -228,7 +239,7 @@ def main():
     os.makedirs(out, exist_ok=True)
     total = 0
     todo = [(f'zone {z}', zone_file(files, z), f'{z}.col')
-            for z in args.zones or range(ZONES)]
+            for z in args.zones or [*range(ZONES), *SCENE_AREAS]]
     if not args.zones:
         todo += [(f'Mog House room {r}', files.path(f), f'mh{r}.col')
                  for r, f in sorted(ROOM_FILES.items())]

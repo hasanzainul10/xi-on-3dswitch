@@ -472,15 +472,18 @@ static const float *place_of(const struct xi_zone *z, uint32_t id)
 static void turns(struct xi_zone *z)
 {
 	uint32_t who, at;
+	float yaw;
 	int i;
 
-	while (ev_look(&who, &at)) {
-		const float *a = place_of(z, who), *b = place_of(z, at);
-		float yaw;
+	while (ev_look(&who, &at, &yaw)) {
+		if (at) {
+			const float *a = place_of(z, who);
+			const float *b = place_of(z, at);
 
-		if (!a || !b)
-			continue;
-		yaw = atan2f(-(b[2] - a[2]), b[0] - a[0]);
+			if (!a || !b)
+				continue;
+			yaw = atan2f(-(b[2] - a[2]), b[0] - a[0]);
+		}
 		i = entity_of(z, who);
 		if (who == z->login->character)
 			z->yaw = yaw;
@@ -489,10 +492,56 @@ static void turns(struct xi_zone *z)
 	}
 }
 
+/* the zone the script's actors are looked up in, set by cutscene_poll */
+static const struct xi_zone *polled;
+
+float ev_actor_speed(uint32_t who)
+{
+	const struct xi_zone *z = polled;
+	int i;
+
+	if (!z)
+		return 0.0f;
+	if (who == z->login->character)
+		return (z->speed ? z->speed : 40) / 10.0f;
+	i = entity_of(z, who);
+	return i >= 0 ? z->entity[i].speed / 10.0f : 0.0f;
+}
+
+int ev_actor_at(uint32_t who, float pos[3], float *yaw)
+{
+	const struct xi_zone *z = polled;
+	int i;
+
+	if (!z)
+		return 0;
+	if (who == z->login->character) {
+		memcpy(pos, z->pos, sizeof(z->pos));
+		*yaw = z->yaw;
+		return 1;
+	}
+	i = entity_of(z, who);
+	if (i < 0)
+		return 0;
+	memcpy(pos, z->entity[i].pos, 12);
+	*yaw = z->entity[i].yaw;
+	/* a scene's mark holds over what the server says */
+	for (int k = 0; k < nmarked; k++) {
+		if (marked[k].i != i)
+			continue;
+		memcpy(pos, marked[k].pos, 12);
+		if (marked[k].turns)
+			*yaw = marked[k].yaw;
+	}
+	return 1;
+}
+
 void cutscene_poll(struct xi_zone *z, float dt)
 {
 	char name[4];
 	int n;
+
+	polled = z;
 
 	if (dt > 0.1f)
 		dt = 0.1f;

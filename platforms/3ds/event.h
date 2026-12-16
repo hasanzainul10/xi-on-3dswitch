@@ -64,11 +64,19 @@ int ev_action(uint32_t *who, uint32_t *value, char name[4]);
  */
 #define EV_MODEL_ACTION 0x80000000u
 /*
+ * Set too when a schedule's load played it (0x45, 0x62 and the like):
+ * the rest of the value is its cutscene file's number. Most such
+ * schedules move no one.
+ */
+#define EV_SCENE_ACTION 0x40000000u
+/*
  * The next actor the script hides for the event (0x22, 0x4E, or a fade
  * to nothing, 0x6C) or shows again: 1 with one, 0 when there are no
  * more
  */
 int ev_hide(uint32_t *who, int *hidden);
+/* the next NPC the event uses, each once; 0 when there is no new one */
+int ev_cast(uint32_t *who);
 /* The viewer's: 1 while who plays an action (for 0x53) */
 int ev_actor_busy(uint32_t who);
 /*
@@ -86,10 +94,11 @@ const char *ev_member_name(int place);
 void ev_cut_done(const char name[4]);
 
 /*
- * The next entity the script turns towards another (0x1E, 0x4A, 0x79):
- * 1 with their ids, 0 when there are no more
+ * The next entity the script turns, towards another (0x1E, 0x4A, 0x79)
+ * or to a heading (0x39, 0x4B): 1 with who and at whom, or with at 0 and
+ * yaw; 0 when there are no more
  */
-int ev_look(uint32_t *who, uint32_t *at);
+int ev_look(uint32_t *who, uint32_t *at, float *yaw);
 
 /*
  * A place the script puts an actor for its scene (0x36, 0x37, 0xBA), or
@@ -102,8 +111,69 @@ struct ev_mark {
 	int turns, walks;
 };
 
+/*
+ * The hour (0x77) and weather the script sets for its scene, and the
+ * music's volume (0x5D, of 127); each -1 when it sets none
+ */
+int ev_hour(void);
+int ev_weather(void);
+int ev_volume(void);
+/* 1 while the script has the HUD hidden (0x67) */
+int ev_hud_hidden(void);
+/* The next song for a zone music slot (0x5C): 1 with it, 0 for no more */
+int ev_music(int *slot, int *song);
+/* The next door opened (status 8) or shut (9): 1 with it, 0 for no more */
+int ev_door(uint32_t *who, int *status);
+/* The next actor whose motion ends (0x5E, 0x6B): 1 with it, 0 for no more */
+int ev_stop(uint32_t *who);
+
+/*
+ * A change to an actor's look: a slot of it (0 to 8), its race, its
+ * size in hundredths, or its name
+ */
+#define EV_WEAR_RACE 9
+#define EV_WEAR_SIZE 10
+#define EV_WEAR_NAME 11
+struct ev_wear {
+	uint32_t who;
+	int slot, value;
+	char name[17];
+};
+int ev_wear(struct ev_wear *l);
+
+/* a spell an actor casts on another */
+struct ev_magic {
+	uint32_t caster, target;
+	int spell;
+};
+int ev_magic(struct ev_magic *c);
+
+/* a named place to mark on a zone's map */
+struct ev_marker {
+	int zone, index;
+	float x, z;
+	char name[17];
+};
+int ev_marker(struct ev_marker *m);
+
+/*
+ * The zone whose map the event's scene is in (0x34, 0x35), 0 when the
+ * script gives none
+ */
+int ev_area(void);
+/* 1 while the event has actor who's mouth not move (0x94) */
+int ev_mouth_off(uint32_t who);
+
+/* the zone's map the event opens */
+int ev_map(int *zone, int *number);
+/* The viewer's: who's speed, units a second, 0 when unknown */
+float ev_actor_speed(uint32_t who);
+
 /* The next place given: 1 with it, 0 when there are no more */
 int ev_mark(struct ev_mark *m);
+
+/* Where an actor stands and faces: 1 with it, 0 when unknown. The viewer's */
+int ev_actor_at(uint32_t who, float pos[3], float *yaw);
 
 /*
  * The next motion the script plays on an actor (0x63 on its own actor,

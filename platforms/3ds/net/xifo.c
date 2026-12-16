@@ -63,9 +63,14 @@ static int ask(uint32_t ip, const char *request, char *reply, size_t n,
 int xifo_hello(uint32_t ip, int wait_ms)
 {
 	char reply[256];
+	long long min = 0;
 
 	if (!ask(ip, "{\"do\":\"hello\"}\n", reply, sizeof(reply), wait_ms))
 		return 0;
+	if (json_int(reply, "min", &min) && min > XIFO_VERSION) {
+		g_why = "a service for a newer app";
+		return -1;
+	}
 	if (json_true(reply, "ok"))
 		return 1;
 	g_why = "a refusal";

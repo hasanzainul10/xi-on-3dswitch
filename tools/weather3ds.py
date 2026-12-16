@@ -161,6 +161,8 @@ import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 
 MAGIC = b'XW3W0005'
 ZONES = 300
+# areas only an event scene uses; their file is at 100 + the number
+SCENE_AREAS = (541,)
 FOLDER, END, GENERATOR, CURVE_CHUNK, IMAGE, QUAD, MESH = (
     0x01, 0x00, 0x05, 0x19, 0x20, 0x21, 0x2E)
 WEATHER = 'weat'
@@ -591,7 +593,7 @@ def main():
         keys = key_tables(f.read())
     with open(files.path(COMMON), 'rb') as f:
         common = shared(f.read(), keys)
-    for zone in args.zones or range(ZONES):
+    for zone in args.zones or [*range(ZONES), *SCENE_AREAS]:
         path = sky3ds.zone_file(files, zone)
         if not path or not os.path.exists(path):
             continue

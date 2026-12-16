@@ -1,7 +1,10 @@
 /* The background threads' file lock (iolock.h). */
 #include <3ds.h>
 
+#include <errno.h>
+
 #include "iolock.h"
+#include "page.h"
 
 /* all zero, as RecursiveLock_Init() leaves one */
 static RecursiveLock g_lock;
@@ -31,4 +34,25 @@ void io_lock_after(void)
 	while (__atomic_load_n(&g_first, __ATOMIC_ACQUIRE))
 		svcSleepThread(STEP_ASIDE_NS);
 	RecursiveLock_Lock(&g_lock);
+}
+
+#define OPEN_TRIES 5
+#define OPEN_WAIT_NS 30000000LL
+
+FILE *io_fopen(const char *path, const char *mode)
+{
+	FILE *f = fopen(path, mode);
+
+	for (int i = 1; !f && i < OPEN_TRIES; ++i) {
+		int code = errno;
+
+		/* a file that is not there stays so */
+		if (code == ENOENT)
+			break;
+		log_line("%s: open failed, error %d (try %d)\n", path, code,
+			 i);
+		svcSleepThread(OPEN_WAIT_NS);
+		f = fopen(path, mode);
+	}
+	return f;
 }

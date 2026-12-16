@@ -7,9 +7,11 @@ the window's answers.
                               [--sd <SD card's root>] [--server <name>]
                               [--version <client version>]
                               [--loader <x.y.z>] [--zones <which>]
-                              [--no-cia] [--redo-data] [--guides] [--macros]
-                              [--wayfinder] [--set <name>]
+                              [--no-cia] [--offline] [--redo-data] [--guides]
+                              [--macros] [--wayfinder] [--set <name>]
                               [--theme <song.mp3>] [--ffmpeg <ffmpeg.exe>]
+                              [--kit <Forever Offline folder>] [--json]
+                              [--jobs <N>]
                               [--check]
 
 The steps:
@@ -21,6 +23,8 @@ The steps:
   4. Builds xizone.3dsx and xizone.cia (tools/build_3ds.py).
   5. Converts the game's data with the tools/*3ds.py converters. A
      converter runs again only when the game or the converter changed.
+     They run side by side: one a core with 2 GB of memory each, up to
+     16, or --jobs at once.
      --guides adds the quest and mission guides, from a download of
      github.com/jintawk/ffxi-chronicle (its text is BG-wiki's).
      --wayfinder adds the Wayfinder's routes and Find's places
@@ -40,6 +44,27 @@ The steps:
      default fits this PC's memory), --dump-hidden shows none of them.
   7. Copies what changed to the card.
 
+--sd may be any folder: tools/card3ds.py then copies it to the card or
+sends it over Wi-Fi.
+
+--kit fills in what an XI: Forever Offline kit already knows: its game
+folder, its server's client version, this PC's LAN address, and its
+title song (left out when this PC has no ffmpeg). When the main set
+was made from another game build, this game's data goes in set xifo.
+The card's profiles.txt gets a profile for the kit's server.
+
+--json prints one JSON object a line instead of text, for a launcher:
+  {"t": "step", "n": 2, "of": 7, "name": ...}
+  {"t": "note", "text": ...}       a line of text, also a tool's own
+  {"t": "progress", "done": 3, "total": 23, "detail": ...}
+  {"t": "check", "missing": [...], "cores": 16, "ram_gb": 32,
+   "jobs": 15, "dump_windows": 4}   what --check found, and the
+                                   workers --jobs leaves to this PC
+  {"t": "done", "card": ..., "server": ..., "version": ...,
+   "loader": ..., "set": ..., "game": ...}
+  {"t": "error", "text": ...}      the run stopped
+  {"t": "stopped"}                 Ctrl+C
+
 Each step skips what is already done, so run it again after a game
 update or a pull. Everything goes under build/3ds, and the log to
 build/3ds/setup.log.
@@ -52,6 +77,7 @@ import argparse
 import concurrent.futures
 import filecmp
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -70,6 +96,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 import setup_switch as ss  # noqa: E402  pylint: disable=wrong-import-position
 import switch_toolchain  # noqa: E402  pylint: disable=wrong-import-position
+import xifo_kit  # noqa: E402  pylint: disable=wrong-import-position
 
 # The msys2 folders devkitPro may be in, as build_switch.py looks for them.
 msys_roots = switch_toolchain._msys_roots  # pylint: disable=protected-access
@@ -83,8 +110,10 @@ LOG = OUT / 'setup.log'
 SAVED = OUT / 'setup.json'
 MADE = DATA / 'made.json'
 # Python modules, by the name pip installs them under. Pillow is for the
-# quest guides' crests and the macro library's icons.
-PACKAGES = {'capstone': 'capstone', 'pefile': 'pefile', 'PIL': 'pillow'}
+# quest guides' crests and the macro library's icons, qrcode for the
+# sign-in code tools/xifo_kit.py draws.
+PACKAGES = {'capstone': 'capstone', 'pefile': 'pefile', 'PIL': 'pillow',
+            'qrcode': 'qrcode'}
 CHRONICLE_URL = ('https://codeload.github.com/jintawk/ffxi-chronicle/zip/'
                  'refs/heads/master')
 DKP_PACKAGES = ['3ds-dev']
@@ -150,6 +179,7 @@ CONVERTERS = [
      'monsters, NPCs and trusts (about 1.2 GB, about 30 minutes)'),
     ('mounts3ds', 'mounts.pak', 'mounts'),
     ('furniture3ds', 'furniture.pak', 'furniture (about 54 MB, a minute)'),
+    ('ships3ds', 'ships.pak', 'airships and ferries (16 MB)'),
     ('eventmotions3ds', 'race/*.xv', "characters' actions in events "
      '(about 330 MB, about a minute)'),
     ('eventactions3ds', 'evactions.pak', "NPCs' actions in events "
@@ -163,15 +193,40 @@ class Failure(Exception):
 
 # ---- output ---------------------------------------------------------------
 
+# --json: events for a launcher instead of text
+JSON_OUT = False
+
+
+def emit(**event):
+    print(json.dumps(event), flush=True)
+
+
 def step(n):
+    if JSON_OUT:
+        emit(t='step', n=n + 1, of=len(STEPS), name=STEPS[n])
+        return
     print(f'\n[{n + 1}/{len(STEPS)}] {STEPS[n]}', flush=True)
 
 
 def note(text):
+    if JSON_OUT:
+        emit(t='note', text=text)
+        return
     print('  ' + text, flush=True)
 
 
+def say(text):
+    """A line as it is, or a note with --json."""
+    if JSON_OUT:
+        emit(t='note', text=text.strip())
+        return
+    print(text, flush=True)
+
+
 def progress(done, total, detail=''):
+    if JSON_OUT:
+        emit(t='progress', done=done, total=total, detail=detail)
+        return
     width = 30
     fill = int(done / max(total, 1) * width)
     pct = done * 100 // max(total, 1)
@@ -199,8 +254,8 @@ def run(cmd, env=None, show=False):
     for line in p.stdout:
         log(line)
         tail = (tail + [line.rstrip()])[-15:]
-        if show:
-            print(line.rstrip(), flush=True)
+        if show and line.strip():
+            say(line.rstrip())
     if p.wait():
         raise Failure('%s failed. The last lines were:\n%s\n'
                       '(everything is in %s)'
@@ -254,6 +309,74 @@ def download(url, dest):
     with urllib.request.urlopen(req, timeout=60) as r, open(part, 'wb') as f:
         shutil.copyfileobj(r, f)
     part.replace(dest)
+
+
+# ---- offline play ---------------------------------------------------------
+
+# The server inside the 3DS is another program (GPL-3), fetched built: its
+# libraries, linked into the CIA, and its folder for the card. Their
+# source is https://github.com/hasanzainul10/xi3ds-lsb.
+OFFLINE_URL = ('https://github.com/hasanzainul10/xi-on-3dswitch/'
+               'releases/download/3ds-v0.5/')
+OFFLINE_LIBS = 'xiserver-libs.zip'
+OFFLINE_CARD = 'xiserver-card.zip'
+OFFLINE_SHA256 = {
+    OFFLINE_LIBS: (
+        '67e58a44580e11862c3da9bcce065032'
+        '1de2f72075c0d6632790065ab7145e1f'),
+    OFFLINE_CARD: (
+        '06d8f2401ee94389633fac5adfb09121'
+        'd982dcfc8c3108e31e12f8e4b06161f5'),
+}
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
+def offline_file(name):
+    """The release's file name, downloaded once and checked."""
+    dest = OUT / 'offline' / name
+    want = OFFLINE_SHA256[name]
+    if not dest.exists() or sha256(dest) != want:
+        download(OFFLINE_URL + name, dest)
+        if sha256(dest) != want:
+            raise Failure(f'{name} did not download whole. Run this again.')
+    return dest
+
+
+def offline_libs():
+    """The server's libraries, where build_3ds.py links them from."""
+    libs = offline_file(OFFLINE_LIBS)
+    into = OUT / 'xilocal'
+    shutil.rmtree(into, ignore_errors=True)
+    with zipfile.ZipFile(libs) as z:
+        z.extractall(into)
+
+
+def put_offline_card(root):
+    """The server's folder on the card. The save on it is kept."""
+    card = offline_file(OFFLINE_CARD)
+    into = root / '3ds'
+    mark = into / 'xiserver/card.sha256'
+    want = OFFLINE_SHA256[OFFLINE_CARD]
+    if mark.exists() and mark.read_text(encoding='ascii').strip() == want:
+        note('the offline server is already on the card')
+        return
+    note('copying the offline server to the card (it takes a while)')
+    save_file = into / 'xiserver/xi.sqlite'
+    keep = save_file.exists()
+    with zipfile.ZipFile(card) as z:
+        for entry in z.infolist():
+            if not (keep and entry.filename == 'xiserver/xi.sqlite'):
+                z.extract(entry, into)
+    mark.write_text(want + '\n', encoding='ascii')
+    if keep:
+        note('kept the offline save on the card (xiserver/xi.sqlite)')
 
 
 # ---- 1. this PC -----------------------------------------------------------
@@ -428,7 +551,9 @@ def card_candidates():
 
 def copy_tree(pairs):
     """Copies each (source, destination) whose destination is missing,
-    of another size, or older."""
+    of another size, or older. A destination on the source's drive, as a
+    folder for tools/card3ds.py, gets a hard link instead of a copy, so
+    the card's 20 GB are not kept twice."""
     todo = []
     for src, dst in pairs:
         if (not dst.exists() or dst.stat().st_size != src.stat().st_size or
@@ -438,11 +563,17 @@ def copy_tree(pairs):
     done = 0
     for n, (src, dst) in enumerate(todo, 1):
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        if dst.exists():
+            # a hard link to the source's old copy: write a new file
+            dst.unlink()
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
         done += src.stat().st_size
         if n % 25 == 0 or n == len(todo):
-            print(f'  {n}/{len(todo)} files copied '
-                  f'({done >> 20} of {total >> 20} MB)', flush=True)
+            progress(n, len(todo), f'{done >> 20} of {total >> 20} MB '
+                     'copied')
     return len(todo)
 
 
@@ -507,11 +638,11 @@ def set_on_card(root, name):
     return [(DATA / r, folder / r) for r in rels]
 
 
-def profile_line(root, a):
+def profile_line(root, a, label=None):
     """A profile for a.server that plays with set a.set, in the card's
-    profiles.txt: the line for that server is updated, or one is added.
-    With no profiles.txt yet, net.txt's server comes first, as the 3DS
-    would make it."""
+    profiles.txt: the line for that server is updated, or one is added,
+    named label. With no profiles.txt yet, net.txt's server comes first,
+    as the 3DS would make it."""
     path = root / '3ds/xinet/profiles.txt'
     try:
         lines = path.read_text(encoding='utf-8').splitlines()
@@ -529,11 +660,13 @@ def profile_line(root, a):
     for n, line in enumerate(lines):
         f = line.split('|')
         if len(f) >= 3 and f[1] == a.server:
-            lines[n] = '|'.join(f[:3] + [a.version, a.loader, a.set])
+            lines[n] = '|'.join(f[:3] + [a.version, a.loader, a.set] +
+                                f[6:])
             break
     else:
-        lines.append('|'.join((f'{a.server} ({a.set})'[:31], a.server, '0',
-                               a.version, a.loader, a.set)))
+        label = label or f'{a.server} ({a.set})'
+        lines.append('|'.join((label[:31], a.server, '0', a.version,
+                               a.loader, a.set)))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(''.join(line + '\n' for line in lines), encoding='utf-8')
     note(f'profiles.txt: {a.server} plays with set {a.set}')
@@ -563,7 +696,11 @@ def put_on_card(card, a):
         note('no zone pack yet: the viewer needs at least one to start')
     n = copy_tree(pairs)
     note(f'{n} files copied' if n else 'the card was up to date')
-    if a.set and a.server:
+    if a.offline:
+        put_offline_card(root)
+    if a.kit and a.server:
+        profile_line(root, a, xifo_kit.SERVER_NAME)
+    elif a.set and a.server:
         profile_line(root, a)
     elif a.server:
         (root / '3ds/xinet').mkdir(parents=True, exist_ok=True)
@@ -586,6 +723,12 @@ def build_app(a):
     run([sys.executable, HERE / 'build_3ds.py', 'zone'], dkp_env())
     note('built build/3ds/xizone.3dsx')
     if a.no_cia:
+        return
+    if a.offline:
+        offline_libs()
+        run([sys.executable, HERE / 'build_3ds.py', 'cia', 'offline'],
+            dkp_env())
+        note('built build/3ds/xizone.cia, with offline play')
         return
     try:
         run([sys.executable, HERE / 'build_3ds.py', 'cia'], dkp_env())
@@ -641,7 +784,8 @@ def convert_data(game, label, a):
     # The Wayfinder's two read what the others make, so they run last and
     # in order. The others read only the game.
     last = [j for j in todo if j[0] in ('walkgrid3ds', 'wayfinder3ds')]
-    groups = [([j for j in todo if j not in last], convert_jobs()), (last, 1)]
+    groups = [([j for j in todo if j not in last], a.jobs or convert_jobs()),
+              (last, 1)]
     done = 0
     progress(done, len(todo), f'up to {groups[0][1]} at once')
     for group, width in groups:
@@ -670,6 +814,11 @@ def make_theme(a):
     """--theme's song in the set's music, made again when the song is
     newer."""
     if not a.theme:
+        return
+    if (getattr(a, 'theme_optional', False) and not a.ffmpeg and
+            not shutil.which('ffmpeg')):
+        note("no ffmpeg on this PC, so the kit's song is left out (the 3DS "
+             'plays without it; --ffmpeg adds it)')
         return
     song = Path(a.theme)
     out = DATA / 'music' / f'{THEME_NUMBER}.bgw'
@@ -825,6 +974,45 @@ def zone_packs(game, a):
 
 # ---- the whole ------------------------------------------------------------
 
+def main_game_label():
+    """The game build the main set was made from, or None."""
+    try:
+        made = json.loads((MAIN / 'made.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    labels = [v.get('game') for v in made.values() if isinstance(v, dict)]
+    return labels[0] if labels else None
+
+
+def from_kit(a):
+    """Fills in what a left out from the kit at a.kit."""
+    try:
+        cfg, _, _ = xifo_kit.load_kit(a.kit)
+    except (OSError, ValueError) as e:
+        raise Failure(f'No XI: Forever Offline kit at {a.kit} ({e}).') \
+            from None
+    a.game = a.game or cfg.get('ffxi_client_dir')
+    a.version = a.version or xifo_kit.client_version(cfg)
+    a.loader = a.loader or xifo_kit.LOADER
+    if not a.theme:
+        a.theme = xifo_kit.theme_song(a.kit)
+        a.theme_optional = True
+    if a.server is None:
+        try:
+            a.server = xifo_kit.lan_address()
+        except OSError:
+            a.server = '127.0.0.1'
+    if a.set or not a.game or not ss.is_game(a.game):
+        return
+    try:
+        label = ss.identify(a.game)
+    except ss.Failure:
+        return
+    main_label = main_game_label()
+    if main_label and main_label.split(' ')[0] != label:
+        a.set = 'xifo'
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     ap.add_argument('--game', help='the FINAL FANTASY XI folder')
@@ -841,7 +1029,15 @@ def main():
                     "from this PC's memory)")
     ap.add_argument('--dump-hidden', action='store_true',
                     help='show no game window while dumping')
+    ap.add_argument('--jobs', type=int, metavar='N',
+                    help="converters run at once (default from this PC's "
+                    'cores and memory); the zone dump runs no more copies '
+                    'of the game than this')
     ap.add_argument('--no-cia', action='store_true', help='only the .3dsx')
+    ap.add_argument('--offline', action='store_true',
+                    help='offline play on a New 3DS, with no server: adds a '
+                    'server to the .cia and the card (GPL-3, about 270 MB '
+                    'to download)')
     ap.add_argument('--redo-data', action='store_true',
                     help='run every converter again')
     ap.add_argument('--guides', action='store_true',
@@ -864,8 +1060,16 @@ def main():
                     help='install what this PC is missing, then go on')
     ap.add_argument('--check', action='store_true',
                     help='check this PC and stop')
+    ap.add_argument('--kit', metavar='FOLDER',
+                    help='an XI: Forever Offline kit, for its game, '
+                    'server, version and song')
+    ap.add_argument('--json', action='store_true',
+                    help='JSON events a line, for a launcher')
     a = ap.parse_args()
-    global DATA, MADE  # pylint: disable=global-statement
+    global DATA, MADE, JSON_OUT  # pylint: disable=global-statement
+    JSON_OUT = a.json
+    if a.kit:
+        from_kit(a)
     if a.set:
         if not re.fullmatch(r'[a-z0-9_-]{1,15}', a.set):
             raise Failure('A set\'s name is up to 15 small letters, '
@@ -878,12 +1082,21 @@ def main():
     a.loader = a.loader or saved.get('loader') or '2.0.0'
     a.dump_windows = max(1, a.dump_windows or saved.get('dump_windows') or
                          dump_windows_default())
+    if a.jobs:
+        a.jobs = max(1, min(a.jobs, 64))
+        a.dump_windows = min(a.dump_windows, a.jobs)
     log('=== setup_3ds.py ' + ' '.join(sys.argv[1:]))
+    if a.offline and a.no_cia:
+        raise Failure('Offline play needs the .cia: leave out --no-cia.')
 
     step(0)
     if a.install:
         install_missing()
     problems = check_pc(a.zones)
+    if JSON_OUT and a.check:
+        emit(t='check', missing=problems, cores=os.cpu_count() or 0,
+             ram_gb=ram_gb(), jobs=convert_jobs(),
+             dump_windows=dump_windows_default())
     for p in problems:
         note('missing: ' + p)
     if problems:
@@ -908,13 +1121,16 @@ def main():
     if not card:
         found = card_candidates()
         card = found[0] if len(found) == 1 else None
+    if a.sd and Path(a.sd).parent.is_dir():
+        Path(a.sd).mkdir(exist_ok=True)
     if not card or not Path(card).is_dir():
         raise Failure("Give the SD card's folder with --sd (put the card in "
                       'the PC).')
     a.server = a.server if a.server is not None else saved.get('server', '')
     save({'game': game, 'sd': card, 'server': a.server, 'zones': a.zones,
           'set': a.set, 'version': a.version, 'loader': a.loader,
-          'dump_windows': a.dump_windows, 'dump_hidden': a.dump_hidden})
+          'dump_windows': a.dump_windows, 'dump_hidden': a.dump_hidden,
+          'offline': a.offline})
 
     step(2)
     if ss.prepared(label, game):
@@ -938,6 +1154,10 @@ def main():
     step(6)
     put_on_card(card, a)
 
+    if JSON_OUT:
+        emit(t='done', card=str(card), server=a.server, version=a.version,
+             loader=a.loader, set=a.set, game=label)
+        return
     print('\nDone. On the 3DS: install cias/xizone.cia with FBI, or start '
           'xizone from the Homebrew Launcher.\nIts log is '
           'sdmc:/3ds/xinet/zone_log.txt. After a game update or a new '
@@ -949,9 +1169,13 @@ if __name__ == '__main__':
     try:
         main()
     except Failure as e:
+        if JSON_OUT:
+            emit(t='error', text=str(e))
         print('\n' + str(e), file=sys.stderr)
         raise SystemExit(1) from None
     except KeyboardInterrupt:
+        if JSON_OUT:
+            emit(t='stopped')
         print('\nStopped. Run it again to carry on from where it was.',
               file=sys.stderr)
         raise SystemExit(130) from None

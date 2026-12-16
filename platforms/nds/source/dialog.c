@@ -10,8 +10,10 @@
 #include "../../3ds/event.h"
 #include "../../3ds/names.h"
 #include "../../3ds/talk.h"
+#include "chat.h"
 #include "cutscene.h"
 #include "data.h"
+#include "dialogopt.h"
 #include "dialog.h"
 #include "hud.h"
 #include "keys.h"
@@ -119,7 +121,7 @@ static void talks(struct xi_zone *z)
 		for (c = line; *c; c++)
 			if (*c == '\n' || *c == '\v')
 				*c = ' ';
-		chat_line(0, line);
+		chat_log(0, line);
 	}
 }
 
@@ -240,6 +242,29 @@ static void pick(int k)
 	talk_run(zone);
 }
 
+/* A when an event's text has been up as long as Options let it stay */
+static uint32_t auto_advance(uint32_t down)
+{
+	static char shown[400];
+	static int shown_skip;
+	static uint64_t since;
+	enum dialog_type type = cutscene_running() ? DIALOG_CUTSCENE :
+						     DIALOG_EVENT;
+	int seconds = dialogopt_auto(type);
+	uint64_t now = xi_ms();
+
+	if (strncmp(shown, ev_text(), sizeof(shown) - 1) || shown_skip != skip) {
+		snprintf(shown, sizeof(shown), "%s", ev_text());
+		shown_skip = skip;
+		since = now;
+	}
+	if (seconds && now - since >= (uint64_t)seconds * 1000) {
+		since = now;
+		down |= KEY_A;
+	}
+	return down;
+}
+
 uint32_t dialog_input(uint32_t down, int touch_x, int touch_y)
 {
 	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_UP |
@@ -258,6 +283,7 @@ uint32_t dialog_input(uint32_t down, int touch_x, int touch_y)
 		g_tab_dirty = 1;
 	switch (ev_state()) {
 	case EV_TEXT:
+		down = auto_advance(down);
 		if (down & KEY_A &&
 		    page_wrap(0, 0, 0, ev_text(), WHITE) > skip + HUD_TALK_ROWS)
 			skip += HUD_TALK_ROWS;

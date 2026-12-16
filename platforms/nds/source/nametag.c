@@ -25,13 +25,19 @@ static const char *const show_key[NAMETAG_SHOWS] = { "shown", "target",
 						     "hidden" };
 static enum nametag_show shows[NAMETAG_GROUPS];
 static bool read;
+static enum nametag_size size;
 
 static void load(void)
 {
+	const char *v;
 	char key[24];
 	int g, s;
 
 	read = true;
+	v = settings_get("names_size", "normal");
+	size = !strcmp(v, "tiny")  ? NAMETAG_TINY :
+	       !strcmp(v, "small") ? NAMETAG_SMALL :
+				     NAMETAG_NORMAL;
 	for (g = 0; g < NAMETAG_GROUPS; g++) {
 		const char *v;
 
@@ -61,6 +67,31 @@ void nametag_set(enum nametag_group group, enum nametag_show show)
 	snprintf(key, sizeof(key), "names_%s", group_key[group]);
 	settings_set(key, show_key[show]);
 	log_line("%s %s\n", key, show_key[show]);
+}
+
+static const char *const size_key[NAMETAG_SIZES] = { "normal", "small",
+						     "tiny" };
+static const char *const size_name[NAMETAG_SIZES] = { "Normal", "Small",
+						      "Extra small" };
+
+enum nametag_size nametag_size(void)
+{
+	if (!read)
+		load();
+	return size;
+}
+
+void nametag_set_size(enum nametag_size to)
+{
+	if (!read)
+		load();
+	size = to;
+	settings_set("names_size", size_key[to]);
+}
+
+const char *nametag_size_name(enum nametag_size to)
+{
+	return size_name[to];
 }
 
 const char *nametag_group_name(enum nametag_group group)

@@ -24,11 +24,13 @@
 #define LOG_COLS (PAGE_COLS - 2)
 
 static bool typing;
+/* set while a player's line is logged: it is not a system message */
+static bool from_players;
 static char text[TEXT_MAX + 1];
 static int length;
 
 /* a line said, on the Main log, the chat log and its kind's own log */
-void chat_line(u8 kind, const char *line)
+void chat_log(u8 kind, const char *line)
 {
 	u32 c = chat_colour(kind);
 
@@ -38,6 +40,14 @@ void chat_line(u8 kind, const char *line)
 		hist_add(2, line, c);
 	if (kind == 5 || kind == 27)
 		hist_add(3, line, c);
+}
+
+/* as chat_log, and the game's own words are put on the top band too */
+void chat_line(u8 kind, const char *line)
+{
+	if (kind == 0 && !from_players)
+		hud_say("", line);
+	chat_log(kind, line);
 }
 
 static const char *self_name(const struct xi_zone *z)
@@ -57,7 +67,9 @@ void chat_poll(struct xi_zone *z)
 		const struct xi_chat *c = &z->chat[seen % XI_CHATS];
 
 		chat_text(c, self_name(z), line, sizeof(line));
+		from_players = c->name[0];
 		chat_line(c->kind, line);
+		from_players = false;
 		if (c->kind == 3)
 			hud_say("Tell", line);
 	}
@@ -85,7 +97,9 @@ void chat_say(struct xi_zone *z, int kind, const char *to, const char *line)
 		xi_zone_say(z, kind, line);
 	/* the server does not send our own lines back */
 	own_line(kind, me, line, shown, sizeof(shown));
+	from_players = true;
 	chat_line((u8)kind, shown);
+	from_players = false;
 }
 
 static void say(struct xi_zone *z)

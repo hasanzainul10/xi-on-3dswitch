@@ -15,6 +15,7 @@
 #include "menu.h"
 #include "camera.h"
 #include "craft.h"
+#include "dialogopt.h"
 #include "fishing.h"
 #include "logs.h"
 #include "macro.h"
@@ -130,13 +131,22 @@ static const char *const job_long[JOBS] = {
 };
 /* whether the job list is for the main job */
 static bool job_main;
-/* the Options page's rows */
+/* the Options page: a list of topics, and each topic's own rows */
 enum {
-	OPTION_CAMERA,
-	OPTION_FOLLOW,
-	OPTION_NAMES,
-	OPTIONS = OPTION_NAMES + NAMETAG_GROUPS
+	TOPIC_CAMERA,
+	TOPIC_NAMES,
+	TOPIC_DIALOG,
+	TOPICS,
+	TOPIC_NONE = -1
 };
+static const char *const topic_label[TOPICS] = { "Camera", "Names",
+						 "Dialogue" };
+/* the open topic, or TOPIC_NONE for the list */
+static int topic = TOPIC_NONE;
+/* the camera topic's rows */
+enum { CAMERA_MODE, CAMERA_FOLLOW, CAMERA_ROWS };
+/* the dialogue topic's rows: each type's box, then its seconds */
+#define DIALOG_ROWS (DIALOG_TYPES * 2)
 static const char *const camera_label[CAMERAS] = { "Drift", "Stay", "Centred" };
 #define PICKS (GEAR_BAGS * XI_BAG_SLOTS + 1)
 static struct pick picks[PICKS];
@@ -244,8 +254,11 @@ static void count(void)
 		return;
 	}
 	if (page == PAGE_OPTIONS) {
-		/* one more row, last, in our Mog House */
-		n = OPTIONS + (zone && zone->in_mog_house);
+		n = topic == TOPIC_CAMERA ? CAMERA_ROWS :
+		    topic == TOPIC_NAMES  ? 1 + NAMETAG_GROUPS :
+		    topic == TOPIC_DIALOG ? DIALOG_ROWS :
+					    /* one more, last, in our Mog House */
+					    TOPICS + (zone && zone->in_mog_house);
 		return;
 	}
 	if (!zone)
@@ -384,19 +397,43 @@ static void menu_row(int k, struct row *r)
 
 	switch (page) {
 	case PAGE_OPTIONS:
-		if (k == OPTIONS) {
-			snprintf(r->left, sizeof(r->left), "Leave Mog House");
+		if (topic == TOPIC_NONE) {
+			snprintf(r->left, sizeof(r->left), "%s",
+				 k < TOPICS ? topic_label[k] :
+					      "Leave Mog House");
 			return;
 		}
-		if (k >= OPTION_NAMES) {
-			snprintf(r->left, sizeof(r->left), "Names: %s",
-				 nametag_group_name(k - OPTION_NAMES));
+		if (topic == TOPIC_NAMES) {
+			if (!k) {
+				snprintf(r->left, sizeof(r->left), "Size");
+				snprintf(r->right, sizeof(r->right), "%s",
+					 nametag_size_name(nametag_size()));
+				return;
+			}
+			snprintf(r->left, sizeof(r->left), "%s",
+				 nametag_group_name(k - 1));
 			snprintf(r->right, sizeof(r->right), "%s",
-				 nametag_show_name(
-					 nametag_show(k - OPTION_NAMES)));
+				 nametag_show_name(nametag_show(k - 1)));
 			return;
 		}
-		if (k == OPTION_FOLLOW) {
+		if (topic == TOPIC_DIALOG) {
+			enum dialog_type t = (enum dialog_type)(k / 2);
+			int s = dialogopt_auto(t);
+
+			if (k & 1) {
+				snprintf(r->left, sizeof(r->left),
+					 "%s: moves on", dialogopt_type_name(t));
+				snprintf(r->right, sizeof(r->right),
+					 s ? "after %d s" : "on A", s);
+				return;
+			}
+			snprintf(r->left, sizeof(r->left), "%s: box",
+				 dialogopt_type_name(t));
+			snprintf(r->right, sizeof(r->right), "%s",
+				 dialogopt_band(t) ? "Band" : "Window");
+			return;
+		}
+		if (k == CAMERA_FOLLOW) {
 			snprintf(r->left, sizeof(r->left), "3D camera");
 			snprintf(r->right, sizeof(r->right), "%s",
 				 camera_follows() ? "Follow" : "Free");
@@ -608,8 +645,10 @@ static void choose(int k, bool on_us)
 		return;
 	}
 	if (page == PAGE_MORE) {
-		if (k == MORE_OPTIONS)
+		if (k == MORE_OPTIONS) {
+			topic = TOPIC_NONE;
 			enter(PAGE_OPTIONS);
+		}
 		else if (k == MORE_JOB)
 			enter(PAGE_JOBS);
 		else if (zone && k == MORE_BAZAAR)
@@ -631,16 +670,30 @@ static void choose(int k, bool on_us)
 		return;
 	}
 	if (page == PAGE_OPTIONS) {
-		if (k == OPTIONS)
-			shop_leave_house(zone);
-		else if (k == OPTION_CAMERA)
+		if (topic == TOPIC_NONE) {
+			if (k == TOPICS) {
+				shop_leave_house(zone);
+				return;
+			}
+			topic = k;
+			at[PAGE_OPTIONS] = top[PAGE_OPTIONS] = 0;
+			count();
+		} else if (topic == TOPIC_CAMERA && k == CAMERA_MODE) {
 			camera_set_mode((camera_mode() + 1) % CAMERAS);
-		else if (k == OPTION_FOLLOW)
+		} else if (topic == TOPIC_CAMERA) {
 			camera_set_follows(!camera_follows());
-		else
-			nametag_set(k - OPTION_NAMES,
-				    (nametag_show(k - OPTION_NAMES) + 1) %
-					    NAMETAG_SHOWS);
+		} else if (topic == TOPIC_NAMES && !k) {
+			nametag_set_size((nametag_size() + 1) % NAMETAG_SIZES);
+		} else if (topic == TOPIC_NAMES) {
+			nametag_set(k - 1, (nametag_show(k - 1) + 1) %
+						   NAMETAG_SHOWS);
+		} else if (k & 1) {
+			dialogopt_next_auto((enum dialog_type)(k / 2));
+		} else {
+			dialogopt_set_band((enum dialog_type)(k / 2),
+					   !dialogopt_band(
+						   (enum dialog_type)(k / 2)));
+		}
 		return;
 	}
 	if (page == PAGE_JOBS) {
@@ -692,7 +745,10 @@ static void back(void)
 		tab_show(TAB_LOG);
 	} else if (page == PAGE_PICK)
 		enter(PAGE_WORN);
-	else if (page == PAGE_OPTIONS || page == PAGE_JOBS)
+	else if (page == PAGE_OPTIONS && topic != TOPIC_NONE) {
+		topic = TOPIC_NONE;
+		enter(PAGE_OPTIONS);
+	} else if (page == PAGE_OPTIONS || page == PAGE_JOBS)
 		enter(PAGE_MORE);
 	else if (page == PAGE_JOB_LIST)
 		enter(PAGE_JOBS);

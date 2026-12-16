@@ -15,6 +15,9 @@ struct xi_zone;
 
 /* the lines the server sent since the last call, into the log */
 void chat_poll(struct xi_zone *z);
+
+/* A line for the logs only: the caller has put it on the band itself. */
+void chat_log(u8 kind, const char *line);
 /* the keyboard has the whole bottom screen */
 bool chat_typing(void);
 /* the keyboard opened on a tell to name */

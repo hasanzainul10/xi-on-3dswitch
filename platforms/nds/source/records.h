@@ -30,5 +30,7 @@ int records_input(struct xi_zone *z, uint32_t down, int touch_y);
 void records_draw(struct xi_zone *z);
 /* a record's name, for the server's messages about it */
 const char *records_name(uint32_t id);
+/* Each frame: says a set objective whose count went up, in the log. */
+void records_poll(const struct xi_zone *z);
 
 #endif

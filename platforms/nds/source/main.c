@@ -61,6 +61,7 @@
 #include "page.h"
 #include "party.h"
 #include "radar.h"
+#include "records.h"
 #include "shop.h"
 #include "ui_tabs.h"
 
@@ -1644,6 +1645,11 @@ int main(void)
 		    !shop_open() && !command_open())
 			down = menu_input(z && z->logged_in ? z : NULL, down,
 					  held, touch.px, touch.py);
+		/* A moves a system message on, or takes it off */
+		if (down & KEY_A && !chat_typing() && !dialog_open() &&
+		    !death_open() && !shop_open() && !command_open() &&
+		    !menu_open() && hud_say_next())
+			down &= ~KEY_A;
 		/* a touch on the Party tab's list opens its page */
 		if (down & KEY_TOUCH && tab_shown() == TAB_PARTY && z &&
 		    z->logged_in && !chat_typing() && !dialog_open() &&
@@ -1802,6 +1808,7 @@ int main(void)
 				if (!cutscene_running() && !house)
 					lines_check(z);
 				chat_poll(z);
+				records_poll(z);
 				battle_poll(z);
 				command_poll(z);
 				dialog_poll(z);

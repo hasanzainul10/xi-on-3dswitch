@@ -32,6 +32,12 @@ void hud_say(const char *by, const char *text);
  * text NULL.
  */
 void hud_subtitle(bool on);
+
+/*
+ * A pressed: moves what was said on to its next window, or takes it
+ * off. False when nothing said is up.
+ */
+bool hud_say_next(void);
 void hud_event(const char *speaker, const char *text, int skip);
 /* how many rows of an event's line the window shows at once */
 #define HUD_TALK_ROWS 4

@@ -29,6 +29,17 @@ enum nametag_show {
 
 enum nametag_show nametag_show(enum nametag_group group);
 
+/* How big names are drawn: letters 8, 6 or 5 pixels wide. */
+enum nametag_size {
+	NAMETAG_NORMAL,
+	NAMETAG_SMALL,
+	NAMETAG_TINY,
+	NAMETAG_SIZES
+};
+enum nametag_size nametag_size(void);
+void nametag_set_size(enum nametag_size size);
+const char *nametag_size_name(enum nametag_size size);
+
 /* Sets a group's choice and saves it in settings.txt. */
 void nametag_set(enum nametag_group group, enum nametag_show show);
 

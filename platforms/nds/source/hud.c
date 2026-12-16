@@ -18,8 +18,10 @@
 
 #include "../../3ds/hotbar.h"
 #include "data.h"
+#include "dialogopt.h"
 #include "frame.h"
 #include "hud.h"
+#include "nametag.h"
 #include "page.h"
 
 #define PAL 15
@@ -41,9 +43,7 @@
  * them, in pixels
  */
 #define LABEL_BAR 40
-#define LABEL_GAP 10
-/* how long each window of a line said stays up */
-#define SAY_MS 8000
+#define LABEL_GAP 5
 /* a character a column, inside the talk window's edges */
 #define TALK_COLS (PAGE_COLS - 2)
 
@@ -116,6 +116,8 @@ static bool fish_shown;
  */
 static bool subtitle;
 static int band_h;
+/* whether the talk box drawn last is a band */
+static bool band_on;
 
 /* the radar at the left of the foot, then L's slots and R's */
 #define SLOTS_Y 144
@@ -166,7 +168,7 @@ static u16 tiles[BIG_TILES + SMALL_TILES];
 static struct {
 	char by[32], text[600];
 	uint64_t at;
-	int page;
+	int page, adv;
 } said;
 static struct {
 	char by[32], text[400];
@@ -261,21 +263,39 @@ static void box_clear(struct box *b)
 	b->dirty = true;
 }
 
+/*
+ * Text w x h pixels a letter: the 8 x 8 font shrunk, a pixel lit when
+ * any of the font's it covers is.
+ */
+static void box_text_sized(struct box *b, int px, int py, const char *s,
+			   int colour, int w, int h)
+{
+	int r, c, i, j;
+
+	for (; *s && px < b->w; s++, px += w) {
+		const u16 *glyph = page_glyph(*s);
+
+		for (r = 0; r < h; r++)
+			for (c = 0; c < w; c++) {
+				bool lit = false;
+
+				for (j = r * 8 / h; j < (r + 1) * 8 / h; j++)
+					for (i = c * 8 / w;
+					     i < (c + 1) * 8 / w; i++)
+						lit |= (glyph[j * 2 + (i >> 2)] >>
+							(i & 3) * 4) &
+						       15;
+				if (lit)
+					put_pixel(b, px + c, py + r, colour);
+			}
+	}
+	b->dirty = true;
+}
+
 static void box_text(struct box *b, int px, int py, const char *s,
 		     int colour)
 {
-	int r, c;
-
-	for (; *s && px < b->w; s++, px += 8) {
-		const u16 *glyph = page_glyph(*s);
-
-		for (r = 0; r < 8; r++)
-			for (c = 0; c < 8; c++)
-				if ((glyph[r * 2 + (c >> 2)] >> (c & 3) * 4) &
-				    15)
-					put_pixel(b, px + c, py + r, colour);
-	}
-	b->dirty = true;
+	box_text_sized(b, px, py, s, colour, 8, 8);
 }
 
 /* a bar w pixels long at px, py, percent of it in colour */
@@ -336,10 +356,21 @@ static void box_frame(struct box *b)
 	b->dirty = true;
 }
 
+/* the type of what was said, and how long each window of it stays up */
+static enum dialog_type said_type(void)
+{
+	return subtitle ? DIALOG_CUTSCENE : DIALOG_SAY;
+}
+
+static uint64_t said_ms(void)
+{
+	return dialogopt_auto(said_type()) * 1000;
+}
+
 void hud_say(const char *by, const char *text)
 {
 	uint64_t now = xi_ms();
-	bool more = said.text[0] && now - said.at < SAY_MS &&
+	bool more = said.text[0] && (!said_ms() || now - said.at < said_ms()) &&
 		    !strcmp(said.by, by ? by : "");
 	size_t n = more ? strlen(said.text) : 0;
 
@@ -351,9 +382,19 @@ void hud_say(const char *by, const char *text)
 	snprintf(said.text + n, sizeof(said.text) - n, "%s%s", more ? "\n" : "",
 		 text);
 	if (!more)
-		said.page = 0;
+		said.page = said.adv = 0;
 	said.at = now;
 	talk_changed = true;
+}
+
+bool hud_say_next(void)
+{
+	if (event.on || !said.text[0])
+		return false;
+	/* the next window of the line, or none left: the box goes */
+	said.adv++;
+	talk_changed = true;
+	return true;
 }
 
 void hud_event(const char *speaker, const char *text, int skip)
@@ -376,14 +417,17 @@ void hud_event(const char *speaker, const char *text, int skip)
 }
 
 /* the speaker and the rows from skip on; returns the rows in all */
-static int talk_draw(const char *by, const char *text, int skip)
+static int talk_draw(const char *by, const char *text, int skip,
+		     enum dialog_type type)
 {
+	bool band = dialogopt_band(type);
 	struct box *b = &boxes[TALK];
 	char line[PAGE_COLS + 1];
 	const char *p;
 	int row = 0, rows = 0, top = 0;
 
-	if (subtitle) {
+	band_on = band;
+	if (band) {
 		for (p = text; *p; row++)
 			p = page_line(p, line);
 		rows = row - skip < HUD_TALK_ROWS ? row - skip : HUD_TALK_ROWS;
@@ -403,7 +447,7 @@ static int talk_draw(const char *by, const char *text, int skip)
 	while (*text) {
 		text = page_line(text, line);
 		if (row >= skip && row < skip + HUD_TALK_ROWS) {
-			if (subtitle)
+			if (band)
 				box_edged(b, 8, top + 10 * (row - skip), line,
 					  WHITE);
 			else
@@ -430,18 +474,22 @@ void hud_subtitle(bool on)
 static void talk_update(void)
 {
 	struct box *b = &boxes[TALK];
-	int page = said.text[0] ? (int)((xi_ms() - said.at) / SAY_MS) : 0;
+	int page = said.text[0] ? said.adv : 0;
+
+	if (said.text[0] && said_ms())
+		page += (int)((xi_ms() - said.at) / said_ms());
 
 	if (event.on) {
 		if (talk_changed)
-			talk_draw(event.by, event.text, event.skip);
+			talk_draw(event.by, event.text, event.skip,
+				  subtitle ? DIALOG_CUTSCENE : DIALOG_EVENT);
 		b->shown = true;
 	} else if (!said.text[0]) {
 		b->shown = false;
 	} else if (talk_changed || page != said.page) {
 		said.page = page;
-		b->shown = talk_draw(said.by, said.text, page * HUD_TALK_ROWS) >
-			   page * HUD_TALK_ROWS;
+		b->shown = talk_draw(said.by, said.text, page * HUD_TALK_ROWS,
+				     said_type()) > page * HUD_TALK_ROWS;
 		if (!b->shown)
 			said.text[0] = 0;
 	}
@@ -670,32 +718,37 @@ void hud_radar(const struct hud_mark *mark, int n, const char *time,
 
 void hud_label(int k, const char *name, int hpp, int x, int y)
 {
-	static char was[HUD_LABELS][40];
+	static char was[HUD_LABELS][48];
 	struct box *b = &boxes[LABEL + k];
-	char now[40];
-	int n, w, tx;
+	char now[48];
+	static const uint8_t across[NAMETAG_SIZES] = { 8, 6, 5 };
+	static const uint8_t down[NAMETAG_SIZES] = { 8, 7, 6 };
+	int size = nametag_size(), step = across[size], tall = down[size];
+	int n, w, tx, ty;
 
 	b->shown = name;
 	if (!name)
 		return;
 	n = strlen(name);
-	if (n > (b->w - 2) / 8)
-		n = (b->w - 2) / 8;
-	w = n * 8 + 2 > LABEL_BAR ? n * 8 + 2 : LABEL_BAR;
+	if (n > (b->w - 2) / step)
+		n = (b->w - 2) / step;
+	w = n * step + 2 > LABEL_BAR ? n * step + 2 : LABEL_BAR;
 	b->x = x - w / 2;
-	b->y = y - 16 - LABEL_GAP;
-	snprintf(now, sizeof(now), "%s %d", name, hpp);
+	/* the bar's room is under the name; with no bar the name drops */
+	b->y = y - 16 - LABEL_GAP + (hpp < 0 ? 6 : 0);
+	snprintf(now, sizeof(now), "%s %d %d", name, hpp, size);
 	if (!strcmp(was[k], now))
 		return;
-	strcpy(was[k], now);
+	snprintf(was[k], sizeof(was[k]), "%s", now);
 	box_clear(b);
 	/* no panel behind it: a dark edge keeps it readable on the map */
-	tx = (w - n * 8) / 2;
-	box_text(b, tx - 1, 1, name, BAR_BACK);
-	box_text(b, tx + 1, 1, name, BAR_BACK);
-	box_text(b, tx, 0, name, BAR_BACK);
-	box_text(b, tx, 2, name, BAR_BACK);
-	box_text(b, tx, 1, name, WHITE);
+	tx = (w - n * step) / 2;
+	ty = 9 - tall;
+	box_text_sized(b, tx - 1, ty, name, BAR_BACK, step, tall);
+	box_text_sized(b, tx + 1, ty, name, BAR_BACK, step, tall);
+	box_text_sized(b, tx, ty - 1, name, BAR_BACK, step, tall);
+	box_text_sized(b, tx, ty + 1, name, BAR_BACK, step, tall);
+	box_text_sized(b, tx, ty, name, WHITE, step, tall);
 	if (hpp >= 0)
 		box_bar(b, (w - LABEL_BAR) / 2, 10, LABEL_BAR, hpp,
 			hpp > 25 ? GREEN : RED);
@@ -811,7 +864,7 @@ void hud_draw(void)
 					       b->gfx + k * b->sw * b->sh / 4);
 		}
 	}
-	if (subtitle && boxes[TALK].shown) {
+	if (band_on && boxes[TALK].shown) {
 		int y;
 
 		for (y = 192 - 32; y > 192 - band_h - 32; y -= 32)

@@ -840,3 +840,50 @@ void records_draw(struct xi_zone *z)
 		NULL, list_rows(), at[list_of()], top[list_of()], roe_row,
 		"None", "A open  B back  X close");
 }
+
+/* a set objective's progress, as the game says it */
+static const char *records_news(int id, u32 count)
+{
+	static char line[96];
+	u8 rec[RECORD];
+	char name[NAME];
+	FILE *f = open_file();
+	u8 h[20];
+	u32 bytes, goal = 0;
+
+	snprintf(name, sizeof(name), "an objective");
+	if (f && read_head(f, h, &bytes) &&
+	    !fseek(f, 20 + bytes + RECORD * id, SEEK_SET) &&
+	    fread(rec, 1, RECORD, f) == RECORD) {
+		goal = word(rec, 8);
+		read_text(f, 20 + bytes + RECORDS * RECORD, word(rec, 0), name,
+			  sizeof(name));
+	}
+	if (f)
+		fclose(f);
+	snprintf(line, sizeof(line), "Records of Eminence: %s (%lu/%lu)", name,
+		 (unsigned long)count, (unsigned long)goal);
+	return line;
+}
+
+void records_poll(const struct xi_zone *z)
+{
+	static u32 last[30];
+	static bool primed;
+	int i;
+
+	if (!z->logged_in)
+		return;
+	for (i = 0; i < 30; i++) {
+		u32 now = z->roe_slot[i], was = last[i];
+
+		last[i] = now;
+		if (!primed || (now & 0xFFF) != (was & 0xFFF) ||
+		    (now & 0xFFF) == 0 || now >> 12 <= was >> 12)
+			continue;
+		chat_line(0, records_news((int)(now & 0xFFF), now >> 12));
+	}
+	/* the first set of slots is the sign-in's, not news */
+	if (z->roe_changes)
+		primed = true;
+}

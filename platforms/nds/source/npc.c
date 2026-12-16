@@ -166,6 +166,8 @@ static char folder[64];
 static struct cached cache[CACHED];
 static unsigned int ticks;
 static struct slot slots[SHOWN];
+/* each slot's first picture row with anything drawn, for a name's place */
+static uint8_t head_of[SHOWN];
 /* the slots' extended palettes, copied to VRAM F when they change */
 static uint16_t ext_pal[SHOWN][256];
 /* the slots whose palette VRAM is to take */
@@ -526,6 +528,23 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
 	       !lz11_decode(src, end - at, out);
 }
 
+/*
+ * Notes the first row of a w pixels wide picture with a pixel in it, for
+ * slot: a byte a pixel, or two to a byte (the left one low).
+ */
+static void note_head(int slot, const uint8_t *px, int w, bool packed)
+{
+	int y, x;
+
+	for (y = 0; y < SIZE; y++)
+		for (x = 0; x < w; x++)
+			if (packed ? (px[(y * w + x) / 2] >> (x & 1) * 4) & 15 :
+				     px[y * w + x]) {
+				head_of[slot] = y;
+				return;
+			}
+}
+
 /* Whether the map at a pixel is in front of a sprite's pixel at depth d. */
 static bool covered(int32_t d, int x, int y)
 {
@@ -628,6 +647,7 @@ static bool draw_dressed(int slot, const struct npc *n, int frame, int facing)
 	if (!gear_draw(&n->look, n->motion, frame, facing, pix, ext_pal[slot]))
 		return false;
 	pal_dirty |= 1 << slot;
+	note_head(slot, pix, SIZE, false);
 	memset(tiles, 0, sizeof(tiles));
 	mask8((uint8_t *)tiles, n->id == ghost_id ? (uint8_t *)ghost : NULL, n,
 	      pix, n->facing >= DRAWN);
@@ -654,8 +674,10 @@ static bool draw_texture(int slot, const struct npc *n, int frame)
 	pal_dirty |= 1 << slot;
 	if (n->dressed && frame >= 0 &&
 	    gear_draw(&n->look, n->motion, frame, drawn[n->facing & 7], tex,
-		      ext_pal[slot]))
+		      ext_pal[slot])) {
+		note_head(slot, tex, SIZE, false);
 		return true;
+	}
 	c = sprite_file(n->sprite);
 	if (!c || frame < 0 || c->cols != n->cols ||
 	    !picture(c, n->motion, frame, drawn[n->facing & 7], pix))
@@ -664,6 +686,7 @@ static bool draw_texture(int slot, const struct npc *n, int frame)
 		ext_pal[slot][i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
 	for (i = 0; i < SIZE * SIZE * n->cols; i++)
 		tex[i] = (pix[i / 2] >> ((i & 1) * 4)) & 15;
+	note_head(slot, pix, SIZE * n->cols, true);
 	return true;
 }
 
@@ -716,6 +739,7 @@ static void draw_slot(int slot, const struct npc *n, int frame)
 	    picture(c, n->motion, frame, drawn[n->facing & 7], pix)) {
 		for (i = 0; i < 16; i++)
 			pal[i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
+		note_head(slot, pix, SIZE * n->cols, true);
 		/* the player is never wide: the ghost has one sprite's room */
 		mask(tiles, n->id == ghost_id && n->cols == 1 ? ghost : NULL, n,
 		     pix, n->facing >= DRAWN);
@@ -871,13 +895,15 @@ bool npc_head(uint32_t id, int *sx, int *sy)
 
 	for (i = 0; i < total; i++) {
 		const struct npc *n = nth(i);
-		int top;
+		int top, row = SIZE / 8, k;
 
 		if (n->id != id)
 			continue;
-		/* the sprite's top row with anything drawn, about */
-		top = n->y -
-		      ((n->feet - SIZE / 8) * map_sprite_scale(n->depth) >> 8);
+		for (k = 0; k < SHOWN; k++)
+			if (slots[k].used && slots[k].id == id)
+				row = head_of[k];
+		/* the sprite's top row with anything drawn */
+		top = n->y - ((n->feet - row) * map_sprite_scale(n->depth) >> 8);
 		*sx = (n->x - view_x) * view_zoom >> 8;
 		*sy = (top - view_y) * view_zoom >> 8;
 		return *sx >= 0 && *sx < SCREEN_WIDTH && *sy >= 0 &&
@@ -947,6 +973,7 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			slots[k].id = n->id;
 			slots[k].sprite = -1;
 			slots[k].retry = 0;
+			head_of[k] = SIZE / 8;
 		}
 		s = &slots[k];
 		if ((!three_d && (remask || s->x != n->x || s->y != n->y)) ||

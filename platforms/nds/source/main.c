@@ -389,9 +389,9 @@ static bool friend_tap(uint32_t held, uint32_t down, uint32_t up, bool free)
 /*
  * Auto run: UP tapped twice within DOUBLE_TAP_MS runs us ahead, with
  * left and right still steering. UP tapped twice again or DOWN stops it,
- * as does anything that takes the D-pad. Keys the camera or the cross
- * bar use (Y, B, L, R held) are not taps. Called every frame; true
- * while it runs.
+ * as does anything that takes the D-pad. While Y, B, L or R is held
+ * the D-pad is the camera's or the cross bar's: its presses are not
+ * taps, and the run goes on. Called every frame; true while it runs.
  */
 static bool autorun(uint32_t down, bool blocked)
 {
@@ -1746,12 +1746,8 @@ int main(void)
 				(z && z->logged_in &&
 				 (fishing_busy(z) || craft_busy(z)));
 
-			if (keysHeld() & other) {
-				if (blocked)
-					autorun(0, true);
-			} else if (autorun(down, blocked)) {
+			if (autorun(keysHeld() & other ? 0 : down, blocked))
 				held |= KEY_UP;
-			}
 		}
 		if (z) {
 			if (down & KEY_START && !chat_typing() &&

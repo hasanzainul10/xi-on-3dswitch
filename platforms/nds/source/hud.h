@@ -95,6 +95,12 @@ void hud_radar(const struct hud_mark *mark, int n, const char *time,
  * it, over screen pixel x, y; name NULL hides it
  */
 void hud_label(int k, const char *name, int hpp, int x, int y);
+/*
+ * The arrow over the target, its point at screen pixel x, y, or over
+ * name tag 0 when over_label and that tag shows. Gold, or red while
+ * the camera is locked on the target.
+ */
+void hud_mark(bool shown, int x, int y, bool over_label, bool locked);
 /* how many of our status effects show */
 #define HUD_EFFECTS 16
 /*

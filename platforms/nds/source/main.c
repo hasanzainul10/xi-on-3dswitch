@@ -1415,6 +1415,16 @@ static void hud_online(const struct xi_zone *z, int layer)
 		hpp = k < first && (e->monster || e->is_player) ? e->hpp : -1;
 		hud_label(k, tag_name(z, tag[k].i), hpp, tag[k].x, tag[k].y);
 	}
+	x = first ? tag[0].x : 0;
+	y = first ? tag[0].y : 0;
+	if (g_target >= 0 && z->entity[g_target].seen && !first) {
+		to_fixed(z->entity[g_target].pos, at);
+		if (!npc_head(z->entity[g_target].id, &x, &y) &&
+		    !npc_at(at, &x, &y))
+			x = y = -100;
+	}
+	hud_mark(g_target >= 0 && z->entity[g_target].seen, x, y, first,
+		 camera_locked());
 	sub = 2;
 	crossbar_draw(z, layer);
 	sub = 3;
@@ -1445,6 +1455,7 @@ static void hud_sample(int layer, int frames)
 	hud_cast("Cure II", frames % 120 * 100 / 120);
 	hud_effects(effect, left, 3);
 	hud_label(0, "Brunhilde", 100, SCREEN_WIDTH / 2, 70);
+	hud_mark(true, SCREEN_WIDTH / 2, 70, true, false);
 	hud_bar(slot, layer);
 	if (frames % 1800 == 1) {
 		hud_say("Brunhilde", npc);

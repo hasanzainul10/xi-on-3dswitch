@@ -92,6 +92,7 @@ enum box_id {
 	NAMES,
 	SLOT, /* L's D-pad and face buttons, then R's */
 	RADAR = SLOT + 2 * HB_SLOTS,
+	MARK,
 	LABEL,
 	EFFECT = LABEL + HUD_LABELS,
 	BOXES = EFFECT + HUD_EFFECTS
@@ -154,14 +155,15 @@ static const struct {
 	SLOT_AT(210, 28, 16),
 	SLOT_AT(210, 14, 32),
 	[RADAR] = { 0, 128, 64, 64, 64, PAL },
+	[MARK] = { 0, 0, 16, 16, 16, PAL },
 	[LABEL... EFFECT - 1] = { 0, 0, 128, 32, 16, PAL },
 	[EFFECT... BOXES - 1] = { 0, 0, 16, 16, 16, PAL },
 };
 /* the RAM copies, a half word each four pixels */
 #define BIG_TILES ((256 * 64 + 64 * 64 + HUD_EFFECTS * 16 * 16) / 4)
 #define SMALL_TILES                                     \
-	((128 * 8 + 256 * 32 + 2 * HB_SLOTS * 16 * 16 + \
-	  HUD_LABELS * 128 * 16) /                      \
+	((128 * 8 + 256 * 32 + (2 * HB_SLOTS + 1) * 16 * 16 + \
+	  HUD_LABELS * 128 * 16) /                            \
 	 4)
 static u16 tiles[BIG_TILES + SMALL_TILES];
 
@@ -893,6 +895,43 @@ void hud_label(int k, const char *name, int hpp, int x, int y)
 	if (hpp >= 0)
 		box_bar(b, (w - LABEL_BAR) / 2, 10, LABEL_BAR, hpp,
 			hpp > 25 ? GREEN : RED);
+}
+
+/* the target's arrow: 13 pixels across, 7 down, pointing down */
+static void draw_mark(struct box *b, int colour)
+{
+	int r, c;
+
+	box_clear(b);
+	for (r = 0; r < 7; r++)
+		for (c = r; c <= 12 - r; c++)
+			put_pixel(b, c + 1, r, BAR_BACK);
+	for (r = 1; r < 6; r++)
+		for (c = r + 1; c <= 11 - r; c++)
+			put_pixel(b, c + 1, r, colour);
+}
+
+void hud_mark(bool shown, int x, int y, bool over_label, bool locked)
+{
+	static const uint8_t bob[8] = { 0, 0, 1, 2, 2, 2, 1, 0 };
+	static int was = -1;
+	static unsigned int frame;
+	struct box *b = &boxes[MARK];
+	int colour = locked ? RED : GOLD;
+
+	if (over_label && boxes[LABEL].shown)
+		y = boxes[LABEL].y;
+	b->shown = shown && x > -16 && x < SCREEN_WIDTH + 16 && y > 0 &&
+		   y < SCREEN_HEIGHT + 8;
+	if (!b->shown)
+		return;
+	if (colour != was) {
+		draw_mark(b, colour);
+		was = colour;
+	}
+	frame++;
+	b->x = x - 7;
+	b->y = y - 9 - bob[frame / 6 % 8];
 }
 
 /* an effect's four tiles into b, false without them */

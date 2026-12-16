@@ -1554,6 +1554,8 @@ static struct {
 static int g_nevent_looks;
 /* the zone an event's scene shows in place of ours, 0 when ours */
 static int g_event_area;
+static u64 g_event_area_at; /* when the scene's area was entered */
+static u64 g_event_title_at; /* when the scene's title began, or 0 */
 /* the area whose pack was not there, so it is not asked for each frame */
 static int g_event_area_missing = -1;
 
@@ -1642,6 +1644,8 @@ static void event_area(void)
 	}
 	fclose(f);
 	g_event_area = want;
+	g_event_area_at = osGetTime();
+	g_event_title_at = 0;
 	scenery(want ? (u16)want : g_zone.zone, path, 0);
 }
 
@@ -3911,6 +3915,57 @@ static void draw_world_fx(const C3D_Mtx *view, u32 *tris)
 }
 
 /*
+ * A scene area's glows, recorded from the PC client
+ * (tools/scenefx3ds.py, world/<5000 + area>.rfx): they loop in the
+ * area's own world, from when it was entered. Its titles and logos
+ * (world/<6000 + area>.rfx, made with --overlay) hang in front of the
+ * camera and play once, from the line of the script that brings them.
+ */
+#define SCENE_RFX 5000
+#define SCENE_OVERLAY 6000
+static void draw_scene_fx(const C3D_Mtx *view, u32 *tris, int overlay)
+{
+	struct rfx_spell *r;
+	const float *anchor = g_anchor;
+	u64 ms;
+	u32 fr;
+	C3D_Mtx eye;
+
+	if (!g_event_area)
+		return;
+	r = rfx_spell(WORLD_RFX + (overlay ? SCENE_OVERLAY : SCENE_RFX) +
+		      g_event_area);
+	if (!r || !r->nframes || !r->fps)
+		return;
+	ms = osGetTime() - g_event_area_at;
+	if (overlay) {
+		if (!g_event_title_at || osGetTime() < g_event_title_at)
+			return;
+		ms = osGetTime() - g_event_title_at;
+	}
+	fr = (u32)(ms * r->fps / 1000u);
+	if (overlay) {
+		if (fr >= r->nframes)
+			return;
+		Mtx_Identity(&eye);
+		view = &eye;
+		g_anchor = NULL;
+		C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+	} else {
+		fr %= r->nframes;
+	}
+	for (u32 k = r->first[fr]; k < r->first[fr + 1]; ++k) {
+		const struct rfx_batch *x = &r->batch[k];
+
+		rfx_blend(x->flags);
+		draw_with(&x->b, r->geo, view,
+			  x->tex < r->ntex ? &r->tex[x->tex] : NULL, tris);
+	}
+	g_anchor = anchor;
+	set_pass(1);
+}
+
+/*
  * Where an entity is drawn (on the ground under the server's word: see
  * glide()), as the PC client puts effects on it; NULL for none
  */
@@ -4942,6 +4997,18 @@ static int light_now(struct sky_light *light)
 	       sky_lighting(vana_hour(), "fine", light);
 }
 
+/* the dusk of the opening's void, which the area's sky file lacks */
+static void scene_sky(unsigned int c[SKY_COLOURS])
+{
+	for (int k = 0; k < SKY_COLOURS; ++k) {
+		unsigned int r = 0x2C - 6 * k / SKY_COLOURS;
+		unsigned int g = 0x30 - 8 * k / SKY_COLOURS;
+		unsigned int b = 0x4C - 10 * k / SKY_COLOURS;
+
+		c[k] = r << 16 | g << 8 | b;
+	}
+}
+
 static void sky(C3D_RenderTarget *target)
 {
 	unsigned int c[SKY_COLOURS];
@@ -4950,6 +5017,8 @@ static void sky(C3D_RenderTarget *target)
 
 	if (!g_zone.vana_ms || !sky_now(c, h))
 		return;
+	if (g_event_area == 541)
+		scene_sky(c);
 	C2D_Prepare();
 	C2D_SceneBegin(target);
 	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
@@ -6108,6 +6177,9 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_proj, &proj);
 	C3D_CullFace(GPU_CULL_NONE);
 	g_lit = g_zone.vana_ms && light_now(&g_light);
+	/* the PC lights this scene by its glows, which the sky file lacks */
+	if (g_lit && g_event_area == 541)
+		g_light.world = 0x38344C;
 	sky_extras(&view);
 	g_comb = -1;
 
@@ -6165,6 +6237,8 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			draw_dust(&view, tris);
 			draw_effects(&view, tris);
 			draw_world_fx(&view, tris);
+			draw_scene_fx(&view, tris, 0);
+			draw_scene_fx(&view, tris, 1);
 			draw_rfx(&view, tris);
 			draw_weather(&view, tris);
 		}
@@ -10678,6 +10752,10 @@ static void run_event(void)
 				*c = ' ';
 		chat_line(0, line);
 		log_line("event text: %.300s\n", line);
+		/* the opening names itself as the camera pulls back */
+		if (g_event_area == 541 && !g_event_title_at &&
+		    strstr(line, "I must make haste"))
+			g_event_title_at = osGetTime() + 2000;
 		if (ev_speaker() && !ev_mouth_off(ev_speaker()))
 			gear_talk(ev_speaker(),
 				  ((int)strlen(ev_text()) + 20) / 20);

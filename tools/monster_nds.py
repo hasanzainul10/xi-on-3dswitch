@@ -78,6 +78,11 @@ TRUST_TALL = 1.0
 # trusts that look worse with the default shape
 TRUST_PLAIN = {3107}
 
+# Child models of no race: the head scale, the size against a Hume and
+# how far apart the eyes stay.
+EYE_WIPE = 7
+CHIBI = {956: (3.8, 0.7, 0.25)}
+
 SIZE = npcpack_nds.SIZE
 # the motions, and how many frames each is cut into
 MOTIONS = (('idl', 4), ('wlk', 8), ('run', 8), ('btl', 4), ('at0', 6),
@@ -426,6 +431,26 @@ def race_fits(game, image):
     return _FITS
 
 
+def wipe_eyes(img, spots):
+    """img with the eyes the model's face carries painted over in its
+    skin, so the two drawn eyes are the only ones, close to the middle.
+    """
+    if len(spots) != 2:
+        return img
+    img = img.copy()
+    cx = int(round(sum(s[0] for s in spots) / 2))
+    cy = int(round(sum(s[1] for s in spots) / 2))
+    skin = img[cy, cx].astype(int)
+    if skin[3] != 255:
+        return img
+    for y in range(cy - 1, cy + 2):
+        for x in range(cx - EYE_WIPE, cx + EYE_WIPE + 1):
+            if (0 <= x < img.shape[1] and img[y, x, 3] == 255 and
+                    abs(img[y, x, :3].astype(int) - skin[:3]).sum() > 60):
+                img[y, x] = skin
+    return img
+
+
 def drawn_model(game, image, data, npc=False, model=None):
     """draw's result for a model file's bytes: an NPC's (npc) may take
     the proportions its shape gives, and its face is looked for. A
@@ -445,7 +470,12 @@ def drawn_model(game, image, data, npc=False, model=None):
         ch.take_features(own)
     if ch.head is None and npc:
         ch.find_head()
+        if model in CHIBI and ch.head is not None and not ch.scales:
+            ch.scales = {ch.head: CHIBI[model][0]}
+            ch.size = CHIBI[model][1]
     ch.find_eyes()
+    if model in CHIBI and ch.eyes is not None:
+        ch.eyes[:, 2] *= CHIBI[model][2]
     if ch.size is None:
         ch.size = sprite_nds.size_for(sprite_nds.height_of(ch))
     args = sprite_nds.parse_args([game, '--race', '1', '--look',
@@ -475,6 +505,8 @@ def drawn_model(game, image, data, npc=False, model=None):
         spots += [eyes[i] for i in order]
         cycle = m['frames'] / (m['speed'] * npcpack_nds.TICKS)
         heads.append((name, count, round(cycle * 1000)))
+    if model in CHIBI:
+        drawn = [wipe_eyes(img, sp) for img, sp in zip(drawn, spots)]
     drawn = sprite_nds.finish(drawn, args, spots)
     colours, pictures = {}, []
     for img in drawn:

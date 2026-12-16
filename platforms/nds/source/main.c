@@ -22,6 +22,7 @@
 #include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
 #include "../../3ds/collide.h"
+#include "../../3ds/event.h"
 #include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "../../3ds/walk.h"
@@ -1872,6 +1873,7 @@ int main(void)
 		if (!(frames & 3) && (!z || z->logged_in))
 			radar_draw(z, z ? z->pos : me, zone, vana_seconds(z));
 		sub = 5;
+		hud_hide(ev_hud_hidden());
 		hud_draw();
 		sub = 0;
 

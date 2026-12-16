@@ -14,6 +14,7 @@
 #include "../../3ds/walk.h"
 #include "cutscene.h"
 #include "data.h"
+#include "map.h"
 #include "map3d.h"
 #include "page.h"
 #include "sound.h"
@@ -69,6 +70,8 @@ static uint32_t hidden[HIDDEN], shown[HIDDEN];
 static int nhidden, nshown;
 static bool running;
 
+static int find_mark(uint32_t id);
+
 static int find(const uint32_t *list, int n, uint32_t id)
 {
 	int k;
@@ -79,8 +82,17 @@ static int find(const uint32_t *list, int n, uint32_t id)
 	return -1;
 }
 
+/*
+ * The zone whose map a scene is shown in, 0 for ours. Our own actors are
+ * not in that place, so only those the script puts on marks show.
+ */
+static int scene_zone;
+/* the area whose map is not on the card, so it is not asked for again */
+static int scene_missing = -1;
 bool cutscene_hides(uint32_t id)
 {
+	if (scene_zone && find_mark(id) < 0)
+		return true;
 	return find(hidden, nhidden, id) >= 0;
 }
 
@@ -107,6 +119,8 @@ void cutscene_reset(void)
 	camera_done();
 	nfades = nsounds = nmarked = nhidden = nshown = 0;
 	self_marked = running = false;
+	scene_zone = 0;
+	scene_missing = -1;
 	fade_from = fade_end = fade_now = 128;
 	fade_len = 0;
 }
@@ -207,9 +221,18 @@ static void start(int n, const char name[4])
 		log_line("cutscene %d %.4s: %lu paths, %lu fades, %lu sounds\n",
 			 n, name, (unsigned long)np, (unsigned long)nf,
 			 (unsigned long)ns);
-		clock_ticks = 0;
-		take_fades(data + end, nf);
-		take_sounds(data + end + FADE_BYTES * nf, ns);
+		/*
+		 * A camera path has no fades: the event starts it right
+		 * after a fade, so the fade that waits stays.
+		 */
+		if (nf || ns) {
+			if (!nfades && !nsounds)
+				clock_ticks = 0;
+			if (nf)
+				take_fades(data + end, nf);
+			if (ns)
+				take_sounds(data + end + FADE_BYTES * nf, ns);
+		}
 		/* a schedule of fades alone leaves the camera's playing */
 		if (!np)
 			break;
@@ -375,37 +398,76 @@ static struct mark *mark_of(const struct xi_zone *z, uint32_t id, int i)
  * server's updates would move them back, and then go back. We are moved
  * too, as the PC client moves us.
  */
+static int find_mark(uint32_t id)
+{
+	int k;
+
+	for (k = 0; k < nmarked; k++)
+		if (marked[k].id == id)
+			return k;
+	return -1;
+}
+
+/* Puts actor m.who on its mark. Returns false when it is not here yet. */
+static bool place(struct xi_zone *z, const struct ev_mark *m)
+{
+	struct mark *to;
+	int i;
+
+	if (m->who == z->login->character) {
+		if (!self_marked) {
+			self_marked = true;
+			memcpy(self_was, z->pos, sizeof(self_was));
+			self_was_yaw = z->yaw;
+			self_changes = z->changes;
+			self_moves = z->moved;
+		}
+		memcpy(self_at, m->pos, sizeof(self_at));
+		self_turns = m->turns;
+		self_yaw = m->yaw;
+		return true;
+	}
+	i = entity_of(z, m->who);
+	if (i < 0)
+		return false;
+	to = mark_of(z, m->who, i);
+	if (!to)
+		return true;
+	memcpy(to->pos, m->pos, sizeof(to->pos));
+	to->yaw = m->yaw;
+	to->turns = m->turns;
+	/* put there at once, not walked */
+	if (!m->walks)
+		walk_reset(i, m->pos[0], m->pos[2]);
+	return true;
+}
+
+/* Marks of actors the server has not sent yet are kept until it does. */
+#define AWAITED 16
+static struct ev_mark awaited[AWAITED];
+static int nawaited;
+
 static void keep_marks(struct xi_zone *z)
 {
 	struct ev_mark m;
-	int k, i;
+	int k;
 
+	for (k = 0; k < nawaited;) {
+		if (place(z, &awaited[k]))
+			awaited[k] = awaited[--nawaited];
+		else
+			k++;
+	}
 	while (ev_mark(&m)) {
-		struct mark *to;
-
-		if (m.who == z->login->character) {
-			if (!self_marked) {
-				self_marked = true;
-				memcpy(self_was, z->pos, sizeof(self_was));
-				self_was_yaw = z->yaw;
-				self_changes = z->changes;
-				self_moves = z->moved;
-			}
-			memcpy(self_at, m.pos, sizeof(self_at));
-			self_turns = m.turns;
-			self_yaw = m.yaw;
+		if (place(z, &m))
 			continue;
-		}
-		i = entity_of(z, m.who);
-		to = i >= 0 ? mark_of(z, m.who, i) : NULL;
-		if (!to)
+		for (k = 0; k < nawaited && awaited[k].who != m.who; k++)
+			;
+		if (k == AWAITED)
 			continue;
-		memcpy(to->pos, m.pos, sizeof(to->pos));
-		to->yaw = m.yaw;
-		to->turns = m.turns;
-		/* put there at once, not walked */
-		if (!m.walks)
-			walk_reset(i, m.pos[0], m.pos[2]);
+		awaited[k] = m;
+		if (k == nawaited)
+			nawaited++;
 	}
 	for (k = 0; k < nmarked; k++) {
 		struct xi_entity *e = &z->entity[marked[k].i];
@@ -434,7 +496,7 @@ static void keep_marks(struct xi_zone *z)
 		self_marked = false;
 	}
 	if (!running)
-		nmarked = 0;
+		nmarked = nawaited = 0;
 }
 
 static void keep_hides(void)
@@ -492,6 +554,47 @@ static void turns(struct xi_zone *z)
 	}
 }
 
+/*
+ * The doors a script opens or shuts stay so while its event runs, then
+ * go back to what the server says.
+ */
+#define EVENT_DOORS 8
+static struct {
+	uint32_t who;
+	uint8_t status, was;
+} event_door[EVENT_DOORS];
+static int nevent_doors;
+
+static void keep_doors(struct xi_zone *z)
+{
+	uint32_t who;
+	int status;
+
+	while (ev_door(&who, &status)) {
+		int i = entity_of(z, who), k;
+
+		for (k = 0; k < nevent_doors && event_door[k].who != who; k++)
+			;
+		if (i < 0 || k == EVENT_DOORS)
+			continue;
+		if (k == nevent_doors) {
+			nevent_doors++;
+			event_door[k].who = who;
+			event_door[k].was = z->entity[i].status;
+		}
+		event_door[k].status = (uint8_t)status;
+	}
+	for (int k = 0; k < nevent_doors; k++) {
+		int i = entity_of(z, event_door[k].who);
+
+		if (i >= 0)
+			z->entity[i].status = running ? event_door[k].status :
+							event_door[k].was;
+	}
+	if (!running)
+		nevent_doors = 0;
+}
+
 /* the zone the script's actors are looked up in, set by cutscene_poll */
 static const struct xi_zone *polled;
 
@@ -536,20 +639,62 @@ int ev_actor_at(uint32_t who, float pos[3], float *yaw)
 	return 1;
 }
 
+/*
+ * Shows the map of the area a scene is set in, and ours again when it is
+ * over. Our collision and NPCs stay, as we are still in our own zone.
+ */
+static void scene_area(const struct xi_zone *z)
+{
+	char dir[64], path[80];
+	int want = ev_area();
+	FILE *f;
+
+	if (want == z->zone || z->in_mog_house)
+		want = 0;
+	if (!want)
+		scene_missing = -1;
+	if (want == scene_zone || want == scene_missing)
+		return;
+	snprintf(dir, sizeof(dir), "%s/maps/%d", data_dir(),
+		 want ? want : z->zone);
+	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
+	f = fopen(path, "rb");
+	if (!f) {
+		log_line("scene: area %d has no map\n", want);
+		scene_missing = want;
+		return;
+	}
+	fclose(f);
+	if (map_open(dir)) {
+		log_line("scene: area %d map failed\n", want);
+		scene_missing = want;
+		return;
+	}
+	map3d_sky(want ? want : z->zone);
+	scene_zone = want;
+	log_line("scene: area %d shown\n", want);
+}
+
 void cutscene_poll(struct xi_zone *z, float dt)
 {
 	char name[4];
 	int n;
+	uint32_t who;
 
 	polled = z;
 
 	if (dt > 0.1f)
 		dt = 0.1f;
 	running = ev_state() != EV_OFF;
+	scene_area(z);
 	while (ev_cutscene(&n, name))
 		start(n, name);
+	/* scenes use NPCs the server never sends by itself: ask for them */
+	while (ev_cast(&who))
+		xi_zone_entity(z, who);
 	keep_marks(z);
 	keep_hides();
+	keep_doors(z);
 	turns(z);
 	fade_step(dt);
 	if (!running && paths)

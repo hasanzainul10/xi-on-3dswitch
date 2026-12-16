@@ -747,6 +747,13 @@ static bool under_talk(int i)
 	return boxes[TALK].shown && i >= SLOT && i <= RADAR;
 }
 
+static bool all_hidden;
+
+void hud_hide(bool on)
+{
+	all_hidden = on;
+}
+
 void hud_draw(void)
 {
 	int i, k, j = FIRST_OAM, pass;
@@ -759,6 +766,7 @@ void hud_draw(void)
 			int n = (b->used + b->sw - 1) / b->sw;
 
 			if (!b->shown || under_talk(i) ||
+			    (all_hidden && i != TALK) ||
 			    (pass && i != CAST && i != NAMES))
 				continue;
 			for (k = 0; k < n; k++)

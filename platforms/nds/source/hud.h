@@ -87,6 +87,8 @@ void hud_label(int k, const char *name, int hpp, int x, int y);
  */
 void hud_effects(const uint16_t *effect, const int *left, int n);
 /* the HUD's OAM entries, once a frame after npc_draw() */
+/* While on, only the talk box is drawn: a scene that hides the HUD. */
+void hud_hide(bool on);
 void hud_draw(void);
 /* what changed since the last vertical blank, into VRAM */
 void hud_vblank(void);

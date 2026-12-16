@@ -23,6 +23,8 @@ bool cutscene_running(void);
 int cutscene_fade(void);
 /* The event hides actor id. */
 bool cutscene_hides(uint32_t id);
+/* the area a scene shows, or 0 when it is our own zone's */
+int cutscene_area(void);
 /* The event shows actor id, which the server hides. */
 bool cutscene_shows(uint32_t id);
 

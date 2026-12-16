@@ -1162,12 +1162,25 @@ static double vana_seconds(const struct xi_zone *z)
 		   (double)time(NULL);
 }
 
+#define AURORA_WEATHER 16
+
 /* the sky's colours from the hour and the weather, fine offline */
 static void sky_now(const struct xi_zone *z)
 {
 	double seconds = vana_seconds(z);
+	float hour = (float)fmod(seconds / 144.0, 24.0);
+	int weather = z ? z->weather : 0;
 
-	map3d_weather((float)fmod(seconds / 144.0, 24.0), z ? z->weather : 0);
+	/* a scene has its own hour, and the weather of the place it was made */
+	if (ev_hour() >= 0)
+		hour = (float)(ev_hour() % 24);
+	if (ev_weather() >= 0)
+		weather = ev_weather();
+	else if (cutscene_area())
+		weather = AURORA_WEATHER;
+	map3d_weather(hour, weather);
+	if (cutscene_area() == 541)
+		map3d_scene_sky();
 }
 
 /* how many characters are near enough to target */

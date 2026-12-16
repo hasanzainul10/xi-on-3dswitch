@@ -723,6 +723,25 @@ void map3d_weather(float hour, int weather)
 	sky_rgb[SKY_ROWS - 1] = fog_rgb;
 }
 
+void map3d_scene_sky(void)
+{
+	int i;
+
+	/* the dusk of the opening's void, which the area's sky file lacks */
+	for (i = 0; i < SKY_ROWS - 1; i++) {
+		float k = sky_up[i] * 7.0f;
+		unsigned int r = 0x2C - (unsigned int)(6 * k / 8);
+		unsigned int g = 0x30 - (unsigned int)(8 * k / 8);
+		unsigned int b = 0x4C - (unsigned int)(10 * k / 8);
+
+		sky_rgb[i] = r << 16 | g << 8 | b;
+	}
+	sky_rgb[SKY_ROWS - 1] = sky_rgb[SKY_ROWS - 2];
+	/* the void below the horizon is the same dusk */
+	set_fog(sky_rgb[SKY_ROWS - 1]);
+	sky_on = true;
+}
+
 void map3d_set_yaw(float degrees)
 {
 	yaw = fmodf(degrees, 360.0f);

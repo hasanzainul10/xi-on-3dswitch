@@ -59,6 +59,9 @@ void map3d_texture_over(uint32_t address, const void *texels, uint32_t bytes);
  */
 void map3d_weather(float hour, int weather);
 
+/* The sky of the opening's void (area 541), in place of the weather's. */
+void map3d_scene_sky(void);
+
 /* Lets go of the open zone's 3D map, and gives the 2D map its layers. */
 void map3d_close(void);
 

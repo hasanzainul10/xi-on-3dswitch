@@ -675,6 +675,11 @@ static void scene_area(const struct xi_zone *z)
 	log_line("scene: area %d shown\n", want);
 }
 
+int cutscene_area(void)
+{
+	return scene_zone;
+}
+
 void cutscene_poll(struct xi_zone *z, float dt)
 {
 	char name[4];

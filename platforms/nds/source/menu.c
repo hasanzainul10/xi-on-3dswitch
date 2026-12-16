@@ -4,6 +4,7 @@
 
 #include <nds.h>
 
+#include "hud.h"
 #include "../../3ds/commands.h"
 #include "../../3ds/items.h"
 #include "../../3ds/names.h"
@@ -61,6 +62,11 @@ enum {
 enum { SQUARE_TRADE = LISTED, SQUARE_ACTIONS, SQUARE_MORE, SQUARES };
 /* more squares than this are drawn thin */
 #define GRID_TALL 8
+
+/* the Equipment page: the 16 slots, then the two lockstyle rows */
+#define WORN_SLOTS 16
+#define WORN_LOCK WORN_SLOTS
+#define WORN_ROWS (WORN_SLOTS + 2)
 static const char *const page_name[PAGES] = {
 	"Menu",	     "Magic",	  "Abilities",	"Weapon Skills",
 	"Items",     "Equipment", "Status",	"Options",
@@ -262,7 +268,7 @@ static void count(void)
 			ids[i] = slots[i];
 		break;
 	case PAGE_WORN:
-		n = 16;
+		n = WORN_ROWS;
 		break;
 	case PAGE_PICK:
 		if (pick_age >= PICK_REFRESH) {
@@ -431,6 +437,12 @@ static void menu_row(int k, struct row *r)
 			r->colour = WORN;
 		return;
 	case PAGE_WORN:
+		if (k >= WORN_SLOTS) {
+			snprintf(r->left, sizeof(r->left), "%s",
+				 k == WORN_LOCK ? "Lockstyle: keep this look" :
+						  "Lockstyle: off");
+			return;
+		}
 		it = worn_item(zone, k);
 		snprintf(r->left, sizeof(r->left), "%-6s%s", g_slot_name[k],
 			 it ? item_name(it->id) : "-");
@@ -498,6 +510,30 @@ static void enter_pick(int k)
 		if (picks[i].bag == w->bag && picks[i].slot == w->slot)
 			at[PAGE_PICK] = i;
 	list_move(0, n, PAGE_ROWS, &at[PAGE_PICK], &top[PAGE_PICK]);
+}
+
+/*
+ * The server keeps a look of its own while a lockstyle holds, so a change
+ * of gear shows nothing. Keeps the look of what we wear now, or lets the
+ * lockstyle go.
+ */
+static void lockstyle(bool keep)
+{
+	struct xi_set_piece p[WORN_SLOTS];
+	int k, n = 0;
+
+	for (k = 0; keep && k < WORN_SLOTS; k++) {
+		const struct xi_worn *w = &zone->worn[k];
+
+		if (!w->slot || w->bag >= XI_BAGS)
+			continue;
+		p[n].slot = w->slot;
+		p[n].bag = w->bag;
+		p[n].kind = (uint8_t)k;
+		p[n++].item = zone->bag[w->bag][w->slot].id;
+	}
+	xi_zone_lockstyle(zone, keep ? p : NULL, keep ? n : 0);
+	hud_say("", keep ? "Your lockstyle is on." : "Your lockstyle is off.");
 }
 
 /* pick k worn, or what is in the slot taken off, and back */
@@ -628,6 +664,8 @@ static void choose(int k, bool on_us)
 		use(XI_JOB_ABILITY, ids[k], on_us);
 	else if (page == PAGE_ABILITY && kind == ABIL_PET)
 		use(XI_JOB_ABILITY, ids[k] + 512, on_us);
+	else if (page == PAGE_WORN && k >= WORN_SLOTS)
+		lockstyle(k == WORN_LOCK);
 	else if (page == PAGE_WORN)
 		enter_pick(k);
 	else if (page == PAGE_PICK)

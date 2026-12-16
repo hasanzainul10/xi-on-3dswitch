@@ -237,6 +237,7 @@ static void watch(void)
 	static int still;
 	char text[] = " stuck at 00.0 s0 ";
 
+	music_irq();
 	if (loops != seen) {
 		seen = loops;
 		still = 0;

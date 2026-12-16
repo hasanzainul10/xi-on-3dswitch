@@ -14,36 +14,68 @@ struct line {
 	float at[3], turn, half[3];
 };
 
-static uint8_t *bin;
-static const struct line *lines;
-static uint32_t nlines;
-static bool in_line;
+/*
+ * A table of boxes by zone: lines.bin holds the zone lines, submaps.bin
+ * the sub-maps, with the sub-map's number where a line's name is.
+ */
+struct table {
+	const char *file, *magic;
+	uint8_t *bin;
+	const struct line *boxes;
+	uint32_t n;
+};
 
-/* Reads lines.bin once: every zone's lines are in it. */
-static void load(void)
+static struct table line_table = {"lines.bin", "XL3L0001"};
+static struct table submap_table = {"submaps.bin", "XS3B0001"};
+static bool in_line;
+/* the sub-map we stand in, as the server was last told */
+static int submap;
+
+/* Reads a table once: every zone's boxes are in it. */
+static void load(struct table *t)
 {
-	static bool tried;
 	char path[64];
 	long size;
 	FILE *f;
 
-	if (tried)
+	if (t->bin)
 		return;
-	tried = true;
-	snprintf(path, sizeof(path), "%s/zones/lines.bin", data_dir());
+	snprintf(path, sizeof(path), "%s/zones/%s", data_dir(), t->file);
 	f = fopen(path, "rb");
 	if (!f)
 		return;
 	fseek(f, 0, SEEK_END);
 	size = ftell(f);
 	fseek(f, 0, SEEK_SET);
-	bin = size > 12 ? malloc(size) : NULL;
-	if (bin && (fread(bin, 1, size, f) != (size_t)size ||
-		    memcmp(bin, "XL3L0001", 8))) {
-		free(bin);
-		bin = NULL;
+	t->bin = size > 12 ? malloc(size) : NULL;
+	if (t->bin && (fread(t->bin, 1, size, f) != (size_t)size ||
+		       memcmp(t->bin, t->magic, 8))) {
+		free(t->bin);
+		t->bin = NULL;
 	}
 	fclose(f);
+}
+
+/* Takes zone's boxes out of the table. */
+static void open_table(struct table *t, int zone)
+{
+	uint32_t n, i, *index;
+
+	load(t);
+	t->boxes = NULL;
+	t->n = 0;
+	if (!t->bin)
+		return;
+	memcpy(&n, t->bin + 8, 4);
+	index = (uint32_t *)(t->bin + 12);
+	for (i = 0; i < n; i++) {
+		if (index[3 * i] == (uint32_t)zone) {
+			t->n = index[3 * i + 2];
+			t->boxes = (const struct line *)(index + 3 * n) +
+				   index[3 * i + 1];
+			return;
+		}
+	}
 }
 
 void lines_arrived(void)
@@ -53,24 +85,10 @@ void lines_arrived(void)
 
 void lines_open(int zone)
 {
-	uint32_t n, i, *index;
-
-	load();
-	lines = NULL;
-	nlines = 0;
 	lines_arrived();
-	if (!bin)
-		return;
-	memcpy(&n, bin + 8, 4);
-	index = (uint32_t *)(bin + 12);
-	for (i = 0; i < n; i++) {
-		if (index[3 * i] == (uint32_t)zone) {
-			nlines = index[3 * i + 2];
-			lines = (const struct line *)(index + 3 * n) +
-				index[3 * i + 1];
-			return;
-		}
-	}
+	open_table(&line_table, zone);
+	open_table(&submap_table, zone);
+	submap = 0;
 }
 
 static bool in_box(const struct line *l, const float pos[3])
@@ -85,13 +103,28 @@ static bool in_box(const struct line *l, const float pos[3])
 
 void lines_check(struct xi_zone *z)
 {
+	const struct line *l = line_table.boxes;
 	bool in = false;
 	uint32_t i;
+	int now = 0;
+	uint16_t number;
 
-	for (i = 0; i < nlines && !in; i++) {
-		in = in_box(&lines[i], z->pos);
+	for (i = 0; i < line_table.n && !in; i++) {
+		in = in_box(&l[i], z->pos);
 		if (in && !in_line)
-			xi_zone_line(z, lines[i].name);
+			xi_zone_line(z, l[i].name);
 	}
 	in_line = in;
+
+	l = submap_table.boxes;
+	for (i = 0; i < submap_table.n && !now; i++) {
+		if (in_box(&l[i], z->pos)) {
+			memcpy(&number, l[i].name, 2);
+			now = number;
+		}
+	}
+	if (now != submap) {
+		submap = now;
+		xi_zone_submap(z, (uint16_t)now);
+	}
 }

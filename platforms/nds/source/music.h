@@ -26,6 +26,9 @@ void music_pick(const struct xi_zone *z, bool dead);
 /* Reads and decodes what the stream will want next: once a frame. */
 void music_frame(void);
 
+/* Feeds the stream from the ring: call from the vblank interrupt. */
+void music_irq(void);
+
 /*
  * The frames of music the stream wanted and did not have since the last
  * call: a gap heard, as when the card or a zone's loading held it up.

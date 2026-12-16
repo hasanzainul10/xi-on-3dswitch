@@ -3,9 +3,10 @@
  * The music (music.h). An .xmu is a head, then the intro's blocks and
  * the loop's, each block a channel at a time: the IMA ADPCM decoder's
  * state, then 4-bit samples (tools/music_nds.py). A block is read from
- * the card and decoded into a ring of samples in the main loop, and
- * maxmod's stream, updated by hand there too, takes them from the ring.
- * A frame the card or the map keeps too long leaves a short gap.
+ * the card and decoded into a ring of samples in the main loop. The
+ * vblank interrupt updates maxmod's stream from the ring, so a long
+ * frame does not make the stream repeat its small buffer. A ring the
+ * card or the map keeps empty leaves a short gap.
  */
 #include <math.h>
 #include <sys/param.h>
@@ -33,7 +34,8 @@
 /* a Vana'diel hour, in Earth seconds; day is 6:00 to 18:00 */
 #define HOUR_SECONDS 144.0
 
-static bool started, opened;
+static bool started;
+static volatile bool opened;
 static FILE *file;
 static int playing, channels, block, part;
 static uint32_t rate, lengths[2], starts[2], done_in_part;
@@ -108,9 +110,10 @@ static void open_stream(void)
 
 static void stop(void)
 {
-	if (opened)
+	if (opened) {
+		opened = false;
 		mmStreamClose();
-	opened = false;
+	}
 	if (file)
 		fclose(file);
 	file = NULL;
@@ -260,7 +263,12 @@ void music_frame(void)
 			return;
 		}
 	}
-	mmStreamUpdate();
+}
+
+void music_irq(void)
+{
+	if (opened)
+		mmStreamUpdate();
 }
 
 void music_pick(const struct xi_zone *z, bool dead)

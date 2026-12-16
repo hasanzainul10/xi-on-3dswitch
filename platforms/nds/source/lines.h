@@ -6,13 +6,16 @@
 
 /*
  * Takes a zone's lines from zones/lines.bin of tools/lines3ds.py, in
- * the data folder (data.h). A zone without any has none.
+ * the data folder (data.h), and its sub-maps from submaps.bin. A zone
+ * without any has none.
  */
 void lines_open(int zone);
 
 /*
  * Asks the server to take us through the zone line we stand in, once
- * as we step into it, as the 3DS client does.
+ * as we step into it, as the 3DS client does. A ship takes aboard only
+ * those who said they stand in its sub-map, so a change of ours is said
+ * too.
  */
 void lines_check(struct xi_zone *z);
 

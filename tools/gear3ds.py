@@ -509,6 +509,26 @@ def _frames(m, first, end):
                       for b, v in m['bones'].items()}}
 
 
+def child_extra_file(files, client, body):
+    """A child's extra file, as extra_file's, with only its face's
+    motions: the jaw and the eyelids."""
+    first = read(files.path(client.race_files[body]))
+    skel = skeleton_of(first)
+    more = [('mou', [_motion(first, 'mou4'), None, None]),
+            ('eye', [_motion(first, 'eye3'), None, None])]
+    more = [(name, layers) for name, layers in more if any(layers)]
+    blobs = [motion_blob(skel, layers + [None]) for _, layers in more]
+    at = len(EXTRA_MAGIC) + 4 + 12 * len(more)
+    out = bytearray(EXTRA_MAGIC + struct.pack('<I', len(more)))
+    for (name, _), blob in zip(more, blobs):
+        out += name.encode('ascii') + b'\0' + struct.pack('<2I', at,
+                                                          len(blob))
+        at += len(blob)
+    for blob in blobs:
+        out += blob
+    return bytes(out)
+
+
 def logout_motions(files, base_number):
     """Kneeling to log out, held, and getting up, each in LAYERS."""
     emotes = read(files.path(base_number + EMOTES))
@@ -772,6 +792,9 @@ def main():
             with open(os.path.join(args.out, 'race', f'{race}.xr'),
                       'wb') as f:
                 f.write(child_race_file(files, client, race))
+            with open(os.path.join(args.out, 'race', f'{race}.xe'),
+                      'wb') as f:
+                f.write(child_extra_file(files, client, race))
             continue
         with open(os.path.join(args.out, 'race', f'{race}.xr'), 'wb') as f:
             f.write(race_file(files, client, race))

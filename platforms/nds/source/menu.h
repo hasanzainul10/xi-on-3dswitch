@@ -12,6 +12,7 @@
 #include "group.h"
 
 bool menu_open(void);
+int menu_page(void);
 struct xi_zone;
 
 /*

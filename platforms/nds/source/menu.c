@@ -154,6 +154,11 @@ static u16 ids[1024];
 static int n;
 static struct xi_zone *zone;
 
+int menu_page(void)
+{
+	return page;
+}
+
 bool menu_open(void)
 {
 	return open && tab_shown() == TAB_MENU;

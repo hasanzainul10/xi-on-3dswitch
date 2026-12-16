@@ -25,6 +25,11 @@
 /* Stairs rise no more than STAIR_SLOPE, looked at this far ahead. */
 #define STAIR_AHEAD 0.5f
 #define STAIR_SLOPE 1.2f
+/*
+ * A zone line can put us above the floor. We are let down to it from
+ * this high, or no step would pass MAX_STEP.
+ */
+#define SETTLE_MAX 6.0f
 
 bool move_open(int zone)
 {
@@ -84,6 +89,10 @@ static bool try_step(float pos[3], float dx, float dz)
 		pos[2] = z;
 		return true;
 	}
+	if (!doors_floor(pos[0], pos[1], pos[2], &h) &&
+	    col_floor(pos[0], pos[1], pos[2], STEP_UP, 1, &h) &&
+	    h - pos[1] > MAX_STEP && h - pos[1] <= SETTLE_MAX)
+		pos[1] = h;
 	dx /= n;
 	dz /= n;
 	lift = doors_floor(x, pos[1], z, &h);

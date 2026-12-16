@@ -185,8 +185,9 @@ static void tab_slow(uint64_t began, uint32_t keys, uint32_t frame)
 	if (ms < TAB_SLOW_MS || lines >= TAB_SLOW_LINES)
 		return;
 	lines++;
-	log_line("slow tab %lu ms: tab %d menu %d keys %08lx frame %lu\n",
+	log_line("slow tab %lu ms: tab %d menu %d page %d keys %08lx frame %lu\n",
 		 (unsigned long)ms, (int)tab_shown(), (int)menu_open(),
+		 menu_page(),
 		 (unsigned long)keys, (unsigned long)frame);
 }
 
@@ -717,7 +718,7 @@ static struct gear_look *our_look(const struct xi_zone *z,
 /* yalms: past this the screen does not reach, so no gear is read */
 #define DRESS_REACH 20.0f
 /* the most a character is moved to stand on the floor (yalms) */
-#define SNAP_MAX 1.0f
+#define SNAP_MAX 3.0f
 /* yalms either way: characters further are not drawn or moved */
 #define SHOW_REACH 24.0f
 

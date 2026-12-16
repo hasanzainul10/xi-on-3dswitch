@@ -20,12 +20,6 @@
 
 #define VERSION "30251227_0"
 
-static const char *const login_files[] = {
-	"sd:/xinds/login.txt",
-	"fat:/xinds/login.txt",
-	"nitro:/login.txt",
-};
-
 static char server[64], user[32], password[64];
 static int which;
 static struct xi_login login;
@@ -34,36 +28,16 @@ static struct xi_zone *zone;
 /* the zone ended: why, and that it did */
 static char ended[160];
 static bool dead;
+/* the sign-in page draws its own progress, so the start's lines are off */
+static bool quiet;
 
-static void line(FILE *f, char *out, size_t n)
+void net_use(const struct profile *p, bool page)
 {
-	size_t len;
-
-	if (!fgets(out, (int)n, f))
-		out[0] = 0;
-	len = strcspn(out, "\r\n");
-	out[len] = 0;
-}
-
-bool net_configured(void)
-{
-	char number[8];
-	unsigned int i;
-
-	for (i = 0; i < sizeof(login_files) / sizeof(*login_files); i++) {
-		FILE *f = fopen(login_files[i], "r");
-
-		if (!f)
-			continue;
-		line(f, server, sizeof(server));
-		line(f, user, sizeof(user));
-		line(f, password, sizeof(password));
-		line(f, number, sizeof(number));
-		fclose(f);
-		which = atoi(number);
-		return server[0] && user[0];
-	}
-	return false;
+	snprintf(server, sizeof(server), "%s", p->server);
+	snprintf(user, sizeof(user), "%s", p->user);
+	snprintf(password, sizeof(password), "%s", p->password);
+	which = p->character;
+	quiet = page;
 }
 
 static bool load_huffman(void)
@@ -84,9 +58,6 @@ static bool load_huffman(void)
 	fclose(f);
 	return ok && xi_huffman_init(&huffman, table);
 }
-
-/* the sign-in page draws its own progress, so the start's lines are off */
-static bool quiet;
 
 static void say(const char *fmt, const char *arg)
 {
@@ -181,37 +152,6 @@ struct xi_zone *net_start(void)
 struct xi_zone *net_zone(void)
 {
 	return zone;
-}
-
-char *net_field(int i, size_t *size)
-{
-	quiet = true;
-	switch (i) {
-	case 0:
-		*size = sizeof(server);
-		return server;
-	case 1:
-		*size = sizeof(user);
-		return user;
-	default:
-		*size = sizeof(password);
-		return password;
-	}
-}
-
-bool net_save(void)
-{
-	unsigned int i;
-
-	for (i = 0; i < sizeof(login_files) / sizeof(*login_files) - 1; i++) {
-		FILE *f = fopen(login_files[i], "w");
-
-		if (!f)
-			continue;
-		fprintf(f, "%s\n%s\n%s\n%d\n", server, user, password, which);
-		return fclose(f) == 0;
-	}
-	return false;
 }
 
 /*

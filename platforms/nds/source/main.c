@@ -1500,22 +1500,20 @@ static bool reconnect(void)
 
 /*
  * The zone to play in on a server, or NULL for the viewer with no server.
- * login.txt is used as it is, unless SELECT is held or it fails; then the
- * page asks. settings.txt's login=0 skips all of it.
+ * A single profile signs in at once, unless SELECT is held or it fails;
+ * otherwise the page asks. settings.txt's login=0 skips all of it.
  */
 static struct xi_zone *go_online(void)
 {
-	bool saved;
+	bool tried = false;
 
 	if (!strcmp(settings_get("login", "1"), "0"))
 		return NULL;
 	scanKeys();
-	saved = net_configured();
-	if (saved && !(keysHeld() & KEY_SELECT) && net_start())
+	if (!(keysHeld() & KEY_SELECT) && signin_saved(&tried))
 		return net_zone();
-	return signin_run(saved ? "Could not play online" : NULL) ?
-		       net_zone() :
-		       NULL;
+	return signin_run(tried ? "Could not play online" : NULL) ? net_zone() :
+								    NULL;
 }
 
 int main(void)

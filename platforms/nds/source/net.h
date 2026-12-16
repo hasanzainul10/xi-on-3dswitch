@@ -5,13 +5,13 @@
 #include <stdbool.h>
 
 #include "../../3ds/net/xinet.h"
+#include "profile.h"
 
 /*
- * Whether there is a login file: sd:/xinds/login.txt, or login.txt in
- * NitroFS. Its four lines are the server's address, the user, the
- * password, and which character (0 for the first).
+ * Signs in with profile p from now on, and again after a lost link. With
+ * page set the sign-in page draws the progress, so the start prints none.
  */
-bool net_configured(void);
+void net_use(const struct profile *p, bool page);
 
 /*
  * Connects to the access point the console's settings name, signs in
@@ -19,14 +19,6 @@ bool net_configured(void);
  */
 struct xi_zone *net_start(void);
 
-/*
- * The sign-in page's way in. The fields are 0 the server, 1 the user and
- * 2 the password: net_field() gives the text to edit and its size, and
- * stops the start's progress lines, which the page draws itself.
- */
-char *net_field(int i, size_t *size);
-/* Writes the fields to login.txt, for the next start. False if it can't. */
-bool net_save(void);
 /* Joins Wi-Fi and signs in, then lists the characters. False, with err. */
 bool net_signin(char *err, size_t errn);
 int net_characters(void);

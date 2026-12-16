@@ -8669,6 +8669,9 @@ static int g_nprofiles, g_profile;
 /* the top screen's, for what is drawn outside the frame's loop */
 static C3D_RenderTarget *g_top;
 
+/* the socket and PS services are up */
+static int g_soc_up;
+
 /* sockets and compress.dat, once: 0 when they will not start */
 static int net_ready(void)
 {
@@ -8682,8 +8685,12 @@ static int net_ready(void)
 		return 0;
 	}
 	soc = memalign(0x1000, 0x100000);
-	if (!soc || R_FAILED(socInit(soc, 0x100000)) ||
-	    !net_huffman(&g_huffman)) {
+	if (!soc || R_FAILED(socInit(soc, 0x100000))) {
+		lost("no network (sockets or compress.dat)");
+		return 0;
+	}
+	g_soc_up = 1;
+	if (!net_huffman(&g_huffman)) {
 		lost("no network (sockets or compress.dat)");
 		return 0;
 	}
@@ -9076,7 +9083,8 @@ static struct names g_key_item_names, g_zone_names;
 #define FAR_CACHED 4
 #define FAR_LONGEST 384
 struct far_names {
-	FILE *f;
+	/* opened for each lookup: the 3DS allows few files open at once */
+	char path[128];
 	u32 n, next;
 	struct {
 		u16 id;
@@ -9120,22 +9128,23 @@ static void open_far_names(struct far_names *t, const char *path)
 {
 	u8 head[12];
 
-	t->f = fopen(path, "rb");
-	if (t->f &&
-	    (fread(head, 1, 12, t->f) != 12 || memcmp(head, "XI3I0001", 8))) {
-		fclose(t->f);
-		t->f = NULL;
-	}
-	if (t->f)
+	FILE *f = fopen(path, "rb");
+
+	if (!f)
+		return;
+	if (fread(head, 1, 12, f) == 12 && !memcmp(head, "XI3I0001", 8)) {
+		snprintf(t->path, sizeof(t->path), "%s", path);
 		memcpy(&t->n, head + 8, 4);
+	}
+	fclose(f);
 }
 
 /* the index's entry k: its number and where its name starts */
-static int far_entry(struct far_names *t, u32 k, u16 *number, u32 *at)
+static int far_entry(FILE *f, u32 k, u16 *number, u32 *at)
 {
 	u8 e[8];
 
-	if (fseek(t->f, 12 + 8 * k, SEEK_SET) || fread(e, 1, 8, t->f) != 8)
+	if (fseek(f, 12 + 8 * k, SEEK_SET) || fread(e, 1, 8, f) != 8)
 		return 0;
 	memcpy(number, e, 2);
 	memcpy(at, e + 4, 4);
@@ -9146,6 +9155,7 @@ static int far_entry(struct far_names *t, u32 k, u16 *number, u32 *at)
 static const char *far_name(struct far_names *t, u16 id)
 {
 	u32 lo = 0, hi = t->n;
+	FILE *f;
 	char *s;
 
 	for (int i = 0; i < FAR_CACHED; ++i)
@@ -9153,12 +9163,13 @@ static const char *far_name(struct far_names *t, u16 id)
 			return t->cache[i].s;
 	/* one not found is kept too, so it is not looked for each frame */
 	strcpy(t->cache[t->next].s, "?");
-	while (t->f && lo < hi) {
+	f = t->n ? fopen(t->path, "rb") : NULL;
+	while (f && lo < hi) {
 		u32 mid = (lo + hi) / 2, at;
 		u16 number;
 		size_t got;
 
-		if (!far_entry(t, mid, &number, &at))
+		if (!far_entry(f, mid, &number, &at))
 			break;
 		if (number < id) {
 			lo = mid + 1;
@@ -9169,12 +9180,14 @@ static const char *far_name(struct far_names *t, u16 id)
 			continue;
 		}
 		s = t->cache[t->next].s;
-		if (fseek(t->f, 12 + 8 * t->n + at, SEEK_SET))
+		if (fseek(f, 12 + 8 * t->n + at, SEEK_SET))
 			break;
-		got = fread(s, 1, FAR_LONGEST - 1, t->f);
+		got = fread(s, 1, FAR_LONGEST - 1, f);
 		s[got] = 0;
 		break;
 	}
+	if (f)
+		fclose(f);
 	t->cache[t->next].id = id;
 	t->cache[t->next].used = 1;
 	s = t->cache[t->next].s;
@@ -31314,11 +31327,8 @@ static void free_tables(void)
 		free(names[i]->bin);
 		memset(names[i], 0, sizeof(*names[i]));
 	}
-	for (size_t i = 0; i < ARRAY_SIZE(far); ++i) {
-		if (far[i]->f)
-			fclose(far[i]->f);
+	for (size_t i = 0; i < ARRAY_SIZE(far); ++i)
 		memset(far[i], 0, sizeof(*far[i]));
-	}
 	free(g_spell_info);
 	free(g_ability_info);
 	g_spell_info = g_ability_info = NULL;
@@ -31848,6 +31858,11 @@ out:
 	C3D_Fini();
 	romfsExit();
 	gfxExit();
+	/* left up, the console shows an error and restarts on close */
+	if (g_soc_up) {
+		socExit();
+		psExit();
+	}
 	local_quit();
 	return 0;
 }

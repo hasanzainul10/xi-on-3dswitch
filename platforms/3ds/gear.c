@@ -422,7 +422,16 @@ static struct read g_reads[READS];
  * tools/eventmotions3ds.py), set 0 and set 1
  */
 #define SETS 2
-static FILE *g_extra_file[SETS][BODIES + 1];
+/*
+ * The last two kept open. The 3DS refuses an open past a few dozen files,
+ * and a town's races would hold one each.
+ */
+#define EXTRA_OPEN 2
+static struct {
+	FILE *f;
+	int set, race;
+} g_extra_open[EXTRA_OPEN];
+static int g_extra_next;
 static const char *const g_set_tail[SETS] = { "xe", "xv" };
 static const char g_set_magic[SETS][9] = { "XR3E0001", "XR3V0001" };
 /* bytes an index entry, and the most entries */
@@ -432,13 +441,21 @@ static const u32 g_set_most[SETS] = { 256, 4096 };
 static FILE *extra_file(int set, int race)
 {
 	char path[160];
+	int i;
 
-	if (!g_extra_file[set][race]) {
-		data_path(path, sizeof(path), "race/%d.%s", race,
-			  g_set_tail[set]);
-		g_extra_file[set][race] = fopen(path, "rb");
-	}
-	return g_extra_file[set][race];
+	for (i = 0; i < EXTRA_OPEN; i++)
+		if (g_extra_open[i].f && g_extra_open[i].set == set &&
+		    g_extra_open[i].race == race)
+			return g_extra_open[i].f;
+	i = g_extra_next;
+	g_extra_next = (i + 1) % EXTRA_OPEN;
+	if (g_extra_open[i].f)
+		fclose(g_extra_open[i].f);
+	data_path(path, sizeof(path), "race/%d.%s", race, g_set_tail[set]);
+	g_extra_open[i].f = fopen(path, "rb");
+	g_extra_open[i].set = set;
+	g_extra_open[i].race = race;
+	return g_extra_open[i].f;
 }
 
 /* an extra file's index: its magic, count and entries, in the heap */

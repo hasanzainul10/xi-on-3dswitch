@@ -4,6 +4,7 @@
 
 #include <nds.h>
 
+#include "describe.h"
 #include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
 #include "../../3ds/items.h"
@@ -11,6 +12,7 @@
 #include "../../3ds/target.h"
 #include "ask.h"
 #include "auction.h"
+#include "dialog.h"
 #include "market.h"
 #include "page.h"
 #include "shop.h"
@@ -792,6 +794,21 @@ static void ptrade_page(void)
 			   "A offer Y confirm X theirs B end");
 }
 
+/* an item a custom menu's option names: one the event named, or one held */
+static uint16_t menu_item(const char *option)
+{
+	uint16_t id = dialog_item_in(option);
+
+	for (int i = 1; !id && i < XI_BAG_SLOTS; i++) {
+		uint16_t held = zone->bag[0][i].id;
+
+		if (held && zone->bag[0][i].count &&
+		    strstr(option, item_name(held)))
+			id = held;
+	}
+	return id;
+}
+
 static void menu_row(int k, struct row *r)
 {
 	snprintf(r->left, sizeof(r->left), "%s", zone->menu_option[k]);
@@ -814,6 +831,12 @@ static void shop_page(void)
 		snprintf(keys, sizeof(keys), "A %s %lu  L/R pad count  Y %s",
 			 selling ? "sell" : "buy", (unsigned long)many,
 			 selling ? "buy" : "sell");
+	if (rows() > 0)
+		describe_item(mode == GUILD ?
+				      (selling ? zone->guild_sell[at].item :
+						 zone->guild_buy[at].item) :
+			      selling ? zone->bag[0][slots[at]].id :
+					zone->shop[at].item);
 	page_list(title, gil, rows(), at, top,
 		  mode == GUILD ? guild_row : shop_row,
 		  selling ? "Nothing to sell." : "Nothing for sale.", keys);
@@ -836,8 +859,12 @@ void shop_draw(void)
 		page_list(zone->menu_title[0] ? zone->menu_title : "Menu", NULL,
 			  rows(), at, top, menu_row, "Nothing to choose.",
 			  "A choose  B cancel");
+		if (at < rows())
+			describe_item(menu_item(zone->menu_option[at]));
 		break;
 	case TRADE:
+		if (rows() > 0)
+			describe_item(zone->bag[0][slots[at]].id);
 		page_list("Trade", NULL, rows(), at, top, trade_row,
 			  "Nothing to give.", "A offer  Y give  B close");
 		break;

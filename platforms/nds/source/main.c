@@ -37,6 +37,9 @@
 #include "command.h"
 #include "crossbar.h"
 #include "death.h"
+#include "follow.h"
+#include "describe.h"
+#include "icons.h"
 #include "dialog.h"
 #include "doors.h"
 #include "fishing.h"
@@ -484,7 +487,16 @@ static uint64_t logout_at;
 
 static float walk(struct xi_zone *z, uint32_t held, float dt)
 {
-	return walk_at(z->pos, &z->yaw, z->speed ? z->speed : 40, held, dt);
+	int speed = z->speed ? z->speed : 40;
+
+	if (follow_on()) {
+		/* a push of the pad is ours again */
+		if (held & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT))
+			follow_stop();
+		else
+			return follow_step(z, z->pos, &z->yaw, speed, dt);
+	}
+	return walk_at(z->pos, &z->yaw, speed, held, dt);
 }
 
 /* the server's status of a rider (a chocobo or other mount), synthesizing */
@@ -1238,7 +1250,8 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 {
 	const char *hint = "A command  L/R foe  Y friend  X menu";
 	/* an event's line is the top screen's; its questions are asked here */
-	bool asked = dialog_open() && !dialog_reading();
+	bool asked = dialog_open() &&
+		     (!dialog_reading() || dialog_item_shown());
 
 	mapview_show(tab_shown() == TAB_MAP && !chat_typing() && !asked &&
 		     !death_open() && !shop_open() && !command_open());
@@ -1523,6 +1536,7 @@ int main(void)
 	page_art(art);
 	hud_art();
 	battle_init();
+	icons_init();
 	dialog_init();
 	crossbar_init();
 	music_init();
@@ -1697,6 +1711,10 @@ int main(void)
 			break;
 		case CHAT_R3:
 			camera_set_first(!camera_first());
+			down &= ~KEY_TOUCH;
+			break;
+		case CHAT_BAR:
+			crossbar_toggle();
 			down &= ~KEY_TOUCH;
 			break;
 		case CHAT_ROW:

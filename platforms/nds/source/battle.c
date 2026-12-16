@@ -405,6 +405,41 @@ static float facing(const struct xi_zone *z)
 	return z->yaw + (float)M_PI / 2;
 }
 
+/*
+ * Our spell in progress, for the casting bar: from its start (category
+ * 8, "starts casting" 3 on itself or 327 on another, else stopped) over
+ * its casting time in spellinfo.bin, till it is cast (4), as on the 3DS
+ */
+static uint64_t cast_from;
+static uint32_t cast_ms;
+static uint16_t cast_spell;
+
+static void cast_begun(const struct xi_action *a)
+{
+	const u8 *r = spell_row((u16)a->value);
+
+	cast_from = 0;
+	if ((a->message == 3 || a->message == 327) && r && r[4]) {
+		cast_from = xi_ms();
+		cast_ms = r[4] * 250u;
+		cast_spell = (u16)a->value;
+	}
+}
+
+static void cast_bar(void)
+{
+	uint32_t gone = (uint32_t)(xi_ms() - cast_from);
+
+	if (cast_from && gone > cast_ms + 500)
+		cast_from = 0;
+	if (!cast_from) {
+		hud_cast(NULL, 0);
+		return;
+	}
+	hud_cast(name_in(&g_spell_names, cast_spell),
+		 gone >= cast_ms ? 100 : (int)(gone * 100 / cast_ms));
+}
+
 static void actions(struct xi_zone *z)
 {
 	static u32 seen;
@@ -442,6 +477,10 @@ static void actions(struct xi_zone *z)
 		    ((a->category >= 3 && a->category <= 6) ||
 		     a->category == 11 || a->category >= 13))
 			fx_play(a->anim, a->actor, a->target, NULL, NULL);
+		if (a->category == 8 && a->actor == self_id() && !a->later)
+			cast_begun(a);
+		else if (a->category == 4 && a->actor == self_id())
+			cast_from = 0;
 		if (a->category == 4 && a->actor == self_id() &&
 		    a->arg < 0x10000)
 			spell_cast((u16)a->arg);
@@ -525,6 +564,7 @@ void battle_poll(struct xi_zone *z)
 	basics(z);
 	emotes(z);
 	actions(z);
+	cast_bar();
 	recasts_came(z);
 }
 

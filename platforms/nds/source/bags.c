@@ -4,6 +4,7 @@
 
 #include <nds.h>
 
+#include "describe.h"
 #include "../../3ds/items.h"
 #include "bags.h"
 #include "page.h"
@@ -320,6 +321,8 @@ void bags_draw(struct xi_zone *z)
 		view = LIST;
 	if (view == LIST) {
 		snprintf(corner, sizeof(corner), "%d/%d", nslots, room(bag));
+		if (nslots)
+			describe_item(zone->bag[bag][slots[at]].id);
 		page_list(bag_name[bag], corner, nslots, at, top, item_row,
 			  "Empty.",
 			  "A move or drop  Y sort  Left/Right bag  B back");

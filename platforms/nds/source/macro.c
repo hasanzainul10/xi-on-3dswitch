@@ -11,14 +11,20 @@
 #include "../../3ds/commands.h"
 #include "../../3ds/hotbar.h"
 #include "../../3ds/items.h"
+#include "../../3ds/names.h"
 #include "../../3ds/target.h"
 #include "../../3ds/xbar.h"
 #include "battle.h"
+#include "camera.h"
 #include "fishing.h"
+#include "follow.h"
 #include "chat.h"
+#include "crossbar.h"
+#include "dialog.h"
 #include "hud.h"
 #include "macro.h"
 #include "page.h"
+#include "ui_tabs.h"
 
 #define BAD_COLOUR 0xE87070FFu
 /* the status /heal rests us in */
@@ -153,6 +159,101 @@ static void act(struct xi_zone *z, const struct hb_cmd *c, int t)
 	}
 	if (id < 0)
 		bad("Macro: you have no \"%s\".", c->what);
+}
+
+/* /blacklist add|delete <name>; bare, the names on it */
+static void edit_blacklist(struct xi_zone *z, const char *what)
+{
+	const char *name = strchr(what, ' ');
+	bool add = !strncmp(what, "add ", 4);
+	char list[96] = "";
+	int k, at = 0;
+
+	if (!what[0]) {
+		for (k = 0; k < z->nblack && at < (int)sizeof(list) - 20; k++)
+			at += snprintf(list + at, sizeof(list) - at, "%s%s",
+				       at ? ", " : "", z->black[k].name);
+		chat_line(0, at ? list : "Your blacklist is empty.");
+		return;
+	}
+	if (!name || !(add || !strncmp(what, "delete ", 7))) {
+		chat_line(0, "/blacklist add Name, or /blacklist delete Name");
+		return;
+	}
+	while (*name == ' ')
+		name++;
+	for (k = 0; !add && k < z->nblack; k++)
+		if (!strcasecmp(z->black[k].name, name)) {
+			xi_zone_blacklist(z, z->black[k].id, name, 0);
+			return;
+		}
+	xi_zone_blacklist(z, 0, name, add);
+}
+
+/*
+ * /sea: the players in our zone; "all", anywhere; else those whose names
+ * start so. The first few go to the log, one a line.
+ */
+#define SEA_MOST 24
+#define SEA_SHOWN 6
+
+static void search(struct xi_zone *z, const char *what)
+{
+	struct xi_seek found[SEA_MOST];
+	char err[96], line[96];
+	bool all = !strcmp(what, "all");
+	int total = 0, n, k;
+
+	n = xi_search_players(z->login, all || !what[0] ? NULL : what,
+			      all || what[0] ? -1 : z->zone, 0, found, SEA_MOST,
+			      &total, err, sizeof(err));
+	if (n < 0) {
+		chat_line(0, err);
+		return;
+	}
+	snprintf(line, sizeof(line), "Found %d.", total);
+	chat_line(0, line);
+	for (k = 0; k < n && k < SEA_SHOWN; k++) {
+		snprintf(line, sizeof(line), "%.16s  %.60s", found[k].name,
+			 dialog_zone_name(found[k].zone));
+		chat_line(0, line);
+	}
+}
+
+/* mounts are key items 3072 + n; the name starts at its first letter */
+#define MOUNT_KEY_ITEMS 3072
+
+static const char *mount_name(int k)
+{
+	const char *s = name_in(&g_key_item_names, (u16)(MOUNT_KEY_ITEMS + k));
+
+	while (*s && !((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z')))
+		s++;
+	return s;
+}
+
+/* /mount <name>: the first of ours that starts so; bare, lists them */
+static void mount_named(struct xi_zone *z, const char *name)
+{
+	char list[96] = "";
+	int k, at = 0;
+
+	for (k = 0; k < 64; k++) {
+		if (!(z->mounts[k / 8] >> (k % 8) & 1))
+			continue;
+		if (*name && !strncasecmp(mount_name(k), name, strlen(name))) {
+			xi_zone_use(z, z->login->character, z->self_index,
+				    XI_MOUNT, (u16)k);
+			return;
+		}
+		if (!*name && at < (int)sizeof(list) - 20)
+			at += snprintf(list + at, sizeof(list) - at, "%s%s",
+				       at ? ", " : "", mount_name(k));
+	}
+	if (*name)
+		bad("Macro: you have no mount \"%s\".", name);
+	else
+		chat_line(0, at ? list : "You have no mounts.");
 }
 
 /* /equip: the named gear from the inventory or a wardrobe */
@@ -319,6 +420,41 @@ static u32 do_line(struct xi_zone *z, const char *text)
 		break;
 	case HB_NEAREST:
 		nearest(z, c.number);
+		break;
+	case HB_LOCKON:
+		/* with no target there is nothing to hold the camera on */
+		camera_set_locked(
+			g_target >= 0 &&
+			(c.number ? c.number == 1 : !camera_locked()));
+		break;
+	case HB_FOLLOW:
+		follow_start(z, t);
+		break;
+	case HB_MOUNT:
+		mount_named(z, c.what);
+		break;
+	case HB_BLACKLIST:
+		edit_blacklist(z, c.what);
+		break;
+	case HB_SEARCH:
+		search(z, c.what);
+		break;
+	case HB_BOOK:
+		crossbar_book(c.number);
+		break;
+	case HB_MAP:
+		tab_show(TAB_MAP);
+		break;
+	case HB_DIG:
+	case HB_DISMOUNT:
+		xi_zone_act(z, z->login->character, z->self_index,
+			    c.verb == HB_DIG ? XI_DIG : XI_DISMOUNT);
+		break;
+	case HB_LSMES:
+		if (c.what[0])
+			xi_zone_lsmes_set(z, c.what);
+		else
+			xi_zone_lsmes_get(z);
 		break;
 	case HB_CAST:
 	case HB_JA:

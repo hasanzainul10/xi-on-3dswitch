@@ -33,5 +33,9 @@ bool dialog_typing(void);
 uint32_t dialog_input(uint32_t down, int touch_x, int touch_y);
 /* the choices or the number asked for, in place of the tab */
 void dialog_draw(void);
+/* an item this event's text named in text, or 0 */
+uint16_t dialog_item_in(const char *text);
+/* true while a line is read that names an item the tab can describe */
+bool dialog_item_shown(void);
 
 #endif

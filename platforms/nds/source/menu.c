@@ -15,6 +15,7 @@
 #include "menu.h"
 #include "camera.h"
 #include "craft.h"
+#include "describe.h"
 #include "dialogopt.h"
 #include "fishing.h"
 #include "logs.h"
@@ -1061,6 +1062,40 @@ static void draw_squares(int lit)
 	}
 }
 
+/* the band's help for the row under the cursor, where it has one */
+static void describe_row(int k)
+{
+	const struct pick *p;
+
+	if (k < 0 || k >= n)
+		return;
+	switch (page) {
+	case PAGE_MAGIC:
+		if (kind >= 0)
+			describe_spell(ids[k]);
+		break;
+	case PAGE_ABILITY:
+		if (kind >= 0)
+			describe_ability(kind, ids[k]);
+		break;
+	case PAGE_SKILL:
+		describe_ability(ABIL_SKILL, ids[k]);
+		break;
+	case PAGE_ITEMS:
+		describe_item(zone->bag[0][ids[k]].id);
+		break;
+	case PAGE_WORN:
+		if (k < WORN_SLOTS && worn_item(zone, k))
+			describe_item(worn_item(zone, k)->id);
+		break;
+	case PAGE_PICK:
+		p = &picks[k];
+		if (p->bag != PICK_REMOVE)
+			describe_item(zone->bag[p->bag][p->slot].id);
+		break;
+	}
+}
+
 void menu_draw(void)
 {
 	char title[32], corner[24] = "";
@@ -1127,6 +1162,7 @@ void menu_draw(void)
 		 page != PAGE_JOB_LIST && page != PAGE_ACTIONS)
 		snprintf(corner, sizeof(corner), "MP %lu TP %lu",
 			 (unsigned long)zone->mp, (unsigned long)zone->tp);
+	describe_row(*cursor());
 	page_list(title, corner, n, *cursor(), *first(), menu_row, "None known.",
 		  keys_of());
 }

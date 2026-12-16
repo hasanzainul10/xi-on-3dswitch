@@ -42,7 +42,7 @@ void chat_input(struct xi_zone *z, uint32_t down, int touch_x, int touch_y);
  * our eyes) at its right, CHAT_ROW between them, else 0. The keyboard
  * stays shut for all three.
  */
-enum { CHAT_L3 = 1, CHAT_R3, CHAT_ROW };
+enum { CHAT_L3 = 1, CHAT_R3, CHAT_ROW, CHAT_BAR };
 int chat_button(uint32_t down, int touch_x, int touch_y);
 /* the Log tab, or the keyboard */
 void chat_draw(void);

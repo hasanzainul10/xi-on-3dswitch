@@ -8,10 +8,12 @@
 #include "../../3ds/target.h"
 #include "../../3ds/xbar.h"
 #include "crossbar.h"
+#include "chat.h"
 #include "data.h"
 #include "hud.h"
 #include "macro.h"
 #include "page.h"
+#include "settings.h"
 
 #define BAD_COLOUR 0xE87070FFu
 
@@ -23,10 +25,39 @@ static const int shown_slot[HB_SLOTS] = { 0, 3, 1, 2, 4, 7, 5, 6 };
 static struct hotbar bar;
 static char path[64];
 
+static bool always = true;
+
 void crossbar_init(void)
 {
 	snprintf(path, sizeof(path), "%s/hotbar.cfg", data_dir());
 	hb_load(&bar, path);
+	always = strcmp(settings_get("crossbar", "on"), "off") != 0;
+}
+
+void crossbar_book(int n)
+{
+	char line[64];
+
+	if (n < 1 || n > bar.npresets) {
+		snprintf(line, sizeof(line), "Macro: no preset %d.", n);
+		chat_line(0, line);
+		return;
+	}
+	bar.current = n - 1;
+	hb_save(&bar, path);
+	snprintf(line, sizeof(line), "Hotbar: %s.", bar.preset[n - 1].name);
+	chat_line(0, line);
+}
+
+bool crossbar_shown(void)
+{
+	return always;
+}
+
+void crossbar_toggle(void)
+{
+	always = !always;
+	settings_set("crossbar", always ? "on" : "off");
 }
 
 int crossbar_slot(int layer, uint32_t down)
@@ -84,6 +115,10 @@ void crossbar_draw(const struct xi_zone *z, int held)
 	static int was_held = -1;
 	int side, k;
 
+	if (!always && !held) {
+		hud_bar_hide();
+		return;
+	}
 	/* what is ready is asked a few times a second */
 	if (held == was_held && calls++ % 8) {
 		hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, held);
@@ -96,10 +131,12 @@ void crossbar_draw(const struct xi_zone *z, int held)
 				hb_slot(&bar, side, shown_slot[k]);
 			u32 wait;
 
+			wait = 0;
 			slot[side][k] = (struct hud_slot){
 				s->kind ? xbar_name(&bar, s) : NULL, s->kind,
 				z && s->kind && xbar_ready(z, &bar, s, &wait)
 			};
+			slot[side][k].wait = (uint16_t)((wait + 999) / 1000);
 		}
 	hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, held);
 }

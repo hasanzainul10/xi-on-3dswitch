@@ -9,6 +9,7 @@
 #ifndef XINDS_CROSSBAR_H
 #define XINDS_CROSSBAR_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "../../3ds/hotbar.h"
@@ -16,6 +17,14 @@
 struct xi_zone;
 
 void crossbar_init(void);
+/*
+ * Whether the bar is always on the screen: off, it shows only while L or
+ * R is held. Kept in the settings.
+ */
+bool crossbar_shown(void);
+/* /macro book n: preset n of the bar, as the 3DS's; says which */
+void crossbar_book(int n);
+void crossbar_toggle(void);
 /* the buttons that use a slot while L or R is held */
 #define XBAR_KEYS                                                           \
 	(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A | KEY_B | KEY_X | \

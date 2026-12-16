@@ -38,6 +38,13 @@ void hud_subtitle(bool on);
  * off. False when nothing said is up.
  */
 bool hud_say_next(void);
+/*
+ * A text for the band to hold while it is asked for again each frame, in
+ * pages of its own: a list's help on the row under the cursor, with
+ * item's icon if item is not 0. An event comes first; what was said
+ * comes back when the text is no longer asked for.
+ */
+void hud_hint(const char *by, const char *text, uint16_t item);
 void hud_event(const char *speaker, const char *text, int skip);
 /* how many rows of an event's line the window shows at once */
 #define HUD_TALK_ROWS 4
@@ -47,13 +54,16 @@ struct hud_slot {
 	const char *name;
 	uint8_t kind; /* hotbar.h's HB_ */
 	bool ready;
+	uint16_t wait; /* the recast's seconds left; 0 for none */
 };
 
 /*
  * The cross bar: L's four slots and R's, each up, left, right and down.
  * held 1 (L) or 2 (R) lights that side and lists its names above the
- * bar.
+ * bar. A slot on recast shows its seconds.
  */
+/* the bar off the screen, as while no layer is held and it is not shown */
+void hud_bar_hide(void);
 void hud_bar(const struct hud_slot slot[2][HB_SLOTS], int held);
 /*
  * a fish's fight, where the cross bar's names show: its stamina, the

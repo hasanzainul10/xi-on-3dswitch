@@ -21,6 +21,7 @@
 #include "dialogopt.h"
 #include "frame.h"
 #include "hud.h"
+#include "icons.h"
 #include "nametag.h"
 #include "page.h"
 
@@ -356,6 +357,37 @@ static void box_frame(struct box *b)
 	b->dirty = true;
 }
 
+/* what a list's cursor is on, kept while it is asked for each frame */
+static struct {
+	char by[32], text[400];
+	uint64_t seen, since;
+	int rows;
+	int page;
+	uint16_t item;
+	bool on;
+} hint;
+/* a window of a long hint stays up this long */
+#define HINT_MS 3000
+/* the tab is drawn every 16 frames when nothing is pressed */
+#define HINT_KEEP_MS 700
+
+void hud_hint(const char *by, const char *text, uint16_t item)
+{
+	uint64_t now = xi_ms();
+
+	hint.seen = now;
+	if (hint.on && hint.item == item && !strcmp(hint.text, text) &&
+	    !strcmp(hint.by, by))
+		return;
+	hint.item = item;
+	snprintf(hint.by, sizeof(hint.by), "%s", by);
+	snprintf(hint.text, sizeof(hint.text), "%s", text);
+	hint.on = true;
+	hint.since = now;
+	hint.rows = 0;
+	talk_changed = true;
+}
+
 /* the type of what was said, and how long each window of it stays up */
 static enum dialog_type said_type(void)
 {
@@ -416,33 +448,94 @@ void hud_event(const char *speaker, const char *text, int skip)
 	talk_changed = true;
 }
 
-/* the speaker and the rows from skip on; returns the rows in all */
+/* the nearest of the talk box's colours to 4-bit r, g, b */
+static int icon_colour(const struct box *b, int r, int g, int bl)
+{
+	const u16 *pal = SPRITE_PALETTE + b->pal * 16;
+	int i, best = 1, far = 1 << 30;
+
+	r = r * 31 / 15;
+	g = g * 31 / 15;
+	bl = bl * 31 / 15;
+	for (i = 1; i < 16; i++) {
+		int dr = r - (pal[i] & 31);
+		int dg = g - ((pal[i] >> 5) & 31);
+		int db = bl - ((pal[i] >> 10) & 31);
+		int d = dr * dr + dg * dg + db * db;
+
+		if (d < far) {
+			far = d;
+			best = i;
+		}
+	}
+	return best;
+}
+
+/*
+ * item's icon at px, py in the box's own colours, as no sprite palette
+ * is free for it. Kept from the last ask, as a long hint is drawn again
+ * for each window of it.
+ */
+static bool talk_icon(struct box *b, int px, int py, uint16_t item)
+{
+	static uint16_t was, pix[ICON_PX * ICON_PX];
+	static bool had;
+	int x, y;
+
+	if (item != was) {
+		was = item;
+		had = icon_read(item, pix);
+	}
+	if (!item || !had)
+		return false;
+	for (y = 0; y < ICON_PX; y++)
+		for (x = 0; x < ICON_PX; x++) {
+			u16 v = pix[y * ICON_PX + x];
+
+			if ((v & 15) >= 8)
+				put_pixel(b, px + x, py + y,
+					  icon_colour(b, v >> 12, (v >> 8) & 15,
+						      (v >> 4) & 15));
+		}
+	return true;
+}
+
+/*
+ * The speaker and the rows from skip on, with item's icon before the
+ * speaker if item is not 0; returns the rows in all
+ */
 static int talk_draw(const char *by, const char *text, int skip,
-		     enum dialog_type type)
+		     enum dialog_type type, uint16_t item)
 {
 	bool band = dialogopt_band(type);
 	struct box *b = &boxes[TALK];
 	char line[PAGE_COLS + 1];
 	const char *p;
-	int row = 0, rows = 0, top = 0;
+	int row = 0, rows = 0, top = 0, head, name_x = 8;
 
 	band_on = band;
 	if (band) {
 		for (p = text; *p; row++)
 			p = page_line(p, line);
 		rows = row - skip < HUD_TALK_ROWS ? row - skip : HUD_TALK_ROWS;
-		band_h = (by[0] ? 12 : 4) + 10 * rows;
+		/* an icon makes the speaker's row 18 pixels, not 12 */
+		head = !by[0] ? 2 : item ? 18 : 12;
+		band_h = (by[0] ? head : 4) + 10 * rows;
 		top = b->sh - band_h;
 		b->pal = PAL;
 		box_clear(b);
+		if (talk_icon(b, 8, top + 1, item))
+			name_x = 28;
 		if (by[0])
-			box_edged(b, 8, top + 2, by, GOLD);
-		top += by[0] ? 12 : 2;
+			box_edged(b, name_x, top + (item ? 6 : 2), by, GOLD);
+		top += head;
 		row = 0;
 	} else {
 		b->pal = FRAME_PAL;
 		box_frame(b);
-		box_text(b, 8, 6, by, FRAME_GOLD);
+		if (talk_icon(b, 8, 2, item))
+			name_x = 28;
+		box_text(b, name_x, 6, by, FRAME_GOLD);
 	}
 	while (*text) {
 		text = page_line(text, line);
@@ -479,17 +572,36 @@ static void talk_update(void)
 	if (said.text[0] && said_ms())
 		page += (int)((xi_ms() - said.at) / said_ms());
 
+	/* a list's description goes over what was said, which comes back */
+	if (hint.on && xi_ms() - hint.seen > HINT_KEEP_MS) {
+		hint.on = false;
+		talk_changed = true;
+	}
 	if (event.on) {
 		if (talk_changed)
 			talk_draw(event.by, event.text, event.skip,
-				  subtitle ? DIALOG_CUTSCENE : DIALOG_EVENT);
+				  subtitle ? DIALOG_CUTSCENE : DIALOG_EVENT, 0);
+		b->shown = true;
+	} else if (hint.on) {
+		int pages = hint.rows > HUD_TALK_ROWS ?
+				    (hint.rows + HUD_TALK_ROWS - 1) /
+					    HUD_TALK_ROWS :
+				    1;
+		int shown = (int)((xi_ms() - hint.since) / HINT_MS) % pages;
+
+		if (talk_changed || shown != hint.page) {
+			hint.page = shown;
+			hint.rows = talk_draw(hint.by, hint.text,
+					      shown * HUD_TALK_ROWS, DIALOG_SAY,
+					      hint.item);
+		}
 		b->shown = true;
 	} else if (!said.text[0]) {
 		b->shown = false;
 	} else if (talk_changed || page != said.page) {
 		said.page = page;
 		b->shown = talk_draw(said.by, said.text, page * HUD_TALK_ROWS,
-				     said_type()) > page * HUD_TALK_ROWS;
+				     said_type(), 0) > page * HUD_TALK_ROWS;
 		if (!b->shown)
 			said.text[0] = 0;
 	}
@@ -497,12 +609,21 @@ static void talk_update(void)
 }
 
 /* a slot: its kind's colour, two letters of its name, a border */
+/* a recast's seconds, or its minutes from 100 seconds on */
+static void wait_text(char *out, size_t size, unsigned int seconds)
+{
+	if (seconds < 100)
+		snprintf(out, size, "%u", seconds);
+	else
+		snprintf(out, size, "%um", (seconds + 59) / 60);
+}
+
 static void draw_slot(struct box *b, const struct hud_slot *s, bool lit)
 {
 	static const u8 kinds[HB_KINDS] = { CLEAR, BLUE,  ORANGE, PURPLE,
 					    RED,   GREEN, CYAN };
-	char two[3];
-	int x, y;
+	char two[8];
+	int x, y, n;
 
 	box_clear(b);
 	for (y = 0; y < 16; y++)
@@ -517,6 +638,14 @@ static void draw_slot(struct box *b, const struct hud_slot *s, bool lit)
 		}
 	if (!s->name)
 		return;
+	if (!s->ready && s->wait) {
+		wait_text(two, sizeof(two), s->wait);
+		n = (int)strlen(two);
+		/* three letters fit only narrowed */
+		box_text_sized(b, (16 - n * (n > 2 ? 5 : 8)) / 2, 4, two, WHITE,
+			       n > 2 ? 5 : 8, 8);
+		return;
+	}
 	snprintf(two, sizeof(two), "%.2s", s->name);
 	box_text(b, 0, 4, two, s->ready ? WHITE : GREY);
 }
@@ -525,6 +654,7 @@ static void draw_slot(struct box *b, const struct hud_slot *s, bool lit)
 struct shown_slot {
 	char name[14];
 	uint8_t kind;
+	uint16_t wait;
 	bool ready, lit, drawn;
 };
 
@@ -535,14 +665,25 @@ static bool slot_changed(struct shown_slot *was, const struct hud_slot *s,
 	const char *name = s->name ? s->name : "";
 
 	if (was->drawn && was->kind == s->kind && was->ready == s->ready &&
-	    was->lit == lit && !strncmp(was->name, name, sizeof(was->name) - 1))
+	    was->wait == s->wait && was->lit == lit &&
+	    !strncmp(was->name, name, sizeof(was->name) - 1))
 		return false;
+	was->wait = s->wait;
 	strncpy(was->name, name, sizeof(was->name) - 1);
 	was->kind = s->kind;
 	was->ready = s->ready;
 	was->lit = lit;
 	was->drawn = true;
 	return true;
+}
+
+void hud_bar_hide(void)
+{
+	int i;
+
+	for (i = 0; i < 2 * HB_SLOTS; i++)
+		boxes[SLOT + i].shown = false;
+	boxes[NAMES].shown = fish_shown;
 }
 
 void hud_bar(const struct hud_slot slot[2][HB_SLOTS], int held)
@@ -847,6 +988,10 @@ void hud_draw(void)
 	int i, k, j = FIRST_OAM, pass;
 
 	talk_update();
+	/* the cast bar goes over the talk box, which a spell's own help is */
+	boxes[CAST].y = !boxes[TALK].shown ? places[CAST].y :
+			band_on		   ? SCREEN_HEIGHT - band_h - 10 :
+					     places[TALK].y - 10;
 	/* text first, as the lower entry shows in front; then the panels */
 	for (pass = 0; pass < 2; pass++) {
 		for (i = 0; i < BOXES; i++) {

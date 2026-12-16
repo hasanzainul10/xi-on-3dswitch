@@ -8,6 +8,7 @@
 #include "../../3ds/target.h"
 #include "camera.h"
 #include "chat.h"
+#include "crossbar.h"
 #include "hud.h"
 #include "keys.h"
 #include "macro.h"
@@ -16,10 +17,12 @@
 
 #define TEXT_MAX KEYS_TEXT_MAX
 /* the log's rows and columns, inside its window */
-#define LOG_ROWS (TAB_ROWS - 4)
+/* the buttons are a box of their own above the chat box */
+#define BUTTON_BOX 3
+#define LOG_ROWS (TAB_ROWS - BUTTON_BOX - 2)
 /* the rows of buttons over the log, and how wide each is */
 #define BUTTON_ROW (TAB_Y + 1)
-#define BUTTON_ROWS 2
+#define BUTTON_ROWS 1
 #define BUTTON_COLS 9
 #define LOG_COLS (PAGE_COLS - 2)
 
@@ -148,12 +151,15 @@ static void next_mode(int step)
 int chat_button(uint32_t down, int touch_x, int touch_y)
 {
 	if (typing || !(down & KEY_TOUCH) || tab_shown() != TAB_LOG ||
-	    touch_y / 8 < BUTTON_ROW || touch_y / 8 >= BUTTON_ROW + BUTTON_ROWS)
+	    touch_y / 8 < TAB_Y || touch_y / 8 >= TAB_Y + BUTTON_BOX)
 		return 0;
 	if (touch_x / 8 < 1 + BUTTON_COLS)
 		return CHAT_L3;
 	if (touch_x / 8 >= PAGE_COLS - 1 - BUTTON_COLS)
 		return CHAT_R3;
+	if (touch_x / 8 >= (PAGE_COLS - BUTTON_COLS) / 2 &&
+	    touch_x / 8 < (PAGE_COLS + BUTTON_COLS) / 2)
+		return CHAT_BAR;
 	return CHAT_ROW;
 }
 
@@ -163,6 +169,9 @@ static void draw_buttons(void)
 
 	page_text(BUTTON_ROW, 1, g_target >= 0 ? "[L3 Lock]" : "[L3 Heal]",
 		  camera_locked() ? on : off);
+	page_text(BUTTON_ROW, (PAGE_COLS - BUTTON_COLS) / 2,
+		  crossbar_shown() ? "[Bar On]" : "[Bar Off]",
+		  crossbar_shown() ? on : off);
 	page_text(BUTTON_ROW, PAGE_COLS - 1 - BUTTON_COLS, "[R3 View]",
 		  camera_first() ? on : off);
 }
@@ -173,7 +182,8 @@ void chat_input(struct xi_zone *z, uint32_t down, int touch_x, int touch_y)
 
 	if (!typing) {
 		if (down & KEY_TOUCH && tab_shown() == TAB_LOG &&
-		    touch_y / 8 >= TAB_Y && touch_y / 8 < TAB_Y + TAB_ROWS) {
+		    touch_y / 8 >= TAB_Y + BUTTON_BOX &&
+		    touch_y / 8 < TAB_Y + TAB_ROWS) {
 			typing = true;
 			length = 0;
 			text[0] = 0;
@@ -237,7 +247,7 @@ static void draw_log(void)
 			colour[n] = h->colour;
 		}
 	}
-	first = BUTTON_ROW + BUTTON_ROWS + LOG_ROWS - n;
+	first = TAB_Y + BUTTON_BOX + 1 + LOG_ROWS - n;
 	for (k = 0; k < n; k++)
 		page_text(first + k, 1, wrapped[n - 1 - k], colour[n - 1 - k]);
 }
@@ -249,10 +259,12 @@ void chat_draw(void)
 			  "L/R or touch here  B closes");
 		return;
 	}
-	page_frame(0, TAB_Y, PAGE_COLS, TAB_ROWS, false);
+	page_frame(0, TAB_Y, PAGE_COLS, BUTTON_BOX, false);
+	page_frame(0, TAB_Y + BUTTON_BOX, PAGE_COLS, TAB_ROWS - BUTTON_BOX,
+		   false);
 	if (!g_nhist[0])
-		page_text(TAB_Y + 1, 1, "No messages yet. Touch to chat.",
-			  0x9090A0FFu);
+		page_text(TAB_Y + BUTTON_BOX + 1, 1,
+			  "No messages yet. Touch to chat.", 0x9090A0FFu);
 	draw_buttons();
 	draw_log();
 }

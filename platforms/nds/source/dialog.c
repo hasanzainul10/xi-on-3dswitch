@@ -13,6 +13,7 @@
 #include "chat.h"
 #include "cutscene.h"
 #include "data.h"
+#include "describe.h"
 #include "dialogopt.h"
 #include "dialog.h"
 #include "hud.h"
@@ -39,6 +40,62 @@ static char typed[16];
 static int ntyped;
 /* what was asked last, so that new choices start at their default */
 static char asked[160];
+/*
+ * The items this event's text has named. A choice that names one, or a
+ * line that does, can then show what the item is.
+ */
+#define NAMED 8
+static struct {
+	u16 id;
+	char name[40];
+} named[NAMED];
+static int nnamed;
+
+static const char *remember(long item, const char *name)
+{
+	int k;
+
+	if (!name[0] || item <= 0 || item >= 0xFFFF)
+		return name;
+	for (k = 0; k < nnamed && k < NAMED; k++)
+		if (named[k].id == item && !strcmp(named[k].name, name))
+			return name;
+	k = nnamed++ % NAMED;
+	named[k].id = (u16)item;
+	snprintf(named[k].name, sizeof(named[k].name), "%s", name);
+	return name;
+}
+
+uint16_t dialog_item_in(const char *text)
+{
+	size_t best = 0;
+	u16 id = 0;
+
+	for (int k = 0; text && k < nnamed && k < NAMED; k++) {
+		size_t n = strlen(named[k].name);
+
+		if (n > best && strstr(text, named[k].name)) {
+			best = n;
+			id = named[k].id;
+		}
+	}
+	return id;
+}
+
+/* the item to show while a line is read: the event's own, or one named */
+static u16 reading_item(void)
+{
+	u16 id = (u16)ev_item();
+
+	if (!id && ev_state() == EV_TEXT)
+		id = dialog_item_in(ev_text());
+	return id && describe_item_text(id) ? id : 0;
+}
+
+bool dialog_item_shown(void)
+{
+	return dialog_reading() && reading_item();
+}
 
 int ev_actor_busy(uint32_t who)
 {
@@ -59,7 +116,7 @@ const char *ev_name_in(int table, long number)
 	 */
 	if (table >= EV_ITEMS - 1 && table <= EV_ITEMS + 1 && number > 0 &&
 	    number < 0x10000)
-		return item_name((u16)number);
+		return remember(number, item_name((u16)number));
 	if (table == EV_KEY_ITEMS && number >= 0 && number < 0x10000)
 		return name_in(&g_key_item_names, (u16)number);
 	if (table == EV_ZONES && number >= 0 && number < 0x10000)
@@ -74,7 +131,9 @@ const char *ev_item_counted(long item, long count)
 	if (item <= 0 || item >= 0x10000)
 		return "";
 	name = far_name(count == 1 ? &item_one : &item_many, (u16)item);
-	return name[0] && strcmp(name, "?") ? name : item_name((u16)item);
+	if (!name[0] || !strcmp(name, "?"))
+		name = item_name((u16)item);
+	return remember(item, name);
 }
 
 const char *dialog_zone_name(int zone)
@@ -152,6 +211,7 @@ void dialog_poll(struct xi_zone *z)
 		events_seen = z->events;
 		skip = 0;
 		asked[0] = 0;
+		nnamed = 0;
 		log_line("event %u from %08lx\n", z->event.id,
 			 (unsigned long)z->event.npc);
 		reserve_keep(false);
@@ -341,6 +401,15 @@ static void choice_row(int k, struct row *r)
 	talk_choice(k, r->left, sizeof(r->left));
 }
 
+/* an item named while a line is read, where the 3DS shows its window */
+static void item_page(u16 id)
+{
+	if (!id)
+		return;
+	page_text(TAB_Y, 1, item_name(id), GOLD);
+	page_wrap(TAB_Y + 2, TAB_ROWS - 3, 0, describe_item_text(id), WHITE);
+}
+
 void dialog_draw(void)
 {
 	const char *list, *question;
@@ -357,6 +426,16 @@ void dialog_draw(void)
 		question = ev_choice(&list, &n, &start);
 		page_list(question && question[0] ? question : "Choose", NULL,
 			  n, at, top, choice_row, NULL, "A choose  B cancel");
+		if (at < n) {
+			u16 id;
+
+			talk_choice(at, line, sizeof(line));
+			id = dialog_item_in(line);
+			describe_item(id ? id : (u16)ev_item());
+		}
+		break;
+	case EV_TEXT:
+		item_page(reading_item());
 		break;
 	case EV_NUMBER:
 		page_text(TAB_Y, 0, "How many?", GOLD);

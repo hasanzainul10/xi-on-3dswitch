@@ -10,6 +10,7 @@
 #include "../../3ds/event.h"
 #include "../../3ds/names.h"
 #include "../../3ds/talk.h"
+#include "cutscene.h"
 #include "data.h"
 #include "dialog.h"
 #include "hud.h"
@@ -179,6 +180,7 @@ void dialog_poll(struct xi_zone *z)
 		g_tab_dirty = 1;
 	}
 	talks(z);
+	hud_subtitle(cutscene_running());
 	if (ev_state() == EV_TEXT)
 		hud_event(ev_speaker() ? ev_name_of(ev_speaker()) : "",
 			  ev_text(), skip);

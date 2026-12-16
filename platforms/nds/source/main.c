@@ -1697,8 +1697,11 @@ int main(void)
 			break;
 		}
 		if (!chat_typing() && !group_typing() && !ask_typing())
-			layer = battle_input(z && z->logged_in ? z : NULL, down,
-					     held, keysUp());
+			layer = battle_input(z && z->logged_in &&
+						     !cutscene_running() ?
+						     z :
+						     NULL,
+					     down, held, keysUp());
 		chat_input(z, down, touch.px, touch.py);
 		{
 			const uint32_t other = KEY_Y | KEY_B | KEY_L | KEY_R;

@@ -110,6 +110,12 @@ struct box {
 static struct box boxes[BOXES];
 /* a fish's fight has the names' box */
 static bool fish_shown;
+/*
+ * A cutscene's words go over the picture on a see-through band, as on
+ * the 3DS, as tall as the lines in band_h
+ */
+static bool subtitle;
+static int band_h;
 
 /* the radar at the left of the foot, then L's slots and R's */
 #define SLOTS_Y 144
@@ -374,18 +380,47 @@ static int talk_draw(const char *by, const char *text, int skip)
 {
 	struct box *b = &boxes[TALK];
 	char line[PAGE_COLS + 1];
-	int row = 0;
+	const char *p;
+	int row = 0, rows = 0, top = 0;
 
-	box_frame(b);
-	box_text(b, 8, 6, by, FRAME_GOLD);
+	if (subtitle) {
+		for (p = text; *p; row++)
+			p = page_line(p, line);
+		rows = row - skip < HUD_TALK_ROWS ? row - skip : HUD_TALK_ROWS;
+		band_h = (by[0] ? 12 : 4) + 10 * rows;
+		top = b->sh - band_h;
+		b->pal = PAL;
+		box_clear(b);
+		if (by[0])
+			box_edged(b, 8, top + 2, by, GOLD);
+		top += by[0] ? 12 : 2;
+		row = 0;
+	} else {
+		b->pal = FRAME_PAL;
+		box_frame(b);
+		box_text(b, 8, 6, by, FRAME_GOLD);
+	}
 	while (*text) {
 		text = page_line(text, line);
-		if (row >= skip && row < skip + HUD_TALK_ROWS)
-			box_text(b, 8, 18 + 10 * (row - skip), line,
-				 FRAME_WHITE);
+		if (row >= skip && row < skip + HUD_TALK_ROWS) {
+			if (subtitle)
+				box_edged(b, 8, top + 10 * (row - skip), line,
+					  WHITE);
+			else
+				box_text(b, 8, 18 + 10 * (row - skip), line,
+					 FRAME_WHITE);
+		}
 		row++;
 	}
 	return row;
+}
+
+void hud_subtitle(bool on)
+{
+	if (on == subtitle)
+		return;
+	subtitle = on;
+	talk_changed = true;
 }
 
 /*
@@ -775,6 +810,14 @@ void hud_draw(void)
 					pass ? PANEL_GFX :
 					       b->gfx + k * b->sw * b->sh / 4);
 		}
+	}
+	if (subtitle && boxes[TALK].shown) {
+		int y;
+
+		for (y = 192 - 32; y > 192 - band_h - 32; y -= 32)
+			for (k = 0; k < 4; k++)
+				j = put(j, 64 * k, y, SpriteSize_64x32, PAL,
+					PANEL_GFX);
 	}
 	for (; j <= LAST_OAM; j++)
 		oamClearSprite(&oamMain, j);

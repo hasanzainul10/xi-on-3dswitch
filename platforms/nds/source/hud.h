@@ -31,6 +31,7 @@ void hud_say(const char *by, const char *text);
  * An event's line, from its row skip on, which stays until the call with
  * text NULL.
  */
+void hud_subtitle(bool on);
 void hud_event(const char *speaker, const char *text, int skip);
 /* how many rows of an event's line the window shows at once */
 #define HUD_TALK_ROWS 4

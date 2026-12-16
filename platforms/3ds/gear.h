@@ -157,6 +157,9 @@ int gear_point(u32 id, int bone, const float off[3], float out[3]);
  * as last posed: 0 when it is not posed
  */
 float gear_top(u32 id);
+
+/* how far from the eye characters are drawn */
+float gear_cut(void);
 /*
  * Plays a motion once over the one gear_set gives (an attack, a hit,
  * dying, an emote), then goes back to it; 0 when the character has no

@@ -6572,6 +6572,10 @@ static void names(const C3D_Mtx *view)
 		if (!name[0] && i != g_target)
 			continue;
 		top = gear_top(e->id);
+		/* no name over a character that is not drawn */
+		if (name[0] && i != g_zone.self_index && i != g_target &&
+		    (!top || sqrtf(far) > gear_cut()))
+			continue;
 		top = top ? top + 0.3f * (top > 0 ? 1.0f : -1.0f) :
 			    NAME_HEIGHT * g_up;
 		p = Mtx_MultiplyFVec4(&vp, FVec4_New(at[0], at[1] + top, at[2],

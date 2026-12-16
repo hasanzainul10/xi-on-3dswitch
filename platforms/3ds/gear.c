@@ -3138,6 +3138,11 @@ static float cut(void)
 	return fmaxf(GEAR_ALWAYS, g_far * g_reach);
 }
 
+float gear_cut(void)
+{
+	return cut();
+}
+
 /* 1 when both points, in clip space, are off the same side of the view */
 static int beside(const C3D_FVec *a, const C3D_FVec *b)
 {

@@ -5,6 +5,8 @@
 #include <nds.h>
 
 #include "../../3ds/chatlog.h"
+#include "../../3ds/commands.h"
+#include "../../3ds/items.h"
 #include "../../3ds/target.h"
 #include "../../3ds/xbar.h"
 #include "crossbar.h"
@@ -108,6 +110,32 @@ void crossbar_use(struct xi_zone *z, int layer, int k)
 	}
 }
 
+/*
+ * What xbar_ready() leaves out: whether our job and level, or our support
+ * job's, can cast a spell or wear a piece of gear.
+ */
+static bool high_enough(const struct xi_zone *z, const struct hb_slot *s)
+{
+	const struct xi_stats *st = &z->stats;
+	uint16_t races, level;
+	uint32_t jobs;
+	const uint8_t *r;
+
+	/* nothing to judge by before the server has told our job */
+	if (!st->level)
+		return true;
+	if (s->kind == HB_MAGIC) {
+		/* a level for each of the record's 24 jobs, 0xFF never */
+		r = spell_row(s->id);
+		return !r || (st->job < 24 && r[8 + st->job] <= st->level) ||
+		       (st->sub_job < 24 &&
+			r[8 + st->sub_job] <= st->sub_level);
+	}
+	if (s->kind == HB_ITEM && gear_slots(s->id, &races, &level, &jobs))
+		return (jobs >> st->job & 1) && level <= st->level;
+	return true;
+}
+
 void crossbar_draw(const struct xi_zone *z, int held)
 {
 	static struct hud_slot slot[2][HB_SLOTS];
@@ -134,7 +162,8 @@ void crossbar_draw(const struct xi_zone *z, int held)
 			wait = 0;
 			slot[side][k] = (struct hud_slot){
 				s->kind ? xbar_name(&bar, s) : NULL, s->kind,
-				z && s->kind && xbar_ready(z, &bar, s, &wait)
+				z && s->kind && xbar_ready(z, &bar, s, &wait) &&
+					high_enough(z, s)
 			};
 			slot[side][k].wait = (uint16_t)((wait + 999) / 1000);
 		}

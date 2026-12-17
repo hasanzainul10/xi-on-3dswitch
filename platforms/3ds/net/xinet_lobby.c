@@ -237,6 +237,13 @@ static int data_serve(struct xi_login *l, int wait_ms)
 			out[0] = 0xA2;
 			xi_md5(l->hash, 16, out + 1);
 			wr32(out + 17, l->counter + 3);
+			/*
+			 * An older server adds 6 to this byte once a
+			 * character is made, steps our counter has already
+			 * taken. A newer one follows the counter itself.
+			 */
+			if (l->made)
+				out[17] -= 6;
 		}
 		at += type == 0x03 ? 0x148 : 5;
 		if (out[0]) {
@@ -568,9 +575,6 @@ int xi_select(struct xi_login *l, int which, char *err, size_t errn)
 	xi_md5(l->hash, 16, v);
 	memcpy(l->zone_key, v, 16);
 	wr32(l->zone_key + 16, l->counter + 2);
-	/* LandSandBoat data_session.cpp: justCreatedNewChar */
-	if (l->made)
-		l->zone_key[16] += 6;
 	xi_conn_close(l->view);
 	l->view = NULL;
 	return 1;

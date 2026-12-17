@@ -8,6 +8,7 @@
 #include <nds.h>
 
 #include "keys.h"
+#include "lid.h"
 #include "net.h"
 #include "page.h"
 #include "profile.h"
@@ -188,6 +189,7 @@ static int pick(int first)
 
 		cothread_yield_irq(IRQ_VBLANK);
 		scanKeys();
+		lid_watch();
 		down = keysDown();
 		if (down & KEY_TOUCH)
 			touchRead(&touch);
@@ -355,6 +357,7 @@ static bool edit(int k)
 
 		cothread_yield_irq(IRQ_VBLANK);
 		scanKeys();
+		lid_watch();
 		down = keysDown();
 		if (down & KEY_B) {
 			message[0] = 0;
@@ -494,6 +497,7 @@ bool signin_run(const char *why)
 
 		cothread_yield_irq(IRQ_VBLANK);
 		scanKeys();
+		lid_watch();
 		down = keysDown();
 		if (down)
 			dirty = true;

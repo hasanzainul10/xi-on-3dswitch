@@ -54,6 +54,7 @@
 #include "map3d.h"
 #include "mapview.h"
 #include "move.h"
+#include "lid.h"
 #include "net.h"
 #include "signin.h"
 #include "fx.h"
@@ -1557,6 +1558,7 @@ int main(void)
 	float dt, went = 0;
 	char art[64];
 
+	lid_init();
 	setup_video();
 	hud_init();
 	page_say("XI DS");
@@ -1772,6 +1774,22 @@ int main(void)
 				held |= KEY_UP;
 		}
 		if (z) {
+			/* a shut lid leaves the game, as nobody is playing */
+			if (lid_watch() && z->logged_in) {
+				follow_stop();
+				autorun(0, true);
+				held = 0;
+				/*
+				 * asking again cancels a countdown, so only
+				 * well after the server's would have ended
+				 */
+				if (!logout_at ||
+				    xi_ms() - logout_at >= LOGOUT_MS * 3 / 2) {
+					xi_zone_logout(z);
+					logout_at = xi_ms();
+					log_line("lid shut: logging out\n");
+				}
+			}
 			if (down & KEY_START && !chat_typing() &&
 			    !group_typing() && !ask_typing()) {
 				uint64_t now = xi_ms();
@@ -1787,6 +1805,8 @@ int main(void)
 			}
 			step_to(STEP_NET);
 			if (!net_poll()) {
+				/* no signing in again until someone is there */
+				lid_wait();
 				/* a logout goes to the sign-in page, not on */
 				if (z->logged_out) {
 					music_play(0);

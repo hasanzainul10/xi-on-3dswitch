@@ -47,6 +47,7 @@
 #include "group.h"
 #include "house.h"
 #include "hud.h"
+#include "irq.h"
 #include "lines.h"
 #include "macro.h"
 #include "map.h"
@@ -235,6 +236,22 @@ static void log_steps(void)
 	long_frames = frame_most = 0;
 }
 
+/*
+ * Where the loop was when the interrupt came. The BIOS pushes the
+ * return address first on the IRQ stack, one instruction past it.
+ */
+static void show_pc(int row)
+{
+	uintptr_t top = (uintptr_t)__sp_irq;
+	uint32_t pc = *(uint32_t *)(top - 4) - 4;
+	char text[] = " pc 00000000 ";
+	int i;
+
+	for (i = 0; i < 8; i++)
+		text[4 + i] = "0123456789abcdef"[pc >> (28 - 4 * i) & 15];
+	page_text(row, 0, text, 0xFFFFFFFFu);
+}
+
 static void watch(void)
 {
 	static uint32_t seen;
@@ -247,13 +264,18 @@ static void watch(void)
 		still = 0;
 		return;
 	}
-	if (++still != 180)
+	/* a few samples, half a second apart, to see what a loop covers */
+	++still;
+	if (still > 180 && still <= 270 && !(still % 30))
+		show_pc((still - 180) / 30 + 1);
+	if (still != 180)
 		return;
 	text[10] = (char)('0' + step / 10 % 10);
 	text[11] = (char)('0' + step % 10);
 	text[13] = (char)('0' + sub % 10);
 	text[16] = (char)('0' + sound_at() % 10);
 	page_text(0, 0, text, 0xFFFFFFFFu);
+	show_pc(1);
 }
 
 static void stop(const char *why)

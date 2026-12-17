@@ -112,15 +112,16 @@ enum {
 	MORE_FISH,
 	MORE_ROE,
 	MORE_UNITY,
-	/* these two only in our own Mog House */
+	/* these only in our own Mog House */
 	MORE_DBOX,
 	MORE_JOB,
+	MORE_VISITORS,
 	MORES
 };
 static const char *const more_name[MORES] = {
 	"Quests",  "Missions",	"Key Items",	"Options",    "Party",
 	"Search",  "Linkshell", "Bazaar",	"Synthesis",  "Fish",
-	"Records", "Unity",	"Delivery Box", "Change Job",
+	"Records", "Unity",	"Delivery Box", "Change Job", "Visitors",
 };
 /* the jobs, from 1 */
 #define JOBS 22
@@ -790,6 +791,8 @@ static void choose(int k, bool on_us)
 		}
 		else if (k == MORE_JOB)
 			enter(PAGE_JOBS);
+		else if (zone && k == MORE_VISITORS)
+			xi_zone_mog_open(zone, !zone->mog_open);
 		else if (zone && k == MORE_BAZAAR)
 			shop_prices(zone);
 		else if (zone && k == MORE_SYNTH)
@@ -945,6 +948,28 @@ void menu_command(struct xi_zone *z, enum menu_list to)
 	group_close();
 	craft_close();
 	enter(pages[to]);
+}
+
+void menu_moogle(struct xi_zone *z)
+{
+	static uint32_t seen;
+
+	zone = z;
+	if (z->mog_menus == seen)
+		return;
+	seen = z->mog_menus;
+	if (!own_house())
+		return;
+	open = true;
+	tab_show(TAB_MENU);
+	logs_close();
+	records_close();
+	bags_close();
+	group_close();
+	craft_close();
+	enter(PAGE_MORE);
+	at[PAGE_MORE] = MORE_DBOX;
+	list_move(0, MORES, PAGE_ROWS, &at[PAGE_MORE], &top[PAGE_MORE]);
 }
 
 void menu_group(struct xi_zone *z, enum group_page to)
@@ -1206,11 +1231,14 @@ static void draw_squares(int lit)
 			  GOLD);
 	for (k = 0; k < squares(); k++) {
 		int x = k % 2 * GRID_W, y = grid_y() + k / 2 * grid_h();
-		const char *name = page == PAGE_MORE ? more_name[k] :
-				   k < LISTED	     ? page_name[k + 1] :
-				   k == SQUARE_TRADE ? "Trade" :
-				   k == SQUARE_ACTIONS ? "Actions" :
-						       "More";
+		const char *name =
+			page == PAGE_MORE && k == MORE_VISITORS ?
+				(zone->mog_open ? "Shut House" : "Open House") :
+			page == PAGE_MORE   ? more_name[k] :
+			k < LISTED	    ? page_name[k + 1] :
+			k == SQUARE_TRADE   ? "Trade" :
+			k == SQUARE_ACTIONS ? "Actions" :
+					      "More";
 
 		/* a short square has room for its name in a thin frame only */
 		if (grid_h() == GRID_SHORT)

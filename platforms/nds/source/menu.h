@@ -28,6 +28,11 @@ void menu_draw(void);
 enum menu_list { MENU_MAGIC, MENU_ABILITY, MENU_SKILL, MENU_ITEMS };
 /* the menu opened on a list whose entries A uses on the target */
 void menu_command(struct xi_zone *z, enum menu_list list);
+/*
+ * The menu opened on More's Mog House squares each time the server opens
+ * the Moogle's menu (0x02E) in our own Mog House. Called every frame.
+ */
+void menu_moogle(struct xi_zone *z);
 /* the menu opened on one of the group pages (group.h) */
 void menu_group(struct xi_zone *z, enum group_page page);
 

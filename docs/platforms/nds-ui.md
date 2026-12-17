@@ -309,7 +309,10 @@ A piece is drawn only if the room leaves it enough polygons, so many
 pieces are missing from a full house.
 [nds-furniture.md](nds-furniture.md) has how the models are thinned.
 
-The furniture cannot be moved, and the Moogle's menu is not ported.
+The furniture cannot be moved. When the server opens the Moogle's menu
+in our own Mog House, the menu opens on More's Mog House squares:
+Delivery Box, Change Job, and Open House or Shut House for visitors.
+Gardening and Layout are not ported.
 
 ## Status effects
 

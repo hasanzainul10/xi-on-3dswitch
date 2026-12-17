@@ -1880,6 +1880,7 @@ int main(void)
 				cutscene_poll(z, dt);
 				death_poll(z);
 				shop_poll(z);
+				menu_moogle(z);
 				craft_poll(z);
 				if (group_poll(z) && !chat_typing() &&
 				    !dialog_open() && !death_open() &&

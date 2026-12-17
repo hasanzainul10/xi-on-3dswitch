@@ -15,6 +15,9 @@ that are cut out or blended hide nothing, and the groups near the cell
 are always seen, so a cell sees more than it should rather than
 less.
 """
+import concurrent.futures
+import os
+
 import moderngl
 import numpy as np
 
@@ -120,9 +123,8 @@ def eyes_of(cell):
     return out
 
 
-def seen_groups(corners, group, see_through, cells, progress=None):
-    """For each cell, the groups (numbers in group, one a triangle) seen
-    from it, as a sorted array."""
+def seen_groups_here(corners, group, see_through, cells, progress=None):
+    """seen_groups() in this process."""
     ctx, _ = gpu_raster.context()
     prog = ctx.program(vertex_shader=VS, fragment_shader=FS)
     faces = (len(EYES) + TURNS * len(TILTS) * len(AWAYS)) * len(FACES)
@@ -133,6 +135,9 @@ def seen_groups(corners, group, see_through, cells, progress=None):
     fbo = ctx.framebuffer([ids], depth)
     vbo = ctx.buffer(corners.reshape(-1, 3).astype('f4').tobytes())
     mid = corners.mean(axis=1)
+    # a strip of triangles by x, so a cell tests only those near it
+    by_x = np.argsort(mid[:, 0], kind='stable')
+    sorted_x = mid[by_x, 0]
     zero = np.zeros(size[0] * size[1], np.uint32).tobytes()
     ctx.enable(moderngl.DEPTH_TEST)
     out = []
@@ -140,9 +145,13 @@ def seen_groups(corners, group, see_through, cells, progress=None):
         x, z, level = cell
         centre = np.array([(x + 0.5) * CELL_YALMS, level,
                            (z + 0.5) * CELL_YALMS])
-        near = np.abs(mid - centre).max(axis=1) < FAR + CELL_YALMS
-        lists = [np.flatnonzero(near & ~see_through),
-                 np.flatnonzero(near & see_through)]
+        reach = FAR + CELL_YALMS
+        lo, hi = np.searchsorted(sorted_x, [centre[0] - reach,
+                                            centre[0] + reach])
+        strip = np.sort(by_x[lo:hi])
+        gap = np.abs(mid[strip] - centre).max(axis=1) < reach
+        strip = strip[gap]
+        lists = [strip[~see_through[strip]], strip[see_through[strip]]]
         views = [look(eye, forward, up) for eye in eyes_of(cell)
                  for forward, up in FACES]
         hit = np.zeros(len(corners), bool)
@@ -169,11 +178,35 @@ def seen_groups(corners, group, see_through, cells, progress=None):
             vao.release()
             index.release()
         fbo.depth_mask = True
-        close = np.abs(mid - centre).max(axis=1) < NEAR_ALWAYS + \
-            CELL_YALMS / 2
-        out.append(np.unique(group[hit | close]))
+        close = strip[np.abs(mid[strip] - centre).max(axis=1) <
+                      NEAR_ALWAYS + CELL_YALMS / 2]
+        hit[close] = True
+        out.append(np.unique(group[hit]))
         if progress and n % 200 == 0:
             progress(n, len(cells))
     for thing in (prog, ids, depth, fbo, vbo):
         thing.release()
+    return out
+
+
+def seen_chunk(job):
+    """One piece of seen_groups()'s cells, in a worker process."""
+    return seen_groups_here(*job)
+
+
+def seen_groups(corners, group, see_through, cells, progress=None):
+    """For each cell, the groups (numbers in group, one a triangle) seen
+    from it, as a sorted array. PVS_WORKERS processes share the cells."""
+    workers = int(os.environ.get('PVS_WORKERS', '1'))
+    if workers <= 1 or len(cells) < workers * 16:
+        return seen_groups_here(corners, group, see_through, cells, progress)
+    pieces = np.array_split(np.arange(len(cells)), workers * 4)
+    jobs = [(corners, group, see_through, [cells[i] for i in piece])
+            for piece in pieces if len(piece)]
+    out = []
+    with concurrent.futures.ProcessPoolExecutor(workers) as pool:
+        for part in pool.map(seen_chunk, jobs):
+            out.extend(part)
+            if progress:
+                progress(len(out), len(cells))
     return out

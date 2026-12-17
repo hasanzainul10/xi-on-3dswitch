@@ -82,6 +82,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import string
 import subprocess
 import sys
@@ -377,6 +378,30 @@ def put_offline_card(root):
     mark.write_text(want + '\n', encoding='ascii')
     if keep:
         note('kept the offline save on the card (xiserver/xi.sqlite)')
+
+
+def bake_textmap(root):
+    """Maps the offline server's text numbers onto this card's dialogue.
+
+    The server's IDs.lua numbers lines of one game version. The 3DS can
+    map a zone at its first visit, but that takes seconds and more memory
+    than it has left once a zone is loaded. textmap_bake.exe comes with
+    the server's libraries.
+    """
+    tool = OUT / 'xilocal' / 'textmap_bake.exe'
+    server = root / '3ds/xiserver'
+    if not tool.exists() or not (server / 'xi.sqlite').exists():
+        note('offline text numbers: left for the 3DS to map')
+        return
+    zones = OUT / 'offline' / 'zones.txt'
+    zones.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(server / 'xi.sqlite') as db:
+        rows = db.execute('SELECT name, zoneid FROM zone_settings').fetchall()
+    zones.write_text(''.join(f'{n} {z}\n' for n, z in rows),
+                     encoding='ascii')
+    run([tool, server / 'scripts', zones, DATA / 'zones',
+         server / 'textmap.bin'])
+    note('offline text numbers mapped to this game version')
 
 
 # ---- 1. this PC -----------------------------------------------------------
@@ -698,6 +723,7 @@ def put_on_card(card, a):
     note(f'{n} files copied' if n else 'the card was up to date')
     if a.offline:
         put_offline_card(root)
+        bake_textmap(root)
     if a.kit and a.server:
         profile_line(root, a, xifo_kit.SERVER_NAME)
     elif a.set and a.server:

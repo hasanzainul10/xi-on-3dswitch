@@ -656,7 +656,7 @@ static int load_pack(const char *path)
 	FILE *f;
 
 	free_pack();
-	f = fopen(path, "rb");
+	f = io_fopen(path, "rb");
 	if (!f || fread(&head, sizeof(head), 1, f) != 1 ||
 	    (memcmp(head.magic, "XZ3P0002", 8) &&
 	     memcmp(head.magic, "XZ3P0003", 8)) ||
@@ -9000,10 +9000,11 @@ static void zone_pack(u16 zone, u16 room)
 	}
 	g_room_in = 0;
 	data_path(path, sizeof(path), "zones/z%u.xz3", zone);
-	f = fopen(path, "rb");
+	f = io_fopen(path, "rb");
 	if (f)
 		fclose(f);
 	if (!f && g_pack_zone < 0) {
+		log_line("zone %u: no pack, the first map stays\n", zone);
 		g_pack_zone = zone;
 		return;
 	}

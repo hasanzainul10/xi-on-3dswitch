@@ -661,9 +661,17 @@ def main(argv=None):
     keep = alpha31 > 0
     print(f'{len(corners)} triangles lit, {int(keep.sum())} kept',
           flush=True)
-    mats_of = {}
+    # a texture is cut out only where most of its triangles are alpha
+    # tested: the game draws the others opaque, whatever its alpha says
+    mats_of, cutting, total = {}, {}, {}
     for t, m in zip(tex[keep], mat[keep]):
-        mats_of[int(t)] = mats_of.get(int(t), 0) | int(m)
+        t, m = int(t), int(m)
+        mats_of[t] = mats_of.get(t, 0) | (m & ~map_nds.ALPHA_TEST)
+        total[t] = total.get(t, 0) + 1
+        cutting[t] = cutting.get(t, 0) + (m & map_nds.ALPHA_TEST)
+    for t, n in cutting.items():
+        if n * 2 > total[t]:
+            mats_of[t] |= map_nds.ALPHA_TEST
     # the screen each texture covers, at SCALE pixels a yalm
     c = corners[keep]
     area = np.linalg.norm(np.cross(c[:, 1] - c[:, 0], c[:, 2] - c[:, 0]),

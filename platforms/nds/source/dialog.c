@@ -20,6 +20,7 @@
 #include "keys.h"
 #include "page.h"
 #include "reserve.h"
+#include "sguide.h"
 #include "sound.h"
 
 #define WHITE 0xFFFFFFFFu
@@ -215,14 +216,16 @@ void dialog_poll(struct xi_zone *z)
 		log_line("event %u from %08lx\n", z->event.id,
 			 (unsigned long)z->event.npc);
 		reserve_keep(false);
-		if (!talk_start(z, name_of(z->login->character),
-				z->self_index < XI_ENTITIES ?
-					z->entity[z->self_index].race :
-					0)) {
+		if (sguide_start(z)) {
+			g_tab_dirty = 1;
+		} else if (!talk_start(z, name_of(z->login->character),
+				       z->self_index < XI_ENTITIES ?
+					       z->entity[z->self_index].race :
+					       0)) {
 			log_line("event %u: no script\n", z->event.id);
 			xi_zone_event_reply(z, 0, 0);
 		}
-	} else if (ev_state() != EV_OFF) {
+	} else if (!sguide_shown() && ev_state() != EV_OFF) {
 		talk_run(z);
 	}
 	if (ev_state() == EV_ASK)
@@ -254,7 +257,7 @@ bool dialog_open(void)
 {
 	int s = ev_state();
 
-	return zone && s != EV_OFF && s != EV_RUN;
+	return zone && (sguide_shown() || (s != EV_OFF && s != EV_RUN));
 }
 
 bool dialog_reading(void)
@@ -334,6 +337,11 @@ uint32_t dialog_input(uint32_t down, int touch_x, int touch_y)
 
 	if (!dialog_open())
 		return down;
+	if (sguide_shown()) {
+		sguide_input(zone, down, touch_y);
+		g_tab_dirty = 1;
+		return down & KEY_START;
+	}
 	/* every frame, so a lit key goes dark when the stylus lifts */
 	if (dialog_typing()) {
 		type(down, touch_x, touch_y);
@@ -416,6 +424,10 @@ void dialog_draw(void)
 	char line[PAGE_COLS + 1];
 	int n, start;
 
+	if (sguide_shown()) {
+		sguide_draw(zone);
+		return;
+	}
 	if (dialog_typing()) {
 		keys_draw("answer", typed, "A sends  B answers nothing");
 		return;

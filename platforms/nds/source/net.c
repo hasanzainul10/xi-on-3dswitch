@@ -183,6 +183,37 @@ static void keep_link(void)
 	}
 }
 
+/*
+ * The server silent for over 2 s: a line a second with the link's state
+ * and the socket's errors, and one when it speaks again. It tells a lost
+ * link from a socket that stopped taking packets.
+ */
+static void watch_silence(void)
+{
+	static uint32_t received;
+	static uint64_t heard, said;
+	uint64_t now = xi_ms();
+
+	if (zone->received != received || !heard) {
+		if (heard && now - heard > 2000)
+			log_line("server back after %u ms\n",
+				 (unsigned int)(now - heard));
+		received = zone->received;
+		heard = said = now;
+		return;
+	}
+	if (now - heard < 2000 || now - said < 1000)
+		return;
+	said = now;
+	log_line("quiet %u ms: assoc %d, in %lu, read errors %lu (%d), ",
+		 (unsigned int)(now - heard), Wifi_AssocStatus(),
+		 (unsigned long)zone->received,
+		 (unsigned long)zone->recv_failed, zone->recv_error);
+	log_line("ours #%u, theirs #%u, unsent %lu in a row (%d)\n", zone->sent,
+		 zone->got, (unsigned long)zone->not_sent_in_a_row,
+		 zone->send_error);
+}
+
 bool net_poll(void)
 {
 	if (!zone || dead)
@@ -195,6 +226,7 @@ bool net_poll(void)
 		dead = true;
 		return false;
 	}
+	watch_silence();
 	return true;
 }
 

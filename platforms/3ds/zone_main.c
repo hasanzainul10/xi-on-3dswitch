@@ -101,9 +101,9 @@
 #ifdef XI_LOCAL_SERVER
 /*
  * The offline server (net/local.h) shares the heap. With its code (about
- * 21 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
+ * 27 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
  */
-u32 __ctru_heap_size = 68u << 20;
+u32 __ctru_heap_size = 62u << 20;
 u32 __ctru_linear_heap_size = 32u << 20;
 #else
 u32 __ctru_heap_size = 20u << 20;

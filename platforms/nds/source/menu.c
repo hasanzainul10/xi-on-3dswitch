@@ -909,10 +909,17 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	c = cursor();
 	if (squares() && *c >= squares())
 		*c = 0;
-	/* the inventory's bags, by Left, Right or its title touched */
+	/* Right: the item's actions. Left or the title: the bags. */
+	if (open && page == PAGE_ITEMS && z && down & KEY_RIGHT && *c < n) {
+		bags_act(z, ids[*c],
+			 g_target >= 0 && target_in_party(z, g_target) ?
+				 g_target :
+				 -1);
+		sound_play(SOUND_CONFIRM);
+		return down & ~mine;
+	}
 	if (open && page == PAGE_ITEMS && z &&
-	    (down & (KEY_LEFT | KEY_RIGHT) ||
-	     (down & KEY_TOUCH && touch_y / 8 == TAB_Y))) {
+	    (down & KEY_LEFT || (down & KEY_TOUCH && touch_y / 8 == TAB_Y))) {
 		bags_open(z, *c);
 		sound_play(SOUND_CONFIRM);
 		return down & ~mine;
@@ -1020,7 +1027,7 @@ static const char *keys_of(void)
 	if (page == PAGE_MORE || page == PAGE_JOBS || page == PAGE_JOB_LIST)
 		return "A choose  B back";
 	if (page == PAGE_ITEMS)
-		return "A use or wear  Y on target  Right bags  B back";
+		return "A use or wear  Y on target  Right actions  Left bags";
 	if (page == PAGE_ACTIONS)
 		return "A do  L/R+key bind  B back";
 	if (page == PAGE_WORN || page == PAGE_OPTIONS)

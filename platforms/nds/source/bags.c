@@ -4,6 +4,7 @@
 
 #include <nds.h>
 
+#include "craft.h"
 #include "describe.h"
 #include "../../3ds/items.h"
 #include "bags.h"
@@ -45,6 +46,11 @@ static u16 chosen_id;
 static u8 dest[XI_BAGS];
 static int ndest, act_at, act_top, last_dest = 1;
 static u32 count;
+/* opened from the Items page: it adds using and sorting, and B leaves */
+static bool direct;
+static int use_target;
+
+enum act_kind { ACT_USE, ACT_TARGET, ACT_MOVE, ACT_DROP, ACT_SORT };
 
 /* whether bag b is ours and the server lets us into it from here */
 static bool reachable(int b)
@@ -111,21 +117,60 @@ static bool takes(int b)
 	return gear_slots(chosen_id, &races, &level, &jobs) != 0;
 }
 
-static void act_open(void)
+static bool is_gear(u16 id)
+{
+	u16 races, level;
+	u32 jobs;
+
+	/* 513 to 515 are the linkshell and its pearls, worn like gear */
+	return (id >= 513 && id <= 515) ||
+	       gear_slots(id, &races, &level, &jobs) != 0;
+}
+
+/* what row k of the actions does; *to is the bag of a move */
+static enum act_kind act_at_row(int k, int *to)
+{
+	if (direct) {
+		if (!k--)
+			return ACT_USE;
+		if (use_target >= 0 && !is_gear(chosen_id) && !k--)
+			return ACT_TARGET;
+	}
+	if (!held_fast(chosen)) {
+		if (k < ndest) {
+			*to = dest[k];
+			return ACT_MOVE;
+		}
+		if (k == ndest)
+			return ACT_DROP;
+	}
+	return ACT_SORT;
+}
+
+static int act_rows(void)
+{
+	int n = held_fast(chosen) ? 0 : ndest + 1;
+
+	if (direct)
+		n += 2 + (use_target >= 0 && !is_gear(chosen_id));
+	return n;
+}
+
+static void act_open(int slot)
 {
 	int b;
 
-	chosen = slots[at];
+	chosen = slot;
 	chosen_id = zone->bag[bag][chosen].id;
 	ndest = 0;
 	act_at = act_top = 0;
 	for (b = 0; b < XI_BAGS; b++)
 		if (b != bag && reachable(b)) {
-			if (b == last_dest)
+			if (b == last_dest && !direct)
 				act_at = ndest;
 			dest[ndest++] = (u8)b;
 		}
-	list_move(0, ndest + 1, PAGE_ROWS, &act_at, &act_top);
+	list_move(0, act_rows(), PAGE_ROWS, &act_at, &act_top);
 	view = ACTIONS;
 }
 
@@ -144,10 +189,40 @@ void bags_open(struct xi_zone *z, int row)
 {
 	zone = z;
 	view = LIST;
+	direct = false;
 	bag = INVENTORY;
 	at = row;
 	top = 0;
 	list();
+}
+
+void bags_act(struct xi_zone *z, int slot, int target)
+{
+	zone = z;
+	direct = true;
+	use_target = target;
+	bag = INVENTORY;
+	at = top = 0;
+	list();
+	act_open(slot);
+}
+
+/* back from an action or its question */
+static void leave(void)
+{
+	view = direct ? SHUT : LIST;
+}
+
+/* the item used on us or the target, or worn, as A and Y do on Items */
+static void use_item(bool on_target)
+{
+	view = SHUT;
+	if (!on_target && item_wear(zone, chosen))
+		return;
+	if (!on_target && craft_crystal(chosen_id))
+		craft_open(zone, chosen);
+	else
+		item_on(zone, chosen, on_target ? use_target : -1);
 }
 
 bool bags_shown(void)
@@ -163,21 +238,34 @@ void bags_close(void)
 static void act(int k)
 {
 	const struct xi_item *it = &zone->bag[bag][chosen];
+	int to = 0;
 
-	if (held_fast(chosen))
-		return;
-	if (k == ndest) {
+	switch (act_at_row(k, &to)) {
+	case ACT_USE:
+		use_item(false);
+		break;
+	case ACT_TARGET:
+		use_item(true);
+		break;
+	case ACT_DROP:
 		count = it->count;
 		view = DROP;
-		return;
+		break;
+	case ACT_SORT:
+		xi_zone_sort(zone, bag);
+		log_line("sort bag %d\n", bag);
+		leave();
+		break;
+	case ACT_MOVE:
+		if (!takes(to))
+			break;
+		last_dest = to;
+		xi_zone_move(zone, it->count, (u8)bag, (u8)chosen, (u8)to,
+			     XI_ANY_SLOT);
+		log_line("move bag %d slot %d to bag %d\n", bag, chosen, to);
+		leave();
+		break;
 	}
-	if (!takes(dest[k]))
-		return;
-	last_dest = dest[k];
-	xi_zone_move(zone, it->count, (u8)bag, (u8)chosen, dest[k],
-		     XI_ANY_SLOT);
-	log_line("move bag %d slot %d to bag %d\n", bag, chosen, dest[k]);
-	view = LIST;
 }
 
 static void drop_input(u32 down)
@@ -195,7 +283,7 @@ static void drop_input(u32 down)
 		log_line("drop %lu of %u from bag %d slot %d\n",
 			 (unsigned long)count, it->id, bag, chosen);
 		sound_play(SOUND_CONFIRM);
-		view = LIST;
+		leave();
 	} else if (down & KEY_B) {
 		sound_play(SOUND_CANCEL);
 		view = ACTIONS;
@@ -228,15 +316,17 @@ void bags_input(struct xi_zone *z, uint32_t down, int touch_y)
 	}
 	list();
 	/* the item went, so its page does too */
-	if (view != LIST && zone->bag[bag][chosen].id != chosen_id)
-		view = LIST;
+	if (view != LIST && zone->bag[bag][chosen].id != chosen_id) {
+		leave();
+		return;
+	}
 	if (view == DROP) {
 		drop_input(down);
 		return;
 	}
 	if (down & KEY_B) {
 		sound_play(SOUND_CANCEL);
-		view = view == ACTIONS ? LIST : SHUT;
+		view = view == ACTIONS && !direct ? LIST : SHUT;
 		return;
 	}
 	if (view == LIST) {
@@ -258,7 +348,7 @@ void bags_input(struct xi_zone *z, uint32_t down, int touch_y)
 	}
 	c = view == LIST ? &at : &act_at;
 	first = view == LIST ? &top : &act_top;
-	n = view == LIST ? nslots : ndest + 1;
+	n = view == LIST ? nslots : act_rows();
 	choose = down & KEY_A;
 	if (down & KEY_TOUCH)
 		choose = touched(touch_y, n, c, *first);
@@ -270,7 +360,7 @@ void bags_input(struct xi_zone *z, uint32_t down, int touch_y)
 		return;
 	sound_play(SOUND_CONFIRM);
 	if (view == LIST)
-		act_open();
+		act_open(slots[at]);
 	else
 		act(*c);
 }
@@ -286,15 +376,36 @@ static void item_row(int k, struct row *r)
 	r->colour = held_fast(slots[k]) ? WORN : WHITE;
 }
 
+static const char *use_name(void)
+{
+	if (is_gear(chosen_id))
+		return held_fast(chosen) ? "Take off" : "Wear";
+	return craft_crystal(chosen_id) ? "Synthesise" : "Use";
+}
+
 static void act_row(int k, struct row *r)
 {
-	if (k == ndest) {
+	int to = 0;
+
+	switch (act_at_row(k, &to)) {
+	case ACT_USE:
+		snprintf(r->left, sizeof(r->left), "%s", use_name());
+		break;
+	case ACT_TARGET:
+		snprintf(r->left, sizeof(r->left), "Use on target");
+		break;
+	case ACT_DROP:
 		snprintf(r->left, sizeof(r->left), "Throw away");
-		return;
+		break;
+	case ACT_SORT:
+		snprintf(r->left, sizeof(r->left), "Sort items");
+		break;
+	case ACT_MOVE:
+		snprintf(r->left, sizeof(r->left), "To %s", bag_name[to]);
+		snprintf(r->right, sizeof(r->right), "%d free", bag_free(to));
+		r->colour = takes(to) ? WHITE : GREY;
+		break;
 	}
-	snprintf(r->left, sizeof(r->left), "To %s", bag_name[dest[k]]);
-	snprintf(r->right, sizeof(r->right), "%d free", bag_free(dest[k]));
-	r->colour = takes(dest[k]) ? WHITE : GREY;
 }
 
 static void draw_drop(void)
@@ -317,8 +428,11 @@ void bags_draw(struct xi_zone *z)
 	if (!zone || view == SHUT)
 		return;
 	list();
-	if (view != LIST && zone->bag[bag][chosen].id != chosen_id)
-		view = LIST;
+	if (view != LIST && zone->bag[bag][chosen].id != chosen_id) {
+		leave();
+		if (view == SHUT)
+			return;
+	}
 	if (view == LIST) {
 		snprintf(corner, sizeof(corner), "%d/%d", nslots, room(bag));
 		if (nslots)
@@ -328,11 +442,11 @@ void bags_draw(struct xi_zone *z)
 			  "A move or drop  Y sort  Left/Right bag  B back");
 	} else if (view == ACTIONS) {
 		snprintf(title, sizeof(title), "%s", item_name(chosen_id));
-		if (held_fast(chosen))
+		if (!act_rows())
 			page_list(title, "", 0, 0, 0, act_row,
 				  "Worn: take it off first.", "B back");
 		else
-			page_list(title, "", ndest + 1, act_at, act_top,
+			page_list(title, "", act_rows(), act_at, act_top,
 				  act_row, NULL, "A choose  B back");
 	} else {
 		draw_drop();

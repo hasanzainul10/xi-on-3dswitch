@@ -13,7 +13,9 @@
 #include "../../3ds/names.h"
 #include "data.h"
 #include "logs.h"
+#include "guide.h"
 #include "page.h"
+#include "records.h"
 #include "sound.h"
 
 #define WHITE 0xFFFFFFFFu
@@ -86,6 +88,8 @@ static int nheld;
 static struct far_names texts;
 /* the row's text, and how far down it is read */
 static const char *body;
+/* Chronicle's guide of the row, when it is what body shows */
+static char *guide;
 static int skip, lines, fit;
 
 static void open_text_file(int file)
@@ -283,7 +287,8 @@ static void drop_unnamed(void)
 
 static int choices(void)
 {
-	return kind == LOG_QUESTS ? QUEST_AREAS : MISSION_KINDS;
+	/* the quests' last choice is the Records of Eminence */
+	return kind == LOG_QUESTS ? QUEST_AREAS + 1 : MISSION_KINDS;
 }
 
 static void show_rows(void)
@@ -340,14 +345,42 @@ bool logs_shown(void)
 	return view != SHUT;
 }
 
+static void drop_guide(void);
+
 void logs_close(void)
 {
+	drop_guide();
 	free_rows();
 	view = SHUT;
 }
 
+static void show_guide(void)
+{
+	const struct log_row *r = &row_list[at];
+	int head = count_lines(name_of(r));
+
+	guide = guide_text(kind == LOG_QUESTS, name_of(r));
+	if (!guide) {
+		chat_line(0, "No guide for this one on the card.");
+		return;
+	}
+	body = guide;
+	fit = TEXT_ROWS - (head > HEAD_ROWS ? HEAD_ROWS : head);
+	lines = count_lines(body);
+	skip = 0;
+	view = TEXT;
+}
+
+static void drop_guide(void)
+{
+	free(guide);
+	guide = NULL;
+	guide_close();
+}
+
 static void back(void)
 {
+	drop_guide();
 	if (view == TEXT)
 		view = ROWS;
 	else if (view == ROWS && kind != LOG_KEY_ITEMS) {
@@ -414,6 +447,12 @@ void logs_input(struct xi_zone *z, uint32_t down, int touch_y)
 	c = view == CHOOSE ? &choose_at[kind] : &at;
 	first = view == CHOOSE ? &choose_top[kind] : &top;
 	n = view == CHOOSE ? choices() : nrows;
+	if (view == ROWS && kind != LOG_KEY_ITEMS && nrows && at < nrows &&
+	    down & KEY_Y) {
+		sound_play(SOUND_CONFIRM);
+		show_guide();
+		return;
+	}
 	chosen = down & KEY_A;
 	if (down & KEY_TOUCH)
 		chosen = touched(touch_y, n, c, *first);
@@ -425,7 +464,10 @@ void logs_input(struct xi_zone *z, uint32_t down, int touch_y)
 	if (!chosen || *c >= n || (view == ROWS && kind == LOG_KEY_ITEMS))
 		return;
 	sound_play(SOUND_CONFIRM);
-	if (view == CHOOSE)
+	if (view == CHOOSE && kind == LOG_QUESTS && *c == QUEST_AREAS) {
+		logs_close();
+		records_open(zone, RECORDS_ROE);
+	} else if (view == CHOOSE)
 		show_rows();
 	else
 		show_text();
@@ -435,6 +477,10 @@ static void choose_row(int k, struct row *r)
 {
 	if (kind == LOG_MISSIONS) {
 		snprintf(r->left, sizeof(r->left), "%s", mission_kind[k]);
+		return;
+	}
+	if (k == QUEST_AREAS) {
+		snprintf(r->left, sizeof(r->left), "Records of Eminence");
 		return;
 	}
 	snprintf(r->left, sizeof(r->left), "%s", quest_area[k]);
@@ -475,8 +521,9 @@ void logs_draw(struct xi_zone *z)
 	else if (view == ROWS)
 		page_list(title, NULL, nrows, at, top, log_row,
 			  zone->logs ? "None" : "Not sent yet",
-			  kind == LOG_KEY_ITEMS ? "B back  X close" :
-						  "A read  B back  X close");
+			  kind == LOG_KEY_ITEMS ?
+				  "B back  X close" :
+				  "A read  Y guide  B back  X close");
 	else if (view == TEXT)
 		draw_text();
 }

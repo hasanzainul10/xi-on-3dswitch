@@ -208,8 +208,9 @@ listed under Current. On an objective's page A sets it or claims its
 reward and Y takes it off. L and R page a list. The page reads
 `chronicle_roe.bin`, which `tools/chronicle3ds.py` writes. The file is
 too big to load, so only the categories and each objective's conditions
-are held, about 27 KB while the page is open. The card build does not copy
-the file yet.
+are held, about 27 KB while the page is open. The card build copies the
+file when `build_all_nds.py` is given `--chronicle` (a Chronicle checkout).
+Quests also lists the page, as its last choice.
 
 **Unity** (More's Unity) has our Unity, its rankings, turning its chat on
 or off, and the list of its members, which is the Search page.

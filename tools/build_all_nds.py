@@ -3,6 +3,7 @@
   py -3.12 tools/build_all_nds.py <game folder> --dumps <folder>
       --navs <folder> --tables <folder> --npcs <npc_list.sql>
       --image <FFXiMain> --out <folder> [--room-dumps <folder>]
+      [--chronicle <folder>]
       [--zone N ...] [--jobs N] [--again] [--only STEP ...]
 
 Maps, rooms, NPCs, collision and zone lines. For each zone it runs, as
@@ -50,6 +51,7 @@ import concurrent.futures
 import glob
 import html
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -78,6 +80,10 @@ def zone_names(path):
 # logs), and a file each makes
 TEXT = (('items3ds', 'equip.bin'), ('skills3ds', 'spells.bin'),
         ('messages3ds', 'sysmes.bin'), ('quests3ds', 'titles.bin'))
+# what the DS reads of the Chronicle converter's files: the Records of
+# Eminence and the quest and mission guides
+GUIDE_FILES = ('chronicle_roe.bin', 'chronicle.bin', 'chronicle_pages.bin',
+               'chronicle_short.bin')
 # LandSandBoat's zone types drawn coarser, as they are large: fields
 # and dungeons
 COARSE = (2, 4)
@@ -227,7 +233,17 @@ def shared(args):
     steps.append(('mogrooms',
                   tool('mogroom_nds.py', dumps, data, '--out', data),
                   lambda: rooms_made(dumps, data)))
+    # the converter writes more files than the DS reads: keep them apart
+    made = os.path.join(args.out, 'chronicle', 'chronicle_roe.bin')
+    if args.chronicle:
+        steps.append(('chronicle', tool('chronicle3ds.py', args.chronicle,
+                                        '--out', os.path.dirname(made)),
+                      lambda: os.path.exists(made)))
     failed = [once(args, *step) for step in steps]
+    for name in GUIDE_FILES:
+        src = os.path.join(os.path.dirname(made), name)
+        if os.path.exists(src):
+            shutil.copyfile(src, os.path.join(data, name))
     return [log for log in failed if log]
 
 
@@ -300,6 +316,8 @@ def parse_args(argv=None):
     p.add_argument('--out', required=True)
     p.add_argument('--room-dumps',
                    help="the Mog House rooms' dumps, --dumps without it")
+    p.add_argument('--chronicle',
+                   help='a Chronicle checkout, for the Records of Eminence')
     p.add_argument('--zone', type=int, action='append', default=[])
     # a big field's map takes several GB a worker: one zone at a time,
     # half the cores, keeps it in memory

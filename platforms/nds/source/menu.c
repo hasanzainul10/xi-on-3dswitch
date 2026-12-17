@@ -31,6 +31,7 @@
 #define GREY 0x9090A0FFu
 #define WORN 0xA0D8FFFFu
 #define GOLD 0xFFD870FFu
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 /* the first page's grid: two squares across, each this many characters */
 #define GRID_W (PAGE_COLS / 2)
 #define GRID_H 3
@@ -168,6 +169,8 @@ static int at[PAGES], top[PAGES];
 static int kind_at[2][MAGIC_KINDS], kind_top[2][MAGIC_KINDS];
 /* the page's rows: spells, abilities, kinds or inventory slots */
 static u16 ids[1024];
+static int stat_sec;
+static int stat_rows(void);
 static int n;
 static struct xi_zone *zone;
 
@@ -265,6 +268,9 @@ static void count(void)
 	if (!zone)
 		return;
 	switch (page) {
+	case PAGE_STATUS:
+		n = stat_sec ? stat_rows() : 0;
+		break;
 	case PAGE_MAGIC:
 		n = known_magic(zone, kind, ids);
 		break;
@@ -392,11 +398,139 @@ static void job_list_row(int k, struct row *r)
 		r->colour = GREY;
 }
 
+/*
+ * Status past our profile: the skills, as the game numbers them, and our
+ * effects. Left and Right change the section. A skill is a word in the
+ * server's skill block (0x080 for combat and magic, 0x0E0 for crafts).
+ */
+enum {
+	STAT_PROFILE,
+	STAT_COMBAT,
+	STAT_MAGIC,
+	STAT_CRAFT,
+	STAT_EFFECTS,
+	STAT_SECTIONS
+};
+#define FIRST_MAGIC 32
+#define FIRST_CRAFT 48
+static const char *const stat_title[STAT_SECTIONS] = {
+	"Status", "Combat Skills", "Magic Skills", "Craft Skills", "Effects",
+};
+static const char *const craft_rank[] = {
+	"Amateur",    "Recruit",   "Initiate", "Novice", "Apprentice",
+	"Journeyman", "Craftsman", "Artisan",  "Adept",	 "Veteran",
+	"Expert",     "Authority", "Luminary", "Master",
+};
+static const struct {
+	uint8_t id;
+	const char *name;
+} skill[] = {
+	{ 1, "Hand-to-Hand" },
+	{ 2, "Dagger" },
+	{ 3, "Sword" },
+	{ 4, "Great Sword" },
+	{ 5, "Axe" },
+	{ 6, "Great Axe" },
+	{ 7, "Scythe" },
+	{ 8, "Polearm" },
+	{ 9, "Katana" },
+	{ 10, "Great Katana" },
+	{ 11, "Club" },
+	{ 12, "Staff" },
+	{ 22, "Automaton Melee" },
+	{ 23, "Automaton Archery" },
+	{ 24, "Automaton Magic" },
+	{ 25, "Archery" },
+	{ 26, "Marksmanship" },
+	{ 27, "Throwing" },
+	{ 28, "Guard" },
+	{ 29, "Evasion" },
+	{ 30, "Shield" },
+	{ 31, "Parrying" },
+	{ 32, "Divine Magic" },
+	{ 33, "Healing Magic" },
+	{ 34, "Enhancing Magic" },
+	{ 35, "Enfeebling Magic" },
+	{ 36, "Elemental Magic" },
+	{ 37, "Dark Magic" },
+	{ 38, "Summoning Magic" },
+	{ 39, "Ninjutsu" },
+	{ 40, "Singing" },
+	{ 41, "String Instrument" },
+	{ 42, "Wind Instrument" },
+	{ 43, "Blue Magic" },
+	{ 44, "Geomancy" },
+	{ 45, "Handbell" },
+	{ 48, "Fishing" },
+	{ 49, "Woodworking" },
+	{ 50, "Smithing" },
+	{ 51, "Goldsmithing" },
+	{ 52, "Clothcraft" },
+	{ 53, "Leathercraft" },
+	{ 54, "Bonecraft" },
+	{ 55, "Alchemy" },
+	{ 56, "Cooking" },
+	{ 57, "Synergy" },
+};
+#define SKILLS ((int)ARRAY_SIZE(skill))
+
+/* fills ids with the section's rows (a skill's place, or an effect) */
+static int stat_rows(void)
+{
+	int i, m = 0;
+
+	if (stat_sec == STAT_EFFECTS) {
+		for (i = 0; i < XI_EFFECTS && m < 1024; i++)
+			if (zone->effects[i] && zone->effects[i] != 0xFF)
+				ids[m++] = zone->effects[i];
+		return m;
+	}
+	for (i = 0; i < SKILLS; i++) {
+		int id = skill[i].id;
+
+		if ((stat_sec == STAT_COMBAT && id < FIRST_MAGIC) ||
+		    (stat_sec == STAT_MAGIC && id >= FIRST_MAGIC &&
+		     id < FIRST_CRAFT) ||
+		    (stat_sec == STAT_CRAFT && id >= FIRST_CRAFT))
+			ids[m++] = (u16)i;
+	}
+	return m;
+}
+
+static void stat_row(int k, struct row *r)
+{
+	unsigned int w;
+	int id, at;
+
+	if (stat_sec == STAT_EFFECTS) {
+		snprintf(r->left, sizeof(r->left), "%s",
+			 name_in(&g_statuses, ids[k]));
+		return;
+	}
+	id = skill[ids[k]].id;
+	at = id >= FIRST_CRAFT ? 0xE0 + 2 * (id - FIRST_CRAFT) : 0x80 + 2 * id;
+	w = zone->skills[at] | zone->skills[at + 1] << 8;
+	snprintf(r->left, sizeof(r->left), "%s", skill[ids[k]].name);
+	if (id >= FIRST_CRAFT && (w & 31) < 14)
+		snprintf(r->right, sizeof(r->right), "%u %s", w >> 5 & 0x3FF,
+			 craft_rank[w & 31]);
+	else if (id >= FIRST_CRAFT)
+		snprintf(r->right, sizeof(r->right), "%u", w >> 5 & 0x3FF);
+	else
+		snprintf(r->right, sizeof(r->right), "%u%s", w & 0x7FFF,
+			 w & 0x8000 ? " capped" : "");
+	if (!w)
+		r->colour = GREY;
+}
+
 static void menu_row(int k, struct row *r)
 {
 	const struct xi_item *it;
 
 	switch (page) {
+	case PAGE_STATUS:
+		stat_row(k, r);
+		return;
 	case PAGE_OPTIONS:
 		if (topic == TOPIC_NONE) {
 			snprintf(r->left, sizeof(r->left), "%s",
@@ -521,6 +655,8 @@ static void action_line(int k, char *name, size_t nsize, char *line,
 
 static void enter(int to)
 {
+	if (to == PAGE_STATUS)
+		stat_sec = 0;
 	page = to;
 	kind = -1;
 	count();
@@ -625,6 +761,8 @@ static void use(int action, u16 id, bool on_us)
 /* the row k chosen: with A on_us is false, with Y true */
 static void choose(int k, bool on_us)
 {
+	if (page == PAGE_STATUS)
+		return;
 	if (page == PAGE_TOP) {
 		if (k == SQUARE_TRADE) {
 			if (zone)
@@ -963,6 +1101,15 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		return down & ~mine;
 	}
 	k = *c;
+	if (page == PAGE_STATUS && down & (KEY_LEFT | KEY_RIGHT)) {
+		stat_sec = (stat_sec + STAT_SECTIONS +
+			    (down & KEY_RIGHT ? 1 : -1)) %
+			   STAT_SECTIONS;
+		at[PAGE_STATUS] = top[PAGE_STATUS] = 0;
+		count();
+		sound_play(SOUND_MOVE);
+		return down & ~mine;
+	}
 	if (squares())
 		square_move(down, c);
 	else
@@ -997,8 +1144,15 @@ static void draw_status(void)
 
 	snprintf(v, sizeof(v), "%s%u/%s%u", job_name(s->job), s->level,
 		 job_name(s->sub_job), s->sub_level);
+	if (stat_sec) {
+		count();
+		page_list(stat_title[stat_sec], v, n, at[PAGE_STATUS],
+			  top[PAGE_STATUS], menu_row, "None.",
+			  "Left/Right section  B back");
+		return;
+	}
 	page_list("Status", s->level ? v : "", 0, 0, 0, menu_row, NULL,
-		  "B back");
+		  "Right skills and effects  B back");
 	snprintf(v, sizeof(v), "%lu/%ld", (unsigned long)zone->hp,
 		 (long)s->hp_max);
 	stat_line(TAB_Y + 2, 1, "HP", v);

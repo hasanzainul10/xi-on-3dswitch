@@ -568,6 +568,17 @@ void battle_poll(struct xi_zone *z)
 	recasts_came(z);
 }
 
+/* The entity we fight, when we have cycled off it; -1 otherwise. */
+static int fought_elsewhere(const struct xi_zone *z)
+{
+	int i;
+
+	for (i = 0; g_engaged && i < XI_ENTITIES; i++)
+		if (z->entity[i].id == g_fought && target_ok(z, i))
+			return i == g_target ? -1 : i;
+	return -1;
+}
+
 int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		 uint32_t up)
 {
@@ -597,9 +608,15 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (held & lr)
 		return 0;
 	if (down & KEY_B && g_target >= 0) {
-		if (g_engaged)
-			target_fight(z, z->pos, facing(z), 0);
-		g_target = -1;
+		int foe = fought_elsewhere(z);
+
+		if (foe >= 0) {
+			g_target = foe;
+		} else {
+			if (g_engaged)
+				target_fight(z, z->pos, facing(z), 0);
+			g_target = -1;
+		}
 	}
 	if (down & KEY_A) {
 		if (g_target < 0)

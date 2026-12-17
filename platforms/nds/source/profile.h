@@ -5,8 +5,8 @@
  * account's list). They are kept in the data folder's profiles.txt, one
  * profile a line: name|server|character|user|password. The password is
  * last so it may hold a "|", and it is empty when the player chose not
- * to keep it. With no profiles.txt, login.txt's four lines (server,
- * user, password, character) are the first profile.
+ * to keep it. With none in profiles.txt, login.txt's four lines
+ * (server, user, password, character) are the first profile.
  */
 #ifndef XINDS_PROFILE_H
 #define XINDS_PROFILE_H

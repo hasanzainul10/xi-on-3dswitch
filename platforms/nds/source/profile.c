@@ -72,9 +72,7 @@ int profiles_load(struct profile *p, int most)
 
 	profiles_path(path, sizeof(path));
 	f = fopen(path, "r");
-	if (!f)
-		return most > 0 ? from_login(p) : 0;
-	while (n < most && fgets(text, sizeof(text), f)) {
+	while (f && n < most && fgets(text, sizeof(text), f)) {
 		char *at = text, *name, *server, *character, *user;
 
 		text[strcspn(text, "\r\n")] = 0;
@@ -94,7 +92,11 @@ int profiles_load(struct profile *p, int most)
 		p[n].character = atoi(character);
 		n++;
 	}
-	fclose(f);
+	if (f)
+		fclose(f);
+	/* an empty profiles.txt (melonDS's folder sync makes one) is none */
+	if (!n && most > 0)
+		n = from_login(p);
 	return n;
 }
 

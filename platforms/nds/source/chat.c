@@ -5,6 +5,7 @@
 #include <nds.h>
 
 #include "../../3ds/chatlog.h"
+#include "../../3ds/event.h"
 #include "../../3ds/target.h"
 #include "camera.h"
 #include "chat.h"
@@ -45,10 +46,13 @@ void chat_log(u8 kind, const char *line)
 		hist_add(3, line, c);
 }
 
-/* as chat_log, and the game's own words are put on the top band too */
+/*
+ * as chat_log, and the game's own words are put on the top band too,
+ * except an event's line that its own box already shows
+ */
 void chat_line(u8 kind, const char *line)
 {
-	if (kind == 0 && !from_players)
+	if (kind == 0 && !from_players && ev_state() != EV_TEXT)
 		hud_say("", line);
 	chat_log(kind, line);
 }

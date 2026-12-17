@@ -19,6 +19,8 @@ void cutscene_reset(void);
 void cutscene_poll(struct xi_zone *z, float dt);
 /* An event runs, so we stay where it has us. */
 bool cutscene_running(void);
+/* The event has a scene: a camera path, or another area's map. */
+bool cutscene_filmed(void);
 /* How faded the 3D screen is: below 0 to black, above 0 to white, to 16. */
 int cutscene_fade(void);
 /* The event hides actor id. */

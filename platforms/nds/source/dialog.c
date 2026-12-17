@@ -242,7 +242,7 @@ void dialog_poll(struct xi_zone *z)
 		g_tab_dirty = 1;
 	}
 	talks(z);
-	hud_subtitle(cutscene_running());
+	hud_subtitle(cutscene_filmed());
 	if (ev_state() == EV_TEXT)
 		hud_event(ev_speaker() ? ev_name_of(ev_speaker()) : "",
 			  ev_text(), skip);
@@ -308,8 +308,8 @@ static uint32_t auto_advance(uint32_t down)
 	static char shown[400];
 	static int shown_skip;
 	static uint64_t since;
-	enum dialog_type type = cutscene_running() ? DIALOG_CUTSCENE :
-						     DIALOG_EVENT;
+	enum dialog_type type = cutscene_filmed() ? DIALOG_CUTSCENE :
+						    DIALOG_EVENT;
 	int seconds = dialogopt_auto(type);
 	uint64_t now = xi_ms();
 

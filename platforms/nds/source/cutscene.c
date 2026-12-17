@@ -69,6 +69,8 @@ static uint32_t self_changes, self_moves;
 static uint32_t hidden[HIDDEN], shown[HIDDEN];
 static int nhidden, nshown;
 static bool running;
+/* the running event has moved the camera, so it is a scene, not a talk */
+static bool filmed;
 
 static int find_mark(uint32_t id);
 
@@ -106,6 +108,11 @@ bool cutscene_running(void)
 	return running;
 }
 
+bool cutscene_filmed(void)
+{
+	return running && (filmed || scene_zone);
+}
+
 static void camera_done(void)
 {
 	paths = NULL;
@@ -118,7 +125,7 @@ void cutscene_reset(void)
 {
 	camera_done();
 	nfades = nsounds = nmarked = nhidden = nshown = 0;
-	self_marked = running = false;
+	self_marked = running = filmed = false;
 	scene_zone = 0;
 	scene_missing = -1;
 	fade_from = fade_end = fade_now = 128;
@@ -240,6 +247,7 @@ static void start(int n, const char name[4])
 		file_data = data;
 		paths = data + first;
 		npaths = np;
+		filmed = true;
 		path_ticks = ticks;
 		path_time = 0;
 		memcpy(path_name, name, 4);
@@ -691,6 +699,8 @@ void cutscene_poll(struct xi_zone *z, float dt)
 	if (dt > 0.1f)
 		dt = 0.1f;
 	running = ev_state() != EV_OFF;
+	if (!running)
+		filmed = false;
 	scene_area(z);
 	while (ev_cutscene(&n, name))
 		start(n, name);

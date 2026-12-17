@@ -21,6 +21,7 @@
 #include "page.h"
 #include "reserve.h"
 #include "sguide.h"
+#include "shop.h"
 #include "sound.h"
 
 #define WHITE 0xFFFFFFFFu
@@ -246,7 +247,8 @@ void dialog_poll(struct xi_zone *z)
 	}
 	talks(z);
 	hud_subtitle(cutscene_filmed());
-	if (ev_state() == EV_TEXT)
+	/* a shop's list owns the band, to describe the item under the cursor */
+	if (ev_state() == EV_TEXT && !shop_open())
 		hud_event(ev_speaker() ? ev_name_of(ev_speaker()) : "",
 			  ev_text(), skip);
 	else

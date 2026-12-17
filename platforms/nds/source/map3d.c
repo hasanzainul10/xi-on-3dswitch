@@ -1048,11 +1048,21 @@ static void gather(int c, const uint64_t mask[2])
 	}
 }
 
+/* Pixels the view is moved up, for the photo's strips. */
+static int shift_px;
+
+void map3d_shift(int px)
+{
+	shift_px = px;
+}
+
 /* Sets the camera's lens: what is NEAR to FAR from it, in yalms. */
 static void project(void)
 {
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
+	if (shift_px)
+		glTranslatef32(0, shift_px * 2 * 4096 / SCREEN_HEIGHT, 0);
 	gluPerspectivef32(view_angle, inttof32(SCREEN_WIDTH) / SCREEN_HEIGHT,
 			  inttof32(NEAR) / 16, inttof32(FAR) / 16);
 	glMatrixMode(GL_MODELVIEW);

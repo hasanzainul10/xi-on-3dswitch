@@ -412,6 +412,11 @@ static void stand(const struct play *p, const struct cell *cell)
 	map3d_sprite(&s);
 }
 
+void fx_refresh(void)
+{
+	cells_dirty = (1 << NPC_FX_CELLS) - 1;
+}
+
 void fx_vblank(void)
 {
 	int k;

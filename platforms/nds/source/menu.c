@@ -22,6 +22,7 @@
 #include "macro.h"
 #include "nametag.h"
 #include "page.h"
+#include "photo.h"
 #include "records.h"
 #include "shop.h"
 #include "sound.h"
@@ -112,6 +113,7 @@ enum {
 	MORE_FISH,
 	MORE_ROE,
 	MORE_UNITY,
+	MORE_PHOTO,
 	/* these only in our own Mog House */
 	MORE_DBOX,
 	MORE_JOB,
@@ -119,9 +121,10 @@ enum {
 	MORES
 };
 static const char *const more_name[MORES] = {
-	"Quests",  "Missions",	"Key Items",	"Options",    "Party",
-	"Search",  "Linkshell", "Bazaar",	"Synthesis",  "Fish",
-	"Records", "Unity",	"Delivery Box", "Change Job", "Visitors",
+	"Quests",    "Missions",     "Key Items",  "Options",
+	"Party",     "Search",	     "Linkshell",  "Bazaar",
+	"Synthesis", "Fish",	     "Records",	   "Unity",
+	"Photo",     "Delivery Box", "Change Job", "Visitors",
 };
 /* the jobs, from 1 */
 #define JOBS 22
@@ -788,8 +791,11 @@ static void choose(int k, bool on_us)
 		if (k == MORE_OPTIONS) {
 			topic = TOPIC_NONE;
 			enter(PAGE_OPTIONS);
-		}
-		else if (k == MORE_JOB)
+		} else if (k == MORE_PHOTO) {
+			open = false;
+			page = PAGE_TOP;
+			photo_enter();
+		} else if (k == MORE_JOB)
 			enter(PAGE_JOBS);
 		else if (zone && k == MORE_VISITORS)
 			xi_zone_mog_open(zone, !zone->mog_open);

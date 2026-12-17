@@ -1025,6 +1025,11 @@ void npc_draw(int x, int y, int zoom, bool remask)
 	fresh = true;
 }
 
+void npc_refresh(void)
+{
+	tex_dirty = (1 << SHOWN) - 1;
+}
+
 void npc_vblank(void)
 {
 	bool three_d = map_is_3d();

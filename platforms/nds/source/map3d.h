@@ -92,6 +92,9 @@ bool map3d_camera_moved(void);
  */
 void map3d_tilt(float degrees, int closer);
 
+/* Moves the whole view up by px pixels (0 puts it back). */
+void map3d_shift(int px);
+
 /*
  * A cutscene's camera: at eye, looking at look (yalms, y down), with the
  * game's focal length (in pixels of a screen 480 high). The player's

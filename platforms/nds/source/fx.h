@@ -32,5 +32,7 @@ bool fx_playing(void);
 
 /* Writes the effects' cells and palettes for a 3D map, in the vblank. */
 void fx_vblank(void);
+/* Sends every cell to video memory again. */
+void fx_refresh(void);
 
 #endif

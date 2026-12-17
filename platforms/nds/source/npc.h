@@ -67,6 +67,8 @@ void npc_draw(int x, int y, int zoom, bool remask);
  * blank: the palettes are unseen while they are written.
  */
 void npc_vblank(void);
+/* Sends every character's textures to video memory again. */
+void npc_refresh(void);
 
 /*
  * How long one cycle of a sprite's motion takes at its own speed, in ms:

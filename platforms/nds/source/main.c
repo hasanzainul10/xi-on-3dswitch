@@ -65,6 +65,7 @@
 #include "npc.h"
 #include "page.h"
 #include "party.h"
+#include "photo.h"
 #include "radar.h"
 #include "records.h"
 #include "shop.h"
@@ -1715,6 +1716,7 @@ int main(void)
 			   camera_keys(&held, &down, keysUp(), dt)) {
 			turned = true;
 		}
+		photo_keys(&held, &down);
 		/* a line out or a synthesis holds us where we are */
 		if (z && z->logged_in && (fishing_busy(z) || craft_busy(z)))
 			held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT);
@@ -1963,7 +1965,7 @@ int main(void)
 		if (!(frames & 3) && (!z || z->logged_in))
 			radar_draw(z, z ? z->pos : me, zone, vana_seconds(z));
 		sub = 5;
-		hud_hide(ev_hud_hidden());
+		hud_hide(ev_hud_hidden() || photo_active());
 		hud_draw();
 		sub = 0;
 
@@ -1986,6 +1988,7 @@ int main(void)
 		step_to(STEP_VBLANK);
 		npc_vblank();
 		fx_vblank();
+		photo_vblank();
 		map_vblank();
 		hud_vblank();
 		shade_vblank();

@@ -5,6 +5,7 @@
 
 #include "../../3ds/target.h"
 #include "page.h"
+#include "photo.h"
 #include "nametag.h"
 #include "settings.h"
 
@@ -106,6 +107,8 @@ const char *nametag_show_name(enum nametag_show show)
 
 bool nametag_shown(const struct xi_zone *z, int i, int target)
 {
+	if (photo_active())
+		return false;
 	const struct xi_entity *e = &z->entity[i];
 	enum nametag_group g = i == z->self_index    ? NAMETAG_OURS :
 			       target_in_party(z, i) ? NAMETAG_PARTY :

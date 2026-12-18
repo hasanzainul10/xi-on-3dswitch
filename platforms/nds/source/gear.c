@@ -419,6 +419,14 @@ static struct set *set_of(const struct gear_look *look)
 		if (f && !f->data && !weapon && s && key > 0 && key < SHOT_KEY)
 			f = file_of(look->race, slot, 0, key);
 		/*
+		 * A suit sends its own model for the parts it covers. The
+		 * game's file for such a part is empty, so it draws nothing.
+		 */
+		if (f && !f->data && !weapon && s != FACE_SLOT &&
+		    s != BODY_SLOT && model_of(look, slot) &&
+		    model_of(look, slot) == model_of(look, BODY_SLOT))
+			continue;
+		/*
 		 * An emote has layers for the face, the body and the bare
 		 * parts. A slot without one stays bare. A file the frame could not
 		 * read yet is not a missing one.

@@ -3,7 +3,8 @@ from them.
 
   py -3.12 tools/gearpack_nds.py <game folder> <parts file> <out folder>
       [--image <FFXiMain>] [--jobs N]
-      [--battle | --shot | --ride | --work | --mount | --emote]
+      [--battle | --shot | --ride | --work | --mount | --emote |
+       --sheathed]
 
 <parts file> has a line a part: its race, slot (0 the face to 8 the
 ranged weapon, as tools/xifiles.py SLOTS) and model (the low 12 bits of
@@ -19,8 +20,9 @@ where the model is in front, split by material class.
 A part's motions come in files of their own, so the client loads only
 what it plays:
 
-  <out>/g/<race>/<slot>/<model>.bin  STILL, every motion out of battle
-      (not for weapons, which show only in battle)
+  <out>/g/<race>/<slot>/<model>.bin  STILL, every motion out of battle.
+      A main or off-hand weapon's, with --sheathed, has idl, wlk and run
+      only, the weapon hung where the game sheathes it.
   <out>/g/<race>/<slot>/<model>.k<kind>.bin  BATTLE, as a main hand of
       that battle kind (tools/gear3ds.py battle_kind) holds them: with
       --battle, for every kind a part of armour, a main weapon for its
@@ -75,6 +77,7 @@ A file, little-endian:
 Layers are made from your own game files. Keep them on your own device.
 """
 import argparse
+import functools
 import multiprocessing
 import os
 import struct
@@ -110,6 +113,8 @@ EMOTE_NAMES = (
     'def dig mow bel xe0 xe1 xe2 xe3 xe4 xe5 xe6 ce0 ce1 ce2 ce3 ce4 ce5 '
     'ce6').split() + [f'j{job:02d}' for job in range(1, 23)]
 EMOTE_FRAMES = 3
+# a weapon's still motions: hung where the game sheathes it
+SHEATHED = STILL[:3]
 BATTLE = (('btl', 2), ('at0', 4), ('at1', 4), ('at2', 4))
 KINDS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 127)
 # a ranged weapon's class, byte 14 of its info chunk, and the game's
@@ -126,6 +131,7 @@ MAIN, SUB, RANGED = WEAPONS
 # a job's kind for a rider's layers and its chocobo, and for a worker's
 # and its rod; a chocobo or a rod is in the slot PROP
 RIDE, WORK, MOUNT, EMOTE = 'ride', 'work', 'mount', 'emote'
+SHEATHE = 'sheathe'
 PROP = 9
 
 
@@ -222,6 +228,9 @@ def draw(job):
                 args, race, model, row))
     elif str(kind).startswith(EMOTE):
         args.kind = None
+    elif kind == SHEATHE:
+        args.kind = None
+        args.character = functools.partial(sprite_nds.Character, armed=True)
     elif kind == WORK:
         args.kind = None
         args.size = list(mount_nds.CANVAS)
@@ -355,6 +364,8 @@ def main():
     ap.add_argument('--mount', action='store_true',
                     help='draw the riders and mounts other than the '
                     'chocobo')
+    ap.add_argument('--sheathed', action='store_true',
+                    help='draw the main and off-hand weapons out of battle')
     args = ap.parse_args()
     todo = []
     kinds_of = {}
@@ -406,6 +417,11 @@ def main():
                 if work_nds.rod_path(files, race, model)]
         todo += [(race, slot, model, work_nds.WORK, WORK, '.w')
                  for race, slot, model in parts if slot not in WEAPONS]
+        parts = []
+    if args.sheathed:
+        todo = [(race, slot, model, SHEATHED, SHEATHE, '')
+                for race, slot, model in parts
+                if slot in (MAIN, SUB) and model]
         parts = []
     for race, slot, model in parts:
         if args.shot:

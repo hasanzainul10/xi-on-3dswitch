@@ -164,6 +164,11 @@ MARK_VIVID = 0.4
 # are the head's triangles reaching EAR_REACH of its farthest corner
 PROTECT_COVER = 0.25
 EAR_REACH = 0.8
+# a weapon takes a sprite pixel it covers this share of and is nearest
+# in, so a staff or a dagger stays a solid line; where it lies over
+# something farther, the pixels beside it are its colour darkened
+WEAPON_COVER = 0.1
+WEAPON_SLOTS = tuple(xifiles.SLOTS.index(s) for s in ('main', 'sub', 'ranged'))
 # the close-up the colour is read from: its size in pixels and in the
 # eyes' distance, the disc read around each eye's middle as a share of
 # that distance. The colour is read from the disc's pixels darker than
@@ -529,7 +534,7 @@ class Character:
     """A race and Look, posed by one motion."""
 
     def __init__(self, game, image, race, look, motion, profile=None,
-                 kind=None):
+                 kind=None, armed=None):
         files = xifiles.Files(game)
         client = xifiles.Client(image)
         race_files, gear = xifiles.character(client, race, look)
@@ -555,7 +560,9 @@ class Character:
             slots.append((slot, meshes))
         for b in sorted(weapon_bones, reverse=True):
             weapon_bones.update(ancestors(self.skel, b))
-        armed = look[xifiles.SLOTS.index('main')] & 0xfff
+        # armed=True poses an off-hand alone as it hangs beside a main hand
+        if armed is None:
+            armed = look[xifiles.SLOTS.index('main')] & 0xfff
         if motion in BATTLE:
             layers = battle_layers(client, race, data_of, race_files, gear,
                                    motion, kind)
@@ -1219,7 +1226,8 @@ def render(ch, args, full):
         small = [shrink(img, k) for img, _, _ in full]
     else:
         small = [inner_lines(ch, f, k) for f in full]
-    return [keep_parts(ch, s, f, k) for s, f in zip(small, full)]
+    return [keep_weapons(ch, keep_parts(ch, s, f, k), f, k)
+            for s, f in zip(small, full)]
 
 
 def find_protected(ch):
@@ -1289,6 +1297,54 @@ def keep_parts(ch, small, full, k):
     out[take, :3] = (total[take] /
                      on.sum(axis=(1, 3))[take, None]).astype(np.uint8)
     out[take, 3] = 255
+    return out
+
+
+def weapon_pixels(full, k, arm):
+    """The small pixels some triangles (arm, a flag a triangle) take by
+    WEAPON_COVER, their colour there, and the pixels beside them that
+    show something farther, with their darkened colour.
+    """
+    img, zbuf, ids = full
+    h, w = img.shape[0] // k, img.shape[1] // k
+    hit = ids >= 0
+    mine = hit & arm[np.maximum(ids, 0)]
+
+    def blocks(a):
+        return a[:h * k, :w * k].reshape(h, k, w, k, *a.shape[2:])
+
+    z = blocks(zbuf)
+    on = blocks(mine)
+    arm_z = np.where(on, z, np.inf).min(axis=(1, 3))
+    rest_z = np.where(blocks(hit & ~mine), z, np.inf).min(axis=(1, 3))
+    take = (on.mean(axis=(1, 3)) >= WEAPON_COVER) & (arm_z <= rest_z)
+    rgb = blocks(img[..., :3].astype(np.float64))
+    colour = ((rgb * on[..., None]).sum(axis=(1, 3)) /
+              np.maximum(on.sum(axis=(1, 3)), 1)[..., None])
+    total = np.zeros_like(colour)
+    count = np.zeros((h, w))
+    near = np.full((h, w), np.inf)
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        total += np.roll(colour * take[..., None], (dy, dx), axis=(0, 1))
+        count += np.roll(take, (dy, dx), axis=(0, 1))
+        near = np.minimum(near, np.roll(np.where(take, arm_z, np.inf),
+                                        (dy, dx), axis=(0, 1)))
+    # an empty pixel gets the sprite's own outline instead
+    ring = (count > 0) & ~take & np.isfinite(rest_z) & (near < rest_z)
+    ring_colour = total / np.maximum(count, 1)[..., None] * OUTLINE_SHADE
+    return take, colour, ring, ring_colour
+
+
+def keep_weapons(ch, small, full, k):
+    """small with the weapons drawn by weapon_pixels."""
+    arm = np.isin(ch.slot, WEAPON_SLOTS)
+    if not arm.any():
+        return small
+    take, colour, ring, ring_colour = weapon_pixels(full, k, arm)
+    out = small.copy()
+    out[take, :3] = np.clip(colour[take], 0, 255).astype(np.uint8)
+    out[ring, :3] = np.clip(ring_colour[ring], 0, 255).astype(np.uint8)
+    out[take | ring, 3] = 255
     return out
 
 

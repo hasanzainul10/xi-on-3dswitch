@@ -7,8 +7,8 @@
 
 /*
  * A character put together from layers: its race, face and armour, and
- * its weapons while it fights or shoots, or the chocobo it rides. The
- * layers are
+ * its weapons (on a DSi sheathed out of battle too), or the chocobo it
+ * rides. The layers are
  * tools/gearpack_nds.py's g/ folder, in the data folder. Zero the whole of
  * one before filling it, as two are compared byte by byte.
  */
@@ -30,7 +30,7 @@ struct gear_look {
 	/* the emote (motion.h, from MOTION_NAMED) while GEAR_EMOTE */
 	uint8_t emote;
 	uint16_t armour[5]; /* head, body, hands, legs, feet models */
-	/* main hand, off hand and ranged, drawn fighting or shooting */
+	/* main hand, off hand and ranged */
 	uint16_t weapon[3];
 };
 

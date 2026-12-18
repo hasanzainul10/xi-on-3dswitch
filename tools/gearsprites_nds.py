@@ -168,6 +168,13 @@ class Views:
         keep = solid & (owner == q) & (count > 0)
         out[keep, :3] = np.clip(total[keep] / count[keep, None], 0, 255)
         out[keep, 3] = 255
+        if slot in sprite_nds.WEAPON_SLOTS:
+            arm = (self.ch.slot == slot) & (self.ch.cls == cls)
+            take, colour, ring, ring_colour = sprite_nds.weapon_pixels(
+                self.full[view], k, arm)
+            out[take, :3] = np.clip(colour[take], 0, 255)
+            out[ring, :3] = np.clip(ring_colour[ring], 0, 255)
+            out[take | ring, 3] = 255
         return out
 
     def classes(self, slot):

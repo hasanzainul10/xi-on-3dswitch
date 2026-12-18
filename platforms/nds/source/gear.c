@@ -316,15 +316,24 @@ bool gear_may_load(void)
 	return now < load_until;
 }
 
+/*
+ * Whether a look's weapons show: fighting, shooting and fishing, and on a
+ * DSi out of battle too, sheathed. A DS has too few files kept for a
+ * crowd's weapons as well.
+ */
+static bool armed(const struct gear_look *look)
+{
+	return look->kind || look->shot || look->work == GEAR_FISH ||
+	       (!look->work && isDSiMode());
+}
+
 static bool same_look(const struct gear_look *a, const struct gear_look *b)
 {
 	return a->race == b->race && a->face == b->face && a->kind == b->kind &&
-	       a->shot == b->shot && a->ride == b->ride &&
-	       a->work == b->work && a->emote == b->emote &&
-	       a->mount == b->mount &&
+	       a->shot == b->shot && a->ride == b->ride && a->work == b->work &&
+	       a->emote == b->emote && a->mount == b->mount &&
 	       !memcmp(a->armour, b->armour, sizeof(a->armour)) &&
-	       ((!a->kind && !a->shot && a->work != GEAR_FISH) ||
-		!memcmp(a->weapon, b->weapon, sizeof(a->weapon)));
+	       (!armed(a) || !memcmp(a->weapon, b->weapon, sizeof(a->weapon)));
 }
 
 static void let_go(struct set *t)
@@ -388,13 +397,9 @@ static struct set *set_of(const struct gear_look *look)
 		struct file *f;
 		int key;
 
-		/*
-		 * out of battle and not shooting no weapon shows, and a
-		 * hand may be empty
-		 */
+		/* a hand may be empty */
 		if (t->files[s] || slot < 0 ||
-		    (weapon && ((!look->kind && !look->shot && !look->work) ||
-				!model_of(look, slot))))
+		    (weapon && (!armed(look) || !model_of(look, slot))))
 			continue;
 		if (look->ride && s == BODY)
 			key = RIDE_KEY;

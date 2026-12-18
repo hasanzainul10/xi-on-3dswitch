@@ -18,8 +18,9 @@ void battle_init(void);
 /* the battle's news since the last call: lines, swings, a lost target */
 void battle_poll(struct xi_zone *z);
 /*
- * The buttons: down pressed this frame, held still down, up let go. 1
- * or 2 while L or R is held as the cross bar's (past a tap), else 0.
+ * The buttons: down pressed this frame, held still down, up let go. The
+ * cross bar's layer (crossbar_layer()) while L or R is held past a tap,
+ * else 0.
  */
 int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		 uint32_t up);

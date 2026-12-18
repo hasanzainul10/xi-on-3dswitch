@@ -1112,7 +1112,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (!open)
 		return down;
 	if (held & (KEY_L | KEY_R)) {
-		int layer = held & KEY_L ? 1 : 2;
+		int layer = crossbar_held(held);
 		int slot = crossbar_slot(layer, down);
 		struct hb_slot s;
 

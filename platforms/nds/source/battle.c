@@ -584,15 +584,28 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 {
 	static uint64_t since;
 	static bool layer_used;
+	/* the target a tap left, in case the tap starts a second set */
+	static int before_tap = -2;
 	uint32_t lr = KEY_L | KEY_R;
+	int layer = crossbar_layer(held, down);
 
 	if (down & lr) {
 		since = xi_ms();
 		layer_used = false;
+		if (layer < 3)
+			before_tap = -2;
+	}
+	/*
+	 * The tap that began a second set did not mean to change the target.
+	 * A quick second tap is a tap too, so it waits for a hold or a use.
+	 */
+	if (layer > 2 && before_tap != -2 &&
+	    (down & XBAR_KEYS || xi_ms() - since >= TAP_MS)) {
+		g_target = before_tap;
+		before_tap = -2;
 	}
 	/* the D-pad and face buttons with L or R held are the cross bar's */
 	if (held & lr && down & XBAR_KEYS) {
-		int layer = held & KEY_L ? 1 : 2;
 		int k = crossbar_slot(layer, down);
 
 		layer_used = true;
@@ -600,11 +613,13 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 			crossbar_use(z, layer, k);
 	}
 	if (held & lr && (layer_used || xi_ms() - since >= TAP_MS))
-		return held & KEY_L ? 1 : 2;
+		return layer;
 	if (!z)
 		return 0;
-	if (up & lr && !layer_used && xi_ms() - since < TAP_MS)
+	if (up & lr && !layer_used && xi_ms() - since < TAP_MS) {
+		before_tap = g_target;
 		target_step(z, z->pos, facing(z), up & KEY_R ? 1 : -1);
+	}
 	if (held & lr)
 		return 0;
 	if (down & KEY_B && g_target >= 0) {

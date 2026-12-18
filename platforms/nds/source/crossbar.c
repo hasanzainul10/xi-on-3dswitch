@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include <nds.h>
+#include <3ds.h>
 
 #include "../../3ds/chatlog.h"
 #include "../../3ds/commands.h"
@@ -62,6 +63,28 @@ void crossbar_toggle(void)
 	settings_set("crossbar", always ? "on" : "off");
 }
 
+/* L and R as the 3DS's ZL and ZR, for hotbar.c's hb_layer() */
+static uint32_t as_3ds(uint32_t keys)
+{
+	return (keys & XBAR_KEYS) | (keys & KEY_L ? KEY_ZL : 0) |
+	       (keys & KEY_R ? KEY_ZR : 0);
+}
+
+static int layer_now;
+
+int crossbar_layer(uint32_t held, uint32_t down)
+{
+	layer_now = hb_layer(as_3ds(held), as_3ds(down), xi_ms(), 0) + 1;
+	return layer_now;
+}
+
+int crossbar_held(uint32_t held)
+{
+	if (layer_now && held & (layer_now % 2 ? KEY_L : KEY_R))
+		return layer_now;
+	return held & KEY_L ? 1 : held & KEY_R ? 2 : 0;
+}
+
 int crossbar_slot(int layer, uint32_t down)
 {
 	return layer ? hb_button_slot(down & XBAR_KEYS) : -1;
@@ -69,13 +92,14 @@ int crossbar_slot(int layer, uint32_t down)
 
 void crossbar_set(int layer, int k, struct hb_slot s)
 {
+	static const char *const name[] = { "L", "R", "Lx2", "Rx2" };
 	char line[80];
 
 	*hb_slot(&bar, layer - 1, k) = s;
 	if (!hb_save(&bar, path))
 		log_line("hotbar: %s not written\n", path);
 	snprintf(line, sizeof(line), "%s set to %s+%s.", xbar_name(&bar, &s),
-		 layer == 1 ? "L" : "R", hb_button_name(k));
+		 name[(layer - 1) & 3], hb_button_name(k));
 	chat_line(0, line);
 }
 
@@ -141,7 +165,7 @@ void crossbar_draw(const struct xi_zone *z, int held)
 	static struct hud_slot slot[2][HB_SLOTS];
 	static unsigned int calls;
 	static int was_held = -1;
-	int side, k;
+	int side, k, lit = held ? (held - 1) % 2 + 1 : 0;
 
 	if (!always && !held) {
 		hud_bar_hide();
@@ -149,14 +173,18 @@ void crossbar_draw(const struct xi_zone *z, int held)
 	}
 	/* what is ready is asked a few times a second */
 	if (held == was_held && calls++ % 8) {
-		hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, held);
+		hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, lit);
 		return;
 	}
 	was_held = held;
 	for (side = 0; side < 2; side++)
 		for (k = 0; k < HB_SLOTS; k++) {
+			/* a side shows its second set while it is held twice */
+			int layer = held > 2 && (held - 1) % 2 == side ?
+					    held - 1 :
+					    side;
 			const struct hb_slot *s =
-				hb_slot(&bar, side, shown_slot[k]);
+				hb_slot(&bar, layer, shown_slot[k]);
 			u32 wait;
 
 			wait = 0;
@@ -167,5 +195,5 @@ void crossbar_draw(const struct xi_zone *z, int held)
 			};
 			slot[side][k].wait = (uint16_t)((wait + 999) / 1000);
 		}
-	hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, held);
+	hud_bar((const struct hud_slot(*)[HB_SLOTS])slot, lit);
 }

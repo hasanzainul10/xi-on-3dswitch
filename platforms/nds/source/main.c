@@ -1445,7 +1445,7 @@ static void effects_show(const struct xi_zone *z)
 /*
  * The HUD from the zone: names over heads, the target's first with its
  * HP, then the nearest others' that Options show; and the cross bar's
- * layer (1 L, 2 R, 0 none) while L or R is held
+ * layer (crossbar_layer()) while L or R is held
  */
 static void hud_online(const struct xi_zone *z, int layer)
 {
@@ -1530,7 +1530,7 @@ static void hud_sample(int layer, int frames)
 	hud_effects(effect, left, 3);
 	hud_label(0, "Brunhilde", 100, SCREEN_WIDTH / 2, 70);
 	hud_mark(true, SCREEN_WIDTH / 2, 70, true, false);
-	hud_bar(slot, layer);
+	hud_bar(slot, layer ? (layer - 1) % 2 + 1 : 0);
 	if (frames % 1800 == 1) {
 		hud_say("Brunhilde", npc);
 		chat_line(0, "Brunhilde: Welcome to my shop.");

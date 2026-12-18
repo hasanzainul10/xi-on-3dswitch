@@ -101,9 +101,9 @@
 #ifdef XI_LOCAL_SERVER
 /*
  * The offline server (net/local.h) shares the heap. With its code (about
- * 21 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
+ * 27 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
  */
-u32 __ctru_heap_size = 68u << 20;
+u32 __ctru_heap_size = 62u << 20;
 u32 __ctru_linear_heap_size = 32u << 20;
 #else
 u32 __ctru_heap_size = 20u << 20;
@@ -656,7 +656,7 @@ static int load_pack(const char *path)
 	FILE *f;
 
 	free_pack();
-	f = fopen(path, "rb");
+	f = io_fopen(path, "rb");
 	if (!f || fread(&head, sizeof(head), 1, f) != 1 ||
 	    (memcmp(head.magic, "XZ3P0002", 8) &&
 	     memcmp(head.magic, "XZ3P0003", 8)) ||
@@ -1413,6 +1413,10 @@ static void step_dust(float dt, int running);
 #define RESTING 33 /* our status while /heal rests us */
 #define SYNTHESIZING 44
 #define SITTING 47 /* /sit */
+/* /sitchair: SITCHAIR plus the chair's number, up to CHAIRS of them */
+#define SITCHAIR 63
+#define CHAIRS 21
+#define IN_CHAIR(s) ((s) >= SITCHAIR && (s) < SITCHAIR + CHAIRS)
 #define ON_CHOCOBO 5
 #define ON_MOUNT 85 /* any other mount, xi_entity's mount */
 /* a rider's mount's own id for gear.c, apart from the server's ids */
@@ -8047,6 +8051,12 @@ static u32 g_player[XI_ENTITIES]; /* the id each entity was drawn as */
 static u32 g_ridden[XI_ENTITIES];
 /* each angler's rod as gear.c draws it (ROD_ID), 0 for none */
 static u32 g_rod[XI_ENTITIES];
+/* each sitter's chair as gear.c draws it (CHAIR_ID), 0 for none */
+static u32 g_chair[XI_ENTITIES];
+/* and its chair's number plus one, kept while it stands up */
+static u8 g_chair_n[XI_ENTITIES];
+/* whether each one aims a ranged attack, its last frame held */
+static u8 g_aiming[XI_ENTITIES];
 static u32 g_logged[XI_ENTITIES]; /* the id each entity was logged as */
 /* the model each was drawn with, and whether its not being drawn is logged */
 static u16 g_model_was[XI_ENTITIES];
@@ -8671,6 +8681,9 @@ static int g_nprofiles, g_profile;
 /* the top screen's, for what is drawn outside the frame's loop */
 static C3D_RenderTarget *g_top;
 
+/* the socket and PS services are up */
+static int g_soc_up;
+
 /* sockets and compress.dat, once: 0 when they will not start */
 static int net_ready(void)
 {
@@ -8684,8 +8697,12 @@ static int net_ready(void)
 		return 0;
 	}
 	soc = memalign(0x1000, 0x100000);
-	if (!soc || R_FAILED(socInit(soc, 0x100000)) ||
-	    !net_huffman(&g_huffman)) {
+	if (!soc || R_FAILED(socInit(soc, 0x100000))) {
+		lost("no network (sockets or compress.dat)");
+		return 0;
+	}
+	g_soc_up = 1;
+	if (!net_huffman(&g_huffman)) {
 		lost("no network (sockets or compress.dat)");
 		return 0;
 	}
@@ -8995,10 +9012,11 @@ static void zone_pack(u16 zone, u16 room)
 	}
 	g_room_in = 0;
 	data_path(path, sizeof(path), "zones/z%u.xz3", zone);
-	f = fopen(path, "rb");
+	f = io_fopen(path, "rb");
 	if (f)
 		fclose(f);
 	if (!f && g_pack_zone < 0) {
+		log_line("zone %u: no pack, the first map stays\n", zone);
 		g_pack_zone = zone;
 		return;
 	}
@@ -9078,7 +9096,8 @@ static struct names g_key_item_names, g_zone_names;
 #define FAR_CACHED 4
 #define FAR_LONGEST 384
 struct far_names {
-	FILE *f;
+	/* opened for each lookup: the 3DS allows few files open at once */
+	char path[128];
 	u32 n, next;
 	struct {
 		u16 id;
@@ -9122,22 +9141,23 @@ static void open_far_names(struct far_names *t, const char *path)
 {
 	u8 head[12];
 
-	t->f = fopen(path, "rb");
-	if (t->f &&
-	    (fread(head, 1, 12, t->f) != 12 || memcmp(head, "XI3I0001", 8))) {
-		fclose(t->f);
-		t->f = NULL;
-	}
-	if (t->f)
+	FILE *f = fopen(path, "rb");
+
+	if (!f)
+		return;
+	if (fread(head, 1, 12, f) == 12 && !memcmp(head, "XI3I0001", 8)) {
+		snprintf(t->path, sizeof(t->path), "%s", path);
 		memcpy(&t->n, head + 8, 4);
+	}
+	fclose(f);
 }
 
 /* the index's entry k: its number and where its name starts */
-static int far_entry(struct far_names *t, u32 k, u16 *number, u32 *at)
+static int far_entry(FILE *f, u32 k, u16 *number, u32 *at)
 {
 	u8 e[8];
 
-	if (fseek(t->f, 12 + 8 * k, SEEK_SET) || fread(e, 1, 8, t->f) != 8)
+	if (fseek(f, 12 + 8 * k, SEEK_SET) || fread(e, 1, 8, f) != 8)
 		return 0;
 	memcpy(number, e, 2);
 	memcpy(at, e + 4, 4);
@@ -9148,6 +9168,7 @@ static int far_entry(struct far_names *t, u32 k, u16 *number, u32 *at)
 static const char *far_name(struct far_names *t, u16 id)
 {
 	u32 lo = 0, hi = t->n;
+	FILE *f;
 	char *s;
 
 	for (int i = 0; i < FAR_CACHED; ++i)
@@ -9155,12 +9176,13 @@ static const char *far_name(struct far_names *t, u16 id)
 			return t->cache[i].s;
 	/* one not found is kept too, so it is not looked for each frame */
 	strcpy(t->cache[t->next].s, "?");
-	while (t->f && lo < hi) {
+	f = t->n ? fopen(t->path, "rb") : NULL;
+	while (f && lo < hi) {
 		u32 mid = (lo + hi) / 2, at;
 		u16 number;
 		size_t got;
 
-		if (!far_entry(t, mid, &number, &at))
+		if (!far_entry(f, mid, &number, &at))
 			break;
 		if (number < id) {
 			lo = mid + 1;
@@ -9171,12 +9193,14 @@ static const char *far_name(struct far_names *t, u16 id)
 			continue;
 		}
 		s = t->cache[t->next].s;
-		if (fseek(t->f, 12 + 8 * t->n + at, SEEK_SET))
+		if (fseek(f, 12 + 8 * t->n + at, SEEK_SET))
 			break;
-		got = fread(s, 1, FAR_LONGEST - 1, t->f);
+		got = fread(s, 1, FAR_LONGEST - 1, f);
 		s[got] = 0;
 		break;
 	}
+	if (f)
+		fclose(f);
 	t->cache[t->next].id = id;
 	t->cache[t->next].used = 1;
 	s = t->cache[t->next].s;
@@ -12038,10 +12062,41 @@ static void cast_begun(const struct xi_action *a)
 }
 
 /*
+ * A player's ranged attack: its aim (12, RANGED_STOP when it is cut
+ * short), held at its end until its shot (2). Both are by the ranged
+ * weapon's kind (tools/gear3ds.py's RANGED_KINDS). The motion played,
+ * or -1.
+ */
+#define RANGED_STOP 0x676C7073u /* "splg" */
+static int ranged_part(const struct xi_action *a)
+{
+	for (int i = 0; i < XI_ENTITIES; ++i) {
+		const struct xi_entity *e = &g_zone.entity[i];
+		char name[12];
+		int kind;
+
+		if (!e->seen || e->id != a->actor || !e->is_player)
+			continue;
+		g_aiming[i] = a->category == 12 && a->arg != RANGED_STOP;
+		if (a->category == 12 && !g_aiming[i]) {
+			gear_still(e->id);
+			return -1;
+		}
+		kind = gear_ranged_kind(e->race, e->look);
+		if (kind < 0)
+			return -1;
+		snprintf(name, sizeof(name), "%s%x",
+			 a->category == 12 ? "lc" : "ls", kind);
+		return gear_play(e->id, gear_named(name));
+	}
+	return -1;
+}
+
+/*
  * The actor's part of an action, once on its first result: a melee
  * round (1) or a monster's skill (11) swung; a spell begun (8, "starts
  * casting" 3 on itself or 327 on another, else stopped) and finished
- * (4). The motion played, or -1.
+ * (4); a ranged aim (12) and shot (2). The motion played, or -1.
  */
 static int actor_part(const struct xi_action *a, u32 me)
 {
@@ -12067,6 +12122,8 @@ static int actor_part(const struct xi_action *a, u32 me)
 			osGetTime() + spell_row((u16)a->arg)[5] * 250u;
 	if (a->category == 4 && casting(a->actor, 0) >= 0)
 		played = gear_play(a->actor, GEAR_CAST_END);
+	if (a->category == 12 || a->category == 2)
+		played = ranged_part(a);
 	return played;
 }
 
@@ -12440,6 +12497,39 @@ static int rod_slot(int motion)
 }
 
 /*
+ * Entity i's chair while it sits in one, and while it stands up from it.
+ * The chair holds its one pose (tools/mounts3ds.py). The rise starts a
+ * frame late, or later on its first read, so the chair waits for it.
+ */
+#define CHAIR_ID(id) ((id) | 0x20000000u)
+#define CHAIR_FIRST 0x600
+#define RISE_WAIT_MS 500
+static u64 g_chair_left[XI_ENTITIES];
+static void sit_chair(int i, const struct xi_entity *e, const float at[3],
+		      float yaw)
+{
+	int rise = gear_named("ci2");
+	float time;
+
+	if (IN_CHAIR(e->status)) {
+		g_chair_n[i] = e->status - SITCHAIR + 1;
+		g_chair_left[i] = osGetTime();
+	} else if (rise < 0 || (gear_now(e->id, &time) != rise &&
+				osGetTime() - g_chair_left[i] > RISE_WAIT_MS)) {
+		g_chair_n[i] = 0;
+	}
+	if (g_chair_n[i]) {
+		g_chair[i] = CHAIR_ID(e->id);
+		gear_set_mount(g_chair[i], CHAIR_FIRST + g_chair_n[i] - 1, at,
+			       yaw, GEAR_IDLE, 1.0f, 1.0f);
+		return;
+	}
+	if (g_chair[i])
+		gear_remove(g_chair[i]);
+	g_chair[i] = 0;
+}
+
+/*
  * Entity i's rod while it fishes, else none: in the motion the angler
  * plays now, as far into it, so a cast it plays once starts with it.
  * While the angler stands in the idle for a motion still read, the rod
@@ -12452,10 +12542,10 @@ static void fish_rod(int i, const struct xi_entity *e, const float at[3],
 	float time = 0.0f;
 	int now = gear_now(e->id, &time);
 
-	/* fishing's end plays to its last frame and stays */
-	gear_hold_end(e->id,
-		      fishing(e->status) && (motion == GEAR_FISH_DONE ||
-					     motion == GEAR_FISH_BROKEN));
+	/* fishing's end and a ranged aim play to their last frame and stay */
+	gear_hold_end(e->id, g_aiming[i] || (fishing(e->status) &&
+					     (motion == GEAR_FISH_DONE ||
+					      motion == GEAR_FISH_BROKEN)));
 	slot = rod_slot(now);
 	/* the angler stands in the idle while its motion is read */
 	if (slot < 0) {
@@ -12673,6 +12763,13 @@ static void net_frame(float dt)
 			gear_remove(g_rod[i]);
 			g_rod[i] = 0;
 		}
+		if ((!here || !dressed) && g_chair[i]) {
+			gear_remove(g_chair[i]);
+			g_chair[i] = 0;
+			g_chair_n[i] = 0;
+		}
+		if (!here || !dressed)
+			g_aiming[i] = 0;
 		if (!here) {
 			if (g_player[i]) {
 				gear_remove(g_player[i]);
@@ -12697,11 +12794,15 @@ static void net_frame(float dt)
 		else if (status == RESTING && ours &&
 			 osGetTime() - g_stood_ms < STAND_WAIT_MS)
 			motion = GEAR_IDLE;
-		/* resting kneels, as logging out does; /sit sits */
+		/* resting and logging out share a motion; /sit has its own */
 		else if (status == RESTING)
 			motion = GEAR_LOGOUT;
 		else if (status == SITTING)
 			motion = GEAR_REST;
+		/* a chair's, /sit's on data made before chairs */
+		else if (IN_CHAIR(status))
+			motion = gear_named("ci1") >= 0 ? gear_named("ci1") :
+							  GEAR_REST;
 		else if (g_cast_until[i] > osGetTime())
 			motion = GEAR_CAST;
 		else if (status == 1)
@@ -12724,6 +12825,7 @@ static void net_frame(float dt)
 				ok = gear_set(e->id, body, e->look, g_me,
 					      g_me_yaw, m, rate);
 			fish_rod(i, e, g_me, g_me_yaw, m);
+			sit_chair(i, e, g_me, g_me_yaw);
 		} else {
 			float rate = 1.0f;
 
@@ -12751,9 +12853,11 @@ static void net_frame(float dt)
 				     gear_set_model(e->id, e->model, g_shown[i],
 						    g_shown_yaw[i], motion,
 						    rate);
-			if (dressed)
+			if (dressed) {
 				fish_rod(i, e, g_shown[i], g_shown_yaw[i],
 					 motion);
+				sit_chair(i, e, g_shown[i], g_shown_yaw[i]);
+			}
 		}
 		if (log)
 			log_line("%u: %s, %lu KB linear free\n", i,
@@ -12800,6 +12904,10 @@ static void net_frame(float dt)
 					gear_play(e->id, GEAR_LOGOUT_END);
 			} else if (g_status[i] == SITTING) {
 				gear_play(e->id, GEAR_REST_END);
+			} else if (IN_CHAIR(status) && !IN_CHAIR(g_status[i])) {
+				gear_play(e->id, gear_named("ci0"));
+			} else if (IN_CHAIR(g_status[i]) && !IN_CHAIR(status)) {
+				gear_play(e->id, gear_named("ci2"));
 			} else if (status == 1 && !g_status[i]) {
 				gear_play(e->id, GEAR_DRAW);
 				if (e->id == g_login.character)
@@ -20776,6 +20884,14 @@ static u32 macro_line(const char *text)
 		break;
 	case HB_MOUNT:
 		mount_named(c.what);
+		break;
+	case HB_SITCHAIR:
+		if (c.number < 0)
+			xi_zone_sitchair(&g_zone, 2, 0);
+		else if (c.number < CHAIRS)
+			xi_zone_sitchair(&g_zone, 0, (u8)c.number);
+		else
+			macro_bad("Macro: no chair %s.", "that far");
 		break;
 	case HB_DISMOUNT:
 	case HB_DIG:
@@ -31330,11 +31446,8 @@ static void free_tables(void)
 		free(names[i]->bin);
 		memset(names[i], 0, sizeof(*names[i]));
 	}
-	for (size_t i = 0; i < ARRAY_SIZE(far); ++i) {
-		if (far[i]->f)
-			fclose(far[i]->f);
+	for (size_t i = 0; i < ARRAY_SIZE(far); ++i)
 		memset(far[i], 0, sizeof(*far[i]));
-	}
 	free(g_spell_info);
 	free(g_ability_info);
 	g_spell_info = g_ability_info = NULL;
@@ -31864,6 +31977,11 @@ out:
 	C3D_Fini();
 	romfsExit();
 	gfxExit();
+	/* left up, the console shows an error and restarts on close */
+	if (g_soc_up) {
+		socExit();
+		psExit();
+	}
 	local_quit();
 	return 0;
 }

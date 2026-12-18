@@ -45,6 +45,11 @@ model (the ranged slot's in the Look): the Willow Fishing Rod, 10, is
 fh0 to fhd. mounts.pak keeps them as mount ROD_FIRST + ROD_BLOCK * group
 + rod: the idle first, fh0 to fhd in ROD_SLOTS' places.
 
+A chair (/sitchair, status SITCHAIR to SITCHAIR + CHAIRS - 1) is a model
+too, drawn where its sitter is. Status s's is file CHAIR + s - SITCHAIR
+(FFXiMain 0x100d3583: kind 3 of 0x100c51c0, the status less 61). It is
+mount CHAIR_FIRST + s - SITCHAIR, with only its idle, as nothing moves.
+
 Mounts are made from your own game files. Keep them on your own console.
 """
 import argparse
@@ -77,6 +82,7 @@ ROD_MOTIONS = tuple(
     'idl' if k == 0 else
     f'fh{ROD_SLOTS.index(k):x}' if k in ROD_SLOTS else None
     for k in range(max(ROD_SLOTS) + 1))
+CHAIR, CHAIR_FIRST, SITCHAIR, CHAIRS = 100509, 0x600, 63, 21
 
 
 def points_of(data):
@@ -196,6 +202,14 @@ def main():
             if blob:
                 made[ROD_FIRST + ROD_BLOCK * group + rod] = blob
                 rods += 1
+    chairs = 0
+    for chair in range(CHAIRS):
+        path = files.path(CHAIR + chair)
+        data = gear3ds.read(path) if path and os.path.exists(path) else None
+        blob = model3ds.model_blob(data) if data else None
+        if blob:
+            made[CHAIR_FIRST + chair] = blob
+            chairs += 1
     os.makedirs(args.out, exist_ok=True)
     at = 16 + 12 * len(made)
     at += -at % 16
@@ -212,8 +226,8 @@ def main():
         f.write(body)
     with open(os.path.join(args.out, 'mounts.bin'), 'wb') as f:
         f.write(b'XM3S0003' + struct.pack('<I', MOUNTS_COUNT) + table)
-    print(f'{len(made) - rods} mounts of {MOUNTS_COUNT}, {rods} rods, '
-          f'{(at + len(body)) // 1024} KB')
+    print(f'{len(made) - rods - chairs} mounts of {MOUNTS_COUNT}, '
+          f'{rods} rods, {chairs} chairs, {(at + len(body)) // 1024} KB')
 
 
 if __name__ == '__main__':

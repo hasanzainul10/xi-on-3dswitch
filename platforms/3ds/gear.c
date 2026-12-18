@@ -244,6 +244,9 @@ static struct race g_race[BODIES + 1];
  */
 static u8 *g_bkinds[BODIES + 1];
 static size_t g_nbkinds[BODIES + 1];
+/* each race's ranged kinds, a ranged model each (battle/<race>.xl) */
+static u8 *g_rkinds[BODIES + 1];
+static size_t g_nrkinds[BODIES + 1];
 static struct race *g_battle[BODIES + 1][256];
 static struct piece *g_pieces;
 static struct kind g_kind[KINDS];
@@ -422,7 +425,16 @@ static struct read g_reads[READS];
  * tools/eventmotions3ds.py), set 0 and set 1
  */
 #define SETS 2
-static FILE *g_extra_file[SETS][BODIES + 1];
+/*
+ * The last two kept open. The 3DS refuses an open past a few dozen files,
+ * and a town's races would hold one each.
+ */
+#define EXTRA_OPEN 2
+static struct {
+	FILE *f;
+	int set, race;
+} g_extra_open[EXTRA_OPEN];
+static int g_extra_next;
 static const char *const g_set_tail[SETS] = { "xe", "xv" };
 static const char g_set_magic[SETS][9] = { "XR3E0001", "XR3V0001" };
 /* bytes an index entry, and the most entries */
@@ -432,13 +444,21 @@ static const u32 g_set_most[SETS] = { 256, 4096 };
 static FILE *extra_file(int set, int race)
 {
 	char path[160];
+	int i;
 
-	if (!g_extra_file[set][race]) {
-		data_path(path, sizeof(path), "race/%d.%s", race,
-			  g_set_tail[set]);
-		g_extra_file[set][race] = fopen(path, "rb");
-	}
-	return g_extra_file[set][race];
+	for (i = 0; i < EXTRA_OPEN; i++)
+		if (g_extra_open[i].f && g_extra_open[i].set == set &&
+		    g_extra_open[i].race == race)
+			return g_extra_open[i].f;
+	i = g_extra_next;
+	g_extra_next = (i + 1) % EXTRA_OPEN;
+	if (g_extra_open[i].f)
+		fclose(g_extra_open[i].f);
+	data_path(path, sizeof(path), "race/%d.%s", race, g_set_tail[set]);
+	g_extra_open[i].f = fopen(path, "rb");
+	g_extra_open[i].set = set;
+	g_extra_open[i].race = race;
+	return g_extra_open[i].f;
 }
 
 /* an extra file's index: its magic, count and entries, in the heap */
@@ -706,6 +726,16 @@ int gear_battle_kind(int race, const u16 look[9])
 	return g_bkinds[race][model];
 }
 
+int gear_ranged_kind(int race, const u16 look[9])
+{
+	u32 model = look[8] & 0xfff;
+
+	if (race < 1 || race > BODIES || model >= g_nrkinds[race] ||
+	    g_rkinds[race][model] == 0xff)
+		return -1;
+	return g_rkinds[race][model];
+}
+
 /* a player kind's battle motions, by its main hand: those of no kind */
 static const struct race *battle_of(struct kind *k)
 {
@@ -747,6 +777,8 @@ static int load_race(int race)
 	}
 	data_path(path, sizeof(path), "battle/%d.xk", race);
 	g_bkinds[race] = read_all(path, &g_nbkinds[race], 0);
+	data_path(path, sizeof(path), "battle/%d.xl", race);
+	g_rkinds[race] = read_all(path, &g_nrkinds[race], 0);
 	return parse_race(r, r->blob + 8);
 }
 
@@ -1637,6 +1669,20 @@ static const struct motion *pak_motion(struct kind *k, int m)
 	return &a->mo;
 }
 
+/*
+ * Whether a battle motion moves the body. One with only its weapon layer
+ * would put the rest of the body in the skeleton's rest pose. It counts
+ * as missing, so the first attack stands in for it.
+ */
+static int moves_body(const struct race *r, const struct motion *mo)
+{
+	for (int l = 0; l < 2; ++l)
+		for (u32 b = 0; b < r->nbones; ++b)
+			if (mo->layer[l].kinds && mo->layer[l].kinds[b])
+				return 1;
+	return 0;
+}
+
 static const struct motion *motion_of(struct kind *k, int m)
 {
 	const struct race *r = k->r;
@@ -1658,6 +1704,8 @@ static const struct motion *motion_of(struct kind *k, int m)
 			return NULL;
 	}
 	if (m < 0 || m >= (int)r->nmotions || !r->motion[m].frames)
+		return NULL;
+	if (r != k->r && !moves_body(r, &r->motion[m]))
 		return NULL;
 	return &r->motion[m];
 }
@@ -1852,6 +1900,9 @@ static int let_go_files(void)
 		free(g_bkinds[race]);
 		g_bkinds[race] = NULL;
 		g_nbkinds[race] = 0;
+		free(g_rkinds[race]);
+		g_rkinds[race] = NULL;
+		g_nrkinds[race] = 0;
 		freed = 1;
 	}
 	if (freed)
@@ -3084,6 +3135,15 @@ static void pose(struct gchar *c, int blend)
 	float a, ease = 0.0f, l[12];
 	C3D_FVec root[3];
 
+	/*
+	 * A motion's frames can be missing: freed while the heap was short,
+	 * or not made for lack of it. bone_at() would then give the skeleton's
+	 * rest pose. Make them again, or keep the last pose.
+	 */
+	if (mo && m < GEAR_MOTIONS && !frames_of(c->kind, m))
+		mo = NULL;
+	if (was && c->from < GEAR_MOTIONS && !frames_of(c->kind, c->from))
+		was = NULL;
 	if (!mo)
 		return;
 	f0 = (u32)c->time;

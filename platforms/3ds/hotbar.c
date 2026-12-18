@@ -427,6 +427,7 @@ static const struct {
 	{ "mount", HB_MOUNT, 0 },
 	{ "dismount", HB_DISMOUNT, 0 },
 	{ "dig", HB_DIG, 0 },
+	{ "sitchair", HB_SITCHAIR, 0 },
 	{ "targetnpc", HB_NEAREST, 0 },
 	{ "targetbnpc", HB_NEAREST, 0 },
 	{ "targetpc", HB_NEAREST, 1 },
@@ -548,6 +549,10 @@ void hb_parse(const char *line, struct hb_cmd *c)
 		c->number = !strncmp(rest, "on", 2)  ? 1 :
 			    !strncmp(rest, "off", 3) ? 2 :
 						       0;
+		c->what[0] = 0;
+		return;
+	case HB_SITCHAIR:
+		c->number = !strncmp(rest, "off", 3) ? -1 : atoi(rest);
 		c->what[0] = 0;
 		return;
 	case HB_NEAREST:

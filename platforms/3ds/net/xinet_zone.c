@@ -2898,6 +2898,18 @@ void xi_zone_rest(struct xi_zone *z)
 	queue(m, sizeof(m));
 }
 
+void xi_zone_sitchair(struct xi_zone *z, uint8_t mode, uint8_t chair)
+{
+	uint8_t m[12];
+
+	(void)z;
+	memset(m, 0, sizeof(m));
+	message(m, 0x113, sizeof(m), 0);
+	wr32(m + 4, mode);
+	wr32(m + 8, chair);
+	queue(m, sizeof(m));
+}
+
 /* 0x083: how many at +4, the place in the shop's list at +0x0A */
 void xi_zone_shop_buy(struct xi_zone *z, uint16_t index, uint32_t count)
 {

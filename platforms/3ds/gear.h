@@ -41,10 +41,10 @@ enum {
 	GEAR_CAST_START, /* casting: its start, while it lasts, its end */
 	GEAR_CAST,
 	GEAR_CAST_END,
-	GEAR_REST_START, /* resting (/heal): kneeling, knelt, getting up */
+	GEAR_REST_START, /* /sit (status 47): sitting down, sat, getting up */
 	GEAR_REST,
 	GEAR_REST_END,
-	/* logging out: kneeling with the hands together, knelt, getting up */
+	/* resting (/heal) and logging out, both status 33: the same three */
 	GEAR_LOGOUT_START,
 	GEAR_LOGOUT,
 	GEAR_LOGOUT_END,
@@ -196,6 +196,11 @@ int gear_body(int race);
  * 10 for none), by its race and Look; -1 when it is not known
  */
 int gear_battle_kind(int race, const u16 look[9]);
+/*
+ * A player's ranged weapon's kind (tools/gear3ds.py's RANGED_KINDS), by
+ * its race and Look; -1 when it has none or it is not known
+ */
+int gear_ranged_kind(int race, const u16 look[9]);
 /*
  * Light added over a character, as the game's casting glow: rgb (0xRRGGBB)
  * times amount (0 to 1; 0 none)

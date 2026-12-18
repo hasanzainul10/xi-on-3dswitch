@@ -12,6 +12,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <sys/iosupport.h>
+#include <unistd.h>
 
 /* weak, so absent when the server is not linked */
 #pragma weak xi_local_dialogue
@@ -129,12 +131,124 @@ int local_set_fits(const char *set)
 	return !started || !strcmp(set, dialogue_set);
 }
 
+/* libctru's last step of a normal exit, which no header declares */
+extern void (*__system_retAddr)(void);
+
+/* longer than the longest single card call, so those under way end */
+#define CARD_REST_NS 300000000LL
+#define MOST_FILES 1024 /* the C library's own limit */
+
+/* Holds a server thread at its next card call until the process ends. */
+static void park(void)
+{
+	for (;;)
+		svcSleepThread(1000000000LL);
+}
+
+static int park_open(struct _reent *r, void *file, const char *path, int flags,
+		     int mode)
+{
+	park();
+	return -1;
+}
+
+static int park_fd(struct _reent *r, void *fd)
+{
+	park();
+	return -1;
+}
+
+static ssize_t park_write(struct _reent *r, void *fd, const char *p, size_t n)
+{
+	park();
+	return -1;
+}
+
+static ssize_t park_read(struct _reent *r, void *fd, char *p, size_t n)
+{
+	park();
+	return -1;
+}
+
+static off_t park_seek(struct _reent *r, void *fd, off_t pos, int dir)
+{
+	park();
+	return -1;
+}
+
+static int park_fstat(struct _reent *r, void *fd, struct stat *st)
+{
+	park();
+	return -1;
+}
+
+static int park_stat(struct _reent *r, const char *path, struct stat *st)
+{
+	park();
+	return -1;
+}
+
+static int park_path(struct _reent *r, const char *path)
+{
+	park();
+	return -1;
+}
+
+static int park_truncate(struct _reent *r, void *fd, off_t size)
+{
+	park();
+	return -1;
+}
+
+/*
+ * Closes every file on the card before the program ends. The server threads
+ * still run, and would fail on a file closed under them, so they are held
+ * at their next card call first.
+ */
+static void close_card(void)
+{
+	static devoptab_t parked;
+	int dev = FindDevice("sdmc:");
+	const devoptab_t *card;
+
+	if (dev < 0)
+		return;
+	card = devoptab_list[dev];
+	parked = *card;
+	parked.open_r = park_open;
+	parked.close_r = park_fd;
+	parked.write_r = park_write;
+	parked.read_r = park_read;
+	parked.seek_r = park_seek;
+	parked.fstat_r = park_fstat;
+	parked.stat_r = park_stat;
+	parked.lstat_r = park_stat;
+	parked.unlink_r = park_path;
+	parked.ftruncate_r = park_truncate;
+	parked.fsync_r = park_fd;
+	devoptab_list[dev] = &parked;
+	svcSleepThread(CARD_REST_NS);
+	for (int fd = STDERR_FILENO + 1; fd < MOST_FILES; ++fd) {
+		__handle *h = __get_handle(fd);
+
+		if (h && h->device == (unsigned int)dev)
+			card->close_r(_REENT, h->fileStruct);
+	}
+}
+
 void local_quit(void)
 {
 	if (!started)
 		return;
-	/* tells HOME the program is closing */
+	close_card();
+	/*
+	 * aptExit() only prepares the close. The call it leaves in
+	 * __system_retAddr does it. Without that call the console takes the
+	 * end for a crash and restarts.
+	 */
 	aptExit();
+	if (__system_retAddr)
+		__system_retAddr();
 	svcExitProcess();
 }
 

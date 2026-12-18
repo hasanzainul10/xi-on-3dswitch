@@ -8185,6 +8185,8 @@ static void log_counts(const struct xi_zone *z)
 /* characters drawn, and of the NPCs those in player gear and the others */
 static u32 g_players, g_dressed, g_modelled, g_models_drawn;
 static int g_net, g_placed;
+/* placed, and not yet settled onto the floor the collision gives */
+static int g_unsettled;
 static u32 g_changes; /* the zone changes taken */
 static u64 g_waited; /* when the wait for a zone was last logged */
 static u32 g_moved; /* the times the server put us somewhere (0x065) */
@@ -12577,6 +12579,7 @@ static void net_frame(float dt)
 		memcpy(g_zone.pos, g_me, sizeof(g_me));
 		to_self();
 		g_placed = 1;
+		g_unsettled = 1;
 		log_line("we are %u, status %u, hp %u%%\n", g_zone.self_index,
 			 g_zone.status, g_zone.hpp);
 		/* once a zone, not when the server moves us (0x05B, 0x065) */
@@ -12593,6 +12596,19 @@ static void net_frame(float dt)
 			}
 		}
 		g_walking = 1;
+	}
+	/*
+	 * A place above the floor (a trip's, a warp's) is settled onto it as
+	 * soon as the collision is read. Walking takes no step this large.
+	 */
+	if (g_unsettled && g_placed && col_ready() &&
+	    (int)g_zone.zone == g_pack_zone) {
+		float was_y = g_me[1];
+
+		g_me[1] = ground(g_me[0], g_me[1], g_me[2]);
+		g_zone.pos[1] = g_me[1];
+		g_unsettled = 0;
+		log_line("settled %.1f to %.1f\n", was_y, g_me[1]);
 	}
 	was = tick;
 	tick = svcGetSystemTick();

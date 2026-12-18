@@ -17,7 +17,9 @@ doors.bin, little-endian:
 import collections
 import os
 import struct
+import sys
 
+import collision3ds
 import xifiles
 import zone3ds
 
@@ -32,6 +34,9 @@ Leaf = collections.namedtuple('Leaf', 'tag hinge turn instances')
 def find(game, image, zone, dump):
     """The zone's leaves that move, each with its instances in the dump."""
     xifiles.IMAGE = image
+    path = collision3ds.zone_file(xifiles.Files(game), zone)
+    if not path or not os.path.exists(path):
+        sys.exit(f'{game}: no file for zone {zone}')
     leaves = zone3ds.door_leaves(game, zone)
     if not leaves:
         return []

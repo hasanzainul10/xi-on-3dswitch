@@ -20,6 +20,8 @@
 #define HEAD 32
 #define TABLE 16
 #define ENTRY 24
+/* an entry with a far copy of its list (tools/far_nds.py) */
+#define ENTRY_FAR 32
 #define MAX_TILE 32
 /* polygon ids: a sprite's, and the see-through copy's, which must differ */
 #define SPRITE_ID 3
@@ -32,9 +34,15 @@
 #define SIGHT_BYTES 20
 /* how near a cell's edge the next is read ahead (1/16 yalm) */
 #define AHEAD_EDGE 32
-/* lists loaded at once, and a list's groups at most */
-#define CACHE 64
-#define CACHE_BYTES (512 * 1024)
+/*
+ * lists loaded at once, and a list's groups at most. A town's view takes
+ * more than a megabyte of lists: only the DSi has the memory for it.
+ */
+#define CACHE 96
+#define CACHE_BYTES_DSI (4096 * 1024)
+#ifndef CACHE_BYTES_DS
+#define CACHE_BYTES_DS (512 * 1024)
+#endif
 /*
  * The heap the cache leaves the rest of the client, in one piece: gear,
  * sounds and Wi-Fi fail without it, and a DS online has little.
@@ -47,6 +55,10 @@
  */
 #define NEAR 4
 #define FAR (30 * 16)
+/* past this, along the camera's forward, a group's far copy is drawn */
+#define FAR_FROM (12 * 16)
+/* and from here on, as many as it takes to fit the view in BUDGET */
+#define FAR_LEAST (4 * 16)
 #define EYE 16
 #define AWAY_MIN (3 * 16)
 #define AWAY_MAX (15 * 16)
@@ -80,11 +92,12 @@
 /* pixels from the screen's middle to its top for a tangent of 1 */
 #define FOCAL (SCREEN_HEIGHT / 2 * 4096 / TAN_Y)
 /*
- * the groups' cost a frame sends at most: the 3D engine keeps 2048 polygons
- * and 6144 vertices, but those off the screen are not kept, and a group's
- * box takes in some
+ * the groups' cost a frame aims at: the 3D engine keeps 2048 polygons and
+ * 6144 vertices, but those off the screen are not kept, and a group's box
+ * takes in some. While the engine still has room, up to BUDGET_MOST goes.
  */
 #define BUDGET 3500
+#define BUDGET_MOST 5500
 /* the groups a frame draws at most */
 #define FRAME_GROUPS 1024
 /*
@@ -109,6 +122,8 @@
 #define POLYGONS 2048
 #define VERTICES 6144
 #define PIECES 64
+/* polygons short of full, the map stops */
+#define ROOM_LEFT 32
 /*
  * texture memory, banks A to D in LCD mode: the map's textures fill A to
  * C, and D is the characters' (npc.c)
@@ -127,15 +142,20 @@ _Static_assert(NPC_FX_PALETTE + 64 <= MAP_PALETTE,
 
 struct entry {
 	int16_t col, row;
+	/* its place in cache, or -1 */
+	int16_t slot;
 	/* its middle's height, 1/16 yalm */
 	int32_t height;
 	uint32_t at, n, whole;
 };
 
-/* a list's group: its cost (mesh_nds.py), its box and list */
+/*
+ * a list's group: its cost (mesh_nds.py), its box's middle from the tile's
+ * and half its size (1/16 yalm), and its list
+ */
 struct group {
 	uint16_t cost;
-	int16_t box[6];
+	int16_t mid[3], half[3];
 	const uint32_t *list;
 };
 
@@ -145,6 +165,10 @@ static FILE *file;
 static int tile = 16;
 /* a place to stand, from mesh.bin */
 static int32_t start[3];
+/*
+ * the lists, then each one's far copy in the same order, its whole 0 where
+ * the zone has none
+ */
 static struct entry *entries;
 static int nentries;
 static uint32_t lists_at;
@@ -237,11 +261,12 @@ static struct {
 } cache[CACHE];
 static uint32_t frame, cache_bytes;
 /*
- * the entry the last view wanted and did not have, or -1, and whether
- * it is for the cell ahead, which takes only free room
+ * the entry the last view wanted and did not have, or -1, and what for:
+ * the cell ahead, which takes only free room, the better copy of a list it
+ * has, which takes no other's place in view, or a hole in the view
  */
 static int wanted = -1;
-static bool wanted_ahead;
+static enum { FOR_AHEAD, FOR_BETTER, FOR_HOLE } wanted_for;
 
 static int16_t s16_at(const uint8_t *p)
 {
@@ -291,6 +316,8 @@ static void drop(int c)
 {
 	if (cache[c].list)
 		cache_bytes -= entries[cache[c].e].whole;
+	if (cache[c].e >= 0)
+		entries[cache[c].e].slot = -1;
 	free(cache[c].list);
 	free(cache[c].groups);
 	cache[c].groups = NULL;
@@ -471,8 +498,8 @@ static int read_cells(int n, uint32_t at)
 	return 0;
 }
 
-/* Reads the lists' table. */
-static int read_tables(uint32_t at)
+/* Reads the lists' table, its entries size bytes each. */
+static int read_tables(uint32_t at, int size)
 {
 	uint8_t head[TABLE], *table;
 	int i;
@@ -480,26 +507,34 @@ static int read_tables(uint32_t at)
 	if (read_at(at, TABLE, head))
 		return -1;
 	nentries = (int)u32_at(head);
-	lists_at = u32_at(head + 4) + (uint32_t)nentries * ENTRY;
+	lists_at = u32_at(head + 4) + (uint32_t)nentries * size;
 	if (read_cells((int)u32_at(head + 8), u32_at(head + 12)))
 		return -1;
-	table = malloc((size_t)nentries * ENTRY);
-	entries = malloc(sizeof(*entries) * nentries);
+	table = malloc((size_t)nentries * size);
+	entries = calloc((size_t)nentries * 2 + 1, sizeof(*entries));
 	if (!table || !entries ||
-	    read_at(u32_at(head + 4), (uint32_t)nentries * ENTRY, table)) {
+	    read_at(u32_at(head + 4), (uint32_t)nentries * size, table)) {
 		log_line("%s: no room for its %d lists\n", path, nentries);
 		free(table);
 		return -1;
 	}
 	for (i = 0; i < nentries; i++) {
-		const uint8_t *p = table + i * ENTRY;
+		const uint8_t *p = table + i * size;
+		struct entry *e = &entries[i], *far = e + nentries;
 
-		entries[i].col = s16_at(p);
-		entries[i].row = s16_at(p + 2);
-		entries[i].height = (int32_t)u32_at(p + 4);
-		entries[i].at = u32_at(p + 8);
-		entries[i].n = u32_at(p + 12);
-		entries[i].whole = u32_at(p + 16);
+		e->col = s16_at(p);
+		e->row = s16_at(p + 2);
+		e->slot = -1;
+		e->height = (int32_t)u32_at(p + 4);
+		*far = *e;
+		e->at = u32_at(p + 8);
+		e->n = u32_at(p + 12);
+		e->whole = u32_at(p + 16);
+		if (size == ENTRY_FAR) {
+			far->at = u32_at(p + 20);
+			far->n = u32_at(p + 24);
+			far->whole = u32_at(p + 28);
+		}
 	}
 	free(table);
 	return 0;
@@ -588,13 +623,15 @@ int map3d_open(const char *dir)
 	uint8_t head[HEAD];
 	uint32_t tex_bytes;
 	uint64_t t = xi_ms();
-	int i;
+	int i, version;
 
 	map3d_close();
 	snprintf(path, sizeof(path), "%s/mesh.bin", dir);
 	file = fopen(path, "rb");
-	if (read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ||
-	    s16_at(head + 4) != 12) {
+	version = read_at(0, HEAD, head) || memcmp(head, "XN3D", 4) ?
+			  0 :
+			  s16_at(head + 4);
+	if (version != 12 && version != 13) {
 		if (file)
 			fclose(file);
 		file = NULL;
@@ -607,7 +644,8 @@ int map3d_open(const char *dir)
 	wanted = -1;
 	for (i = 0; i < CACHE; i++)
 		cache[i].e = -1;
-	if (tile < 1 || tile > MAX_TILE || read_tables(HEAD + tex_bytes) ||
+	if (tile < 1 || tile > MAX_TILE ||
+	    read_tables(HEAD + tex_bytes, version == 13 ? ENTRY_FAR : ENTRY) ||
 	    load_textures(tex_bytes)) {
 		log_line("%s: did not open\n", path);
 		fclose(file);
@@ -880,17 +918,6 @@ static int first_at(int row, int col)
 	return lo;
 }
 
-static int cached(int e)
-{
-	int i;
-
-	for (i = 0; i < CACHE; i++) {
-		if (cache[i].e == e)
-			return i;
-	}
-	return -1;
-}
-
 /*
  * Finds a loaded list's groups: how many, then each one's box and own
  * list. False if they do not fit what was loaded.
@@ -898,7 +925,7 @@ static int cached(int e)
 static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 {
 	uint32_t words = e->whole / 4, at = 1;
-	int k, n = words ? (int)list[0] : 0;
+	int i, k, n = words ? (int)list[0] : 0;
 
 	if (n > GROUPS)
 		return false;
@@ -912,7 +939,11 @@ static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 		if (at + 5 > words || at + 5 + list[at + 4] > words)
 			return false;
 		g->cost = (uint16_t)(list[at] >> 16);
-		memcpy(g->box, box, sizeof(g->box));
+		for (i = 0; i < 3; i++) {
+			g->mid[i] = (int16_t)((box[i] + box[3 + i]) / 2);
+			/* a little over, for the camera between units */
+			g->half[i] = (int16_t)((box[3 + i] - box[i]) / 2 + 2);
+		}
 		g->list = &list[at + 4];
 		at += 5 + list[at + 4];
 	}
@@ -961,25 +992,70 @@ static bool in_view(const int32_t mid[3], int32_t r)
 	       side < wide && rise > -high && rise < high;
 }
 
-/* Half a box's diagonal (1/16 yalm), a little over: its ball's radius. */
-static int32_t half_diagonal(const int16_t box[6])
-{
-	int32_t x = box[3] - box[0], y = box[4] - box[1], z = box[5] - box[2];
-	int32_t most = x > y ? x : y, rest;
+/*
+ * The view's sides, for boxes: each one's normal into the view, 4.12, the
+ * same without signs, and how far past the camera it starts (1/16 yalm,
+ * 4.12). The first faces ahead.
+ */
+#define SIDES 6
+static struct side {
+	int32_t n[3], size[3], from;
+} sides[SIDES] DTCM_BSS;
 
-	most = most > z ? most : z;
-	rest = x + y + z - most;
-	/* the longest side and half the rest: within 12% of the diagonal */
-	return (most + rest / 2) / 2 + 2;
+/* Pixels the view is moved up, for the photo's strips. */
+static int shift_px;
+
+/* Sets the sides from the camera's axes and lens. */
+static void set_sides(void)
+{
+	/* the strip's middle, as a tangent: what is shown of the view */
+	int32_t mid = tan_y * 2 * shift_px / SCREEN_HEIGHT;
+	int i, k;
+
+	for (i = 0; i < 3; i++) {
+		int32_t ahead = axes12[6 + i], side = axes12[i];
+		int32_t rise = axes12[3 + i];
+
+		sides[0].n[i] = ahead;
+		sides[1].n[i] = -ahead;
+		sides[2].n[i] = (ahead * tan_x >> 12) + side;
+		sides[3].n[i] = (ahead * tan_x >> 12) - side;
+		sides[4].n[i] = (ahead * (tan_y + mid) >> 12) + rise;
+		sides[5].n[i] = (ahead * (tan_y - mid) >> 12) - rise;
+		for (k = 0; k < SIDES; k++)
+			sides[k].size[i] = abs(sides[k].n[i]);
+	}
+	sides[0].from = NEAR << 12;
+	sides[1].from = -FAR * 4096;
 }
 
-/* A group's box's middle (1/16 yalm). */
-static void group_mid(const struct entry *e, const struct group *g,
-		      int32_t mid[3])
+/*
+ * Whether any of group g's box may be in view, its tile's middle at from
+ * the camera. A box wholly past one side is not: past the far one, the fog
+ * hides it. Sets ahead to how far along the camera's forward it starts and
+ * away to how far it is, its three ways added (1/16 yalm).
+ */
+static inline bool ARM_CODE box_in_view(const struct group *g,
+					const int32_t at[3], int32_t *ahead,
+					int32_t *away)
 {
-	mid[0] = (e->col * tile * 2 + tile) * 8 + (g->box[0] + g->box[3]) / 2;
-	mid[1] = e->height + (g->box[1] + g->box[4]) / 2;
-	mid[2] = (e->row * tile * 2 + tile) * 8 + (g->box[2] + g->box[5]) / 2;
+	int32_t x = at[0] + g->mid[0], y = at[1] + g->mid[1];
+	int32_t z = at[2] + g->mid[2];
+	int32_t w = g->half[0], h = g->half[1], l = g->half[2];
+	const struct side *s;
+
+	for (s = sides; s < &sides[SIDES]; s++) {
+		int32_t lean = x * s->n[0] + y * s->n[1] + z * s->n[2];
+		int32_t reach =
+			w * s->size[0] + h * s->size[1] + l * s->size[2];
+
+		if (lean + reach < s->from)
+			return false;
+		if (s == sides)
+			*ahead = (lean - reach) >> 12;
+	}
+	*away = abs(x) + abs(y) + abs(z);
+	return true;
 }
 
 /* Sets the matrix for a loaded list's tile, in the camera's space. */
@@ -1010,46 +1086,116 @@ static void tile_matrix(int c)
 	glLoadMatrix4x3(&m);
 }
 
-/* the groups a frame draws, nearest first */
-static struct {
-	int n;
-	uint8_t c[FRAME_GROUPS], k[FRAME_GROUPS];
-	int32_t away[FRAME_GROUPS];
-} near;
+/*
+ * the groups a frame draws: each one's slot in cache, the slot of its far
+ * copy while that may stand in for it, else NO_SLOT, its number in both,
+ * and how far it is in yalms, at most AWAYS - 1. order has them nearest
+ * first, count how many are at each distance.
+ */
+#define NO_SLOT 0xFF
+#define AWAYS 64
+static struct near {
+	uint8_t c, far, k, away;
+} near[FRAME_GROUPS];
+static uint16_t order[FRAME_GROUPS], count[AWAYS];
+static int nnear;
 
-/* Puts a loaded list's groups in mask that are in view in near. */
-static void gather(int c, const uint64_t mask[2])
+/*
+ * Puts group k of a list in near if it is in view, from the copy its
+ * distance asks for or the one that is loaded: slot c, or f, its far
+ * copy's, either of them -1 without one. Its tile's middle is at from the
+ * camera.
+ */
+static inline void ARM_CODE gather_one(int c, int f, int k, const int32_t at[3])
 {
-	const struct entry *e = &entries[cache[c].e];
-	int k, j;
+	int from = c < 0 ? f : c;
+	const struct group *g = &cache[from].groups[k];
+	int32_t away, ahead = 0;
+	uint8_t far = NO_SLOT;
 
-	cache[c].drawn = frame;
-	for (k = 0; k < cache[c].ngroups; k++) {
-		const struct group *g = &cache[c].groups[k];
-		int32_t mid[3], away;
-
-		if (!(mask[k >> 6] >> (k & 63) & 1))
-			continue;
-		group_mid(e, g, mid);
-		/* the geometry engine is slow: only the groups in view */
-		if (!in_view(mid, half_diagonal(g->box)) ||
-		    near.n == FRAME_GROUPS)
-			continue;
-		away = abs(mid[0] - eye[0]) + abs(mid[1] - eye[1]) +
-		       abs(mid[2] - eye[2]);
-		for (j = near.n++; j > 0 && near.away[j - 1] > away; j--) {
-			near.c[j] = near.c[j - 1];
-			near.k[j] = near.k[j - 1];
-			near.away[j] = near.away[j - 1];
-		}
-		near.c[j] = (uint8_t)c;
-		near.k[j] = (uint8_t)k;
-		near.away[j] = away;
+	/* a far copy has kept none of some groups */
+	if (!g->cost || nnear == FRAME_GROUPS)
+		return;
+	/* the geometry engine is slow: only the groups in view */
+	if (!box_in_view(g, at, &ahead, &away))
+		return;
+	if (c >= 0 && f >= 0 && k < cache[f].ngroups) {
+		if (ahead > FAR_FROM)
+			from = f;
+		else if (ahead > FAR_LEAST)
+			far = (uint8_t)f;
 	}
+	cache[from].drawn = frame;
+	if (!cache[from].groups[k].cost)
+		return;
+	away = away >> 4 < AWAYS ? away >> 4 : AWAYS - 1;
+	near[nnear++] =
+		(struct near){ (uint8_t)from, far, (uint8_t)k, (uint8_t)away };
+	count[away]++;
 }
 
-/* Pixels the view is moved up, for the photo's strips. */
-static int shift_px;
+/*
+ * Puts list i's groups in mask that are in view in near. A town's frame
+ * tests hundreds of them, so this is ARM code in the fast memory.
+ */
+static void ARM_CODE ITCM_CODE gather(int i, const uint64_t mask[2])
+{
+	int c = entries[i].slot, f = entries[i + nentries].slot, k, w;
+	int any = c < 0 ? f : c, n = cache[any].ngroups;
+	const struct entry *e = &entries[cache[any].e];
+	const int32_t at[3] = { (e->col * tile * 2 + tile) * 8 - eye[0],
+				e->height - eye[1],
+				(e->row * tile * 2 + tile) * 8 - eye[2] };
+
+	for (w = 0; w < GROUPS / 32; w++) {
+		uint32_t bits = (uint32_t)(mask[w >> 1] >> ((w & 1) * 32));
+
+		for (k = w * 32; bits && k < n; k++, bits >>= 1)
+			if (bits & 1)
+				gather_one(c, f, k, at);
+	}
+	/* a copy the view did without may make room for others */
+	if (f < 0 || cache[f].drawn != frame)
+		cache[any].drawn = frame;
+}
+
+/* Puts the groups gathered in order. */
+static void arrange(void)
+{
+	int i, at = 0;
+
+	for (i = 0; i < AWAYS; i++) {
+		int n = count[i];
+
+		count[i] = (uint16_t)at;
+		at += n;
+	}
+	for (i = 0; i < nnear; i++)
+		order[count[near[i].away]++] = (uint16_t)i;
+}
+
+/*
+ * Takes far copies for groups nearer than FAR_FROM, the farthest first,
+ * while the view costs more than left: a wall a little off its shape is
+ * better than none.
+ */
+static void fit(int left)
+{
+	int i;
+
+	for (i = 0; i < nnear; i++)
+		left -= cache[near[i].c].groups[near[i].k].cost;
+	for (i = nnear - 1; i >= 0 && left < 0; i--) {
+		struct near *g = &near[order[i]];
+
+		if (g->far == NO_SLOT)
+			continue;
+		left += cache[g->c].groups[g->k].cost;
+		left -= cache[g->far].groups[g->k].cost;
+		g->c = g->far;
+		cache[g->c].drawn = frame;
+	}
+}
 
 void map3d_shift(int px)
 {
@@ -1071,7 +1217,9 @@ static void project(void)
 /* the lists a frame draws, nearest first, and the one it wants loaded */
 static struct {
 	int n, best, far;
-	uint8_t shown[CACHE];
+	/* the nearest list whose better copy is not loaded, or -1 */
+	int better, better_far;
+	uint16_t shown[CACHE];
 	int32_t away[CACHE];
 	uint64_t mask[CACHE][2];
 } pick;
@@ -1085,23 +1233,46 @@ static int list_away(const struct entry *e)
 	return dx * dx + dz * dz;
 }
 
+/*
+ * The copy of list i, its middle at mid, that the view lacks, or -1. Its
+ * groups near the camera need the list and those far off its far copy, so
+ * one between needs both: the list first by the player, and past that its
+ * far copy, which fills the view sooner.
+ */
+static int lacks(int i, const int32_t mid[3])
+{
+	int32_t ahead = along(mid, 6), reach = tile * 12;
+	bool far = entries[i + nentries].whole != 0;
+	bool whole = !far || ahead - reach <= FAR_FROM;
+
+	far = far && ahead + reach > FAR_FROM && entries[i + nentries].slot < 0;
+	whole = whole && entries[i].slot < 0;
+	if (whole && (!far || list_away(&entries[i]) <= tile * tile))
+		return i;
+	return far ? i + nentries : -1;
+}
+
 /* Puts list i, its groups in mask, in the frame if it is in view. */
 static void consider(int i, const uint64_t mask[2])
 {
 	const struct entry *e = &entries[i];
 	int32_t mid[3] = { (e->col * tile * 2 + tile) * 8, e->height,
 			   (e->row * tile * 2 + tile) * 8 };
-	int c, k, far = list_away(e);
+	int k, far = list_away(e), want;
 
 	if (!in_view(mid, tile * 16))
 		return;
-	c = cached(i);
-	if (c < 0) {
+	want = lacks(i, mid);
+	if (e->slot < 0 && entries[i + nentries].slot < 0) {
 		if (far < pick.far) {
 			pick.far = far;
-			pick.best = i;
+			pick.best = want < 0 ? i : want;
 		}
 		return;
+	}
+	if (want >= 0 && far < pick.better_far) {
+		pick.better_far = far;
+		pick.better = want;
 	}
 	if (pick.n == CACHE)
 		return;
@@ -1112,7 +1283,7 @@ static void consider(int i, const uint64_t mask[2])
 		pick.mask[k][0] = pick.mask[k - 1][0];
 		pick.mask[k][1] = pick.mask[k - 1][1];
 	}
-	pick.shown[k] = (uint8_t)c;
+	pick.shown[k] = (uint16_t)i;
 	pick.away[k] = far;
 	pick.mask[k][0] = mask[0];
 	pick.mask[k][1] = mask[1];
@@ -1137,9 +1308,23 @@ static void consider_round(void)
 	}
 }
 
+/* The copy of list i to read ahead, by its distance, or -1 with one loaded. */
+static int first_copy(int i)
+{
+	const struct entry *e = &entries[i];
+	int far = FAR_FROM / 16 + tile / 2;
+
+	if (e->slot >= 0 || entries[i + nentries].slot >= 0)
+		return -1;
+	return entries[i + nentries].whole && list_away(e) > far * far ?
+		       i + nentries :
+		       i;
+}
+
 void map3d_view(void)
 {
-	int i;
+	/* the doors' cost is not known yet: the last frame's is near it */
+	int i, left = BUDGET - leaves_cost;
 
 	if (!on)
 		return;
@@ -1159,6 +1344,8 @@ void map3d_view(void)
 	pick.n = 0;
 	pick.best = -1;
 	pick.far = INT32_MAX;
+	pick.better = -1;
+	pick.better_far = INT32_MAX;
 	/* what the player's cell sees, or without one, all round */
 	if (here >= 0) {
 		for (i = 0; i < nsight; i++)
@@ -1168,18 +1355,35 @@ void map3d_view(void)
 		consider_round();
 	}
 	wanted = pick.best;
-	/*
-	 * nothing in view to load: what the cell ahead sees, one a frame, in
-	 * room the cache has free
-	 */
-	wanted_ahead = wanted < 0;
+	wanted_for = FOR_HOLE;
+	if (wanted < 0) {
+		wanted = pick.better;
+		wanted_for = FOR_BETTER;
+	}
+	/* nothing in view to load: what the cell ahead sees, one a frame */
+	if (wanted < 0)
+		wanted_for = FOR_AHEAD;
 	for (i = 0; wanted < 0 && ahead_cell >= 0 && i < nahead; i++)
-		if (ahead[i].list < nentries && cached(ahead[i].list) < 0)
-			wanted = ahead[i].list;
+		if (ahead[i].list < nentries)
+			wanted = first_copy(ahead[i].list);
 	project();
-	near.n = 0;
+	set_sides();
+	nnear = 0;
+	memset(count, 0, sizeof(count));
 	for (i = 0; i < pick.n; i++)
 		gather(pick.shown[i], pick.mask[i]);
+	arrange();
+	fit(left);
+}
+
+/* whether the 3D engine's polygon or vertex memory is nearly full */
+static bool engine_full(void)
+{
+	int polygons = GFX_POLYGON_RAM_USAGE;
+	int vertices = GFX_VERTEX_RAM_USAGE;
+
+	return polygons >= POLYGONS - ROOM_LEFT ||
+	       vertices >= VERTICES - 3 * ROOM_LEFT;
 }
 
 /*
@@ -1189,17 +1393,20 @@ void map3d_view(void)
  */
 static void draw_map(void)
 {
-	int i, last = -1, left = BUDGET - leaves_cost;
+	int i, last = -1, left = BUDGET_MOST - leaves_cost;
 
 	/* the compressed textures' colour pairs */
 	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
-	for (i = 0; i < near.n; i++) {
-		const struct group *g = &cache[near.c[i]].groups[near.k[i]];
+	for (i = 0; i < nnear; i++) {
+		const struct near *at = &near[order[i]];
+		const struct group *g = &cache[at->c].groups[at->k];
 
 		if (g->cost > left)
 			continue;
-		if (near.c[i] != last) {
-			last = near.c[i];
+		if (left < BUDGET_MOST - BUDGET && engine_full())
+			break;
+		if (at->c != last) {
+			last = at->c;
 			tile_matrix(last);
 		}
 		glCallList(g->list);
@@ -1637,6 +1844,7 @@ static bool let_go(const struct entry *e, bool stale)
 static bool make_room(const struct entry *e, int *c, uint8_t **packed,
 		      uint32_t **list)
 {
+	uint32_t most = isDSiMode() ? CACHE_BYTES_DSI : CACHE_BYTES_DS;
 	bool short_heap = false;
 
 	for (;;) {
@@ -1645,7 +1853,7 @@ static bool make_room(const struct entry *e, int *c, uint8_t **packed,
 		for (i = 0; i < CACHE; i++)
 			if (cache[i].e < 0)
 				empty = i;
-		if (empty >= 0 && cache_bytes + e->whole <= CACHE_BYTES) {
+		if (empty >= 0 && cache_bytes + e->whole <= most) {
 			*packed = malloc(e->n);
 			*list = malloc(e->whole);
 			if (*packed && *list && heap_spared()) {
@@ -1656,7 +1864,8 @@ static bool make_room(const struct entry *e, int *c, uint8_t **packed,
 			free(*list);
 			short_heap = true;
 		}
-		if (wanted_ahead || !let_go(e, short_heap))
+		if (wanted_for == FOR_AHEAD ||
+		    !let_go(e, short_heap || wanted_for == FOR_BETTER))
 			return false;
 	}
 }
@@ -1671,8 +1880,16 @@ bool map3d_work(void)
 	if (!on || wanted < 0)
 		return false;
 	e = &entries[wanted];
-	if (!make_room(e, &c, &packed, &list))
-		return false;
+	if (!make_room(e, &c, &packed, &list)) {
+		/* a hole its far copy, which is smaller, may still fill */
+		if (wanted_for != FOR_HOLE || wanted >= nentries ||
+		    !entries[wanted + nentries].whole)
+			return false;
+		wanted += nentries;
+		e = &entries[wanted];
+		if (!make_room(e, &c, &packed, &list))
+			return false;
+	}
 	if (!read_at(lists_at + e->at, e->n, packed) &&
 	    lz11_size(packed, e->n) == e->whole &&
 	    !lz11_decode(packed, e->n, (uint8_t *)list) &&
@@ -1687,6 +1904,7 @@ bool map3d_work(void)
 		cache[c].ngroups = 0;
 	}
 	cache[c].e = wanted;
+	entries[wanted].slot = (int16_t)c;
 	cache[c].drawn = frame;
 	free(packed);
 	free(list);

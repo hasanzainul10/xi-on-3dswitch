@@ -3,7 +3,7 @@ tiles, for a camera behind the player with perspective (map3d.c).
 
 Usage: mesh_nds.py <zone.xizd> <zone.nav> --out <dir>
       [--npcs <npc_list.sql> --places <places.tsv> --zone N]
-      [--game <game folder> --image <FFXiMain>]
+      [--game <game folder> --image <FFXiMain>] [--far [--keep-sights]]
 
 The camera turns and tilts freely, so every lit triangle is kept. Two
 that make a flat quad are sent as one, which the DS counts as one
@@ -23,20 +23,28 @@ and the client sends only those.
 With --game, the zone's door leaves and lifts are left out, so they can
 move, and go to <out>/doors.bin (tools/doors_nds.py).
 
+With --far, each list has a second copy of fewer triangles for where it is
+far from the camera (tools/far_nds.py). --keep-sights takes what each cell
+sees, the slowest part, from the <out>/mesh.bin there is, if its lists are
+these.
+
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 12), 0 (u16), how many textures (u16), the
-  scale (u16, pixels a yalm, 8.8 fixed), the textures' bytes (u32), a
-  place to stand (3 x s32, 1/256 yalm: the walkable square nearest the
-  middle of them), 0 (u16), TILE_YALMS (u16), then the textures: the
-  bytes of texture memory's three slots that are used and of the colour
-  pairs (4 x u32), then each slot's from its start and the pairs
+  "XN3D", version (u16, 12, or 13 with far copies), 0 (u16), how many
+  textures (u16), the scale (u16, pixels a yalm, 8.8 fixed), the
+  textures' bytes (u32), a place to stand (3 x s32, 1/256 yalm: the
+  walkable square nearest the middle of them), 0 (u16), TILE_YALMS
+  (u16), then the textures: the bytes of texture memory's three slots
+  that are used and of the colour pairs (4 x u32), then each slot's from
+  its start and the pairs
   (tools/tex4x4_nds.py), then
     how many lists (u32), where they start (u32, from the file's
     start), how many cells (u32), where they start (u32)
   then for each list, by tile row (z) then column (x):
     the tile's column and row (s16 each), its middle's height (s32,
     1/16 yalm, the game's y), where its list starts past the lists'
-    table (u32), its bytes packed (u32) and unpacked (u32), 0 (u32)
+    table (u32), its bytes packed (u32) and unpacked (u32), then 0 (u32)
+    in version 12, and in 13 the same three of its far copy, which has
+    the list's groups in their order, some empty, at a cost of 0
   then the lists, LZ11 (tools/lz11.py). Unpacked, a list is how many
   groups it has (u32), then each group: 0xFFFF (u16), its cost, the more
   of its polygons and a third of its vertices (u16), its box (6 x s16:
@@ -64,6 +72,7 @@ import time
 import numpy as np
 
 import doors_nds
+import far_nds
 import lz11
 import map_nds
 import pvs_nds
@@ -79,8 +88,8 @@ TEXTURE_SMALLEST, TEXTURE_LARGEST = 8, 256
 TEXTURE_SHRINK = 2
 # pixels a yalm, as the sprites are drawn
 SCALE = 16
-# a list's entry in mesh.bin
-ENTRY = 24
+# a list's entry in mesh.bin, and with its far copy
+ENTRY, ENTRY_FAR = 24, 32
 # world tiles, the height bands they are split into, and the cubes a
 # list's groups are (yalms)
 TILE_YALMS = 16
@@ -136,6 +145,10 @@ def parse_args(argv=None):
     ap.add_argument('--game', help='the game folder, for the doors')
     ap.add_argument('--image', default=xifiles.IMAGE,
                     help='the unpacked FFXiMain, for the doors')
+    ap.add_argument('--far', action='store_true',
+                    help='add the copies drawn far from the camera')
+    ap.add_argument('--keep-sights', action='store_true',
+                    help='keep what the cells see from the old mesh.bin')
     return ap.parse_args(argv)
 
 
@@ -576,17 +589,98 @@ def tile_lists(kept, params, sizes):
             t, pl = tris[mine], place[mine]
             where[t] = len(out) * GROUPS_MOST + len(groups)
             rel = corners[t] - centre
-            lo = np.floor(rel.min(axis=(0, 1)) * 16) - 1
-            hi = np.ceil(rel.max(axis=(0, 1)) * 16) + 1
-            cost, words = chunk_list(t, pl, uv[t], colours[t], alpha31[t],
-                                     tex[t], params, sizes)
-            groups.append(struct.pack('<HH6h', 0xFFFF, min(cost, 0xFFFF),
-                                      *(int(v) for v in lo),
-                                      *(int(v) for v in hi)) + words)
+            groups.append(group_of(t, pl, rel, kept[1:], params, sizes))
         data = struct.pack('<I', len(groups)) + b''.join(groups)
         out.append((c, r, int(round(height * 16)), lz11.compress(data),
                     len(data)))
     return out, dropped, where
+
+
+def group_of(tris, place, rel, kept, params, sizes):
+    """A list's group as mesh.bin has it, its triangles at place
+    (VERTEX_UNIT) and rel (yalms) from the tile's middle."""
+    uv, colours, tex, alpha31 = kept
+    lo = np.floor(rel.min(axis=(0, 1)) * 16) - 1
+    hi = np.ceil(rel.max(axis=(0, 1)) * 16) + 1
+    cost, words = chunk_list(tris, place, uv[tris], colours[tris],
+                             alpha31[tris], tex[tris], params, sizes)
+    return struct.pack('<HH6h', 0xFFFF, min(cost, 0xFFFF),
+                       *(int(v) for v in lo), *(int(v) for v in hi)) + words
+
+
+def far_lists(kept, lists, where, params, sizes):
+    """Each list's far copy, packed, and its unpacked size. A group none
+    of whose triangles are left is empty."""
+    corners, uv, colours, tex, alpha31 = kept
+    ok = np.flatnonzero(where >= 0)
+    left, at, attrs = far_nds.thinned(
+        corners[ok], np.concatenate([uv, channels(colours)], axis=2)[ok],
+        (tex * 32 + alpha31)[ok], where[ok])
+    ids = ok[left]
+    rgb = np.clip(np.rint(attrs[..., 2:]), 0, 31).astype(int)
+    look = (attrs[..., :2], rgb[..., 0] | rgb[..., 1] << 5 | rgb[..., 2] << 10,
+            tex[ids], alpha31[ids])
+    group = where[ids]
+    order = np.argsort(group, kind='stable')
+    out = []
+    for n, (c, r, height, _, _) in enumerate(lists):
+        centre = np.array([(c + 0.5) * TILE_YALMS, height / 16,
+                           (r + 0.5) * TILE_YALMS])
+        first = n * GROUPS_MOST
+        groups = []
+        # a list can be empty: every triangle of it too far from the tile
+        last = where[where // GROUPS_MOST == n].max(initial=first - 1)
+        for g in range(first, int(last) + 1):
+            a, b = np.searchsorted(group[order], [g, g + 1])
+            tris = order[a:b]
+            rel = at[tris] - centre
+            place = np.rint(rel * VERTEX_UNIT).astype(int)
+            fits = np.abs(place).max(axis=(1, 2), initial=0) <= VERTEX_MOST
+            tris, rel, place = tris[fits], rel[fits], place[fits]
+            groups.append(
+                group_of(tris, place, rel, look, params, sizes)
+                if len(tris) else struct.pack('<HH6hI', 0xFFFF, 0, *[0] * 6, 0))
+        data = struct.pack('<I', len(groups)) + b''.join(groups)
+        out.append((lz11.compress(data), len(data)))
+    print(f'far copies: {len(ids)} of {len(ok)} triangles, '
+          f'{sum(len(p) for p, _ in out) >> 10} KB', flush=True)
+    return out
+
+
+def kept_sights(path, lists):
+    """What each cell sees, from an old mesh.bin, as cell_sights() gives
+    it, or None if its lists are not these."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    if data[:4] != b'XN3D' or struct.unpack_from('<H', data, 4)[0] not in (
+            12, 13):
+        return None
+    size = ENTRY if data[4] == 12 else ENTRY_FAR
+    at = 32 + struct.unpack_from('<I', data, 12)[0]
+    count, lists_at, ncells, cells_at = struct.unpack_from('<4I', data, at)
+    if count != len(lists):
+        return None
+    for n, (c, r, height, packed, whole) in enumerate(lists):
+        c0, r0, h0, start, length, whole0 = struct.unpack_from(
+            '<2hiIII', data, lists_at + n * size)
+        start += lists_at + count * size
+        if (c, r, height, whole) != (c0, r0, h0, whole0) or \
+                lz11.decompress(packed) != lz11.decompress(
+                    data[start:start + length]):
+            return None
+    out = []
+    for n in range(ncells):
+        x, z, level, _, start, length, whole = struct.unpack_from(
+            '<3hHIII', data, cells_at + n * 20)
+        start += cells_at + ncells * 20
+        seen = lz11.decompress(data[start:start + length]) if whole else b''
+        masks = [(k, lo | hi << 64) for k, _, lo, hi in
+                 struct.iter_unpack('<HHQQ', seen)]
+        out.append(((x, z, level / 16), masks))
+    return out
 
 
 def leaf_lists(moving, owner, keep, kept, params, sizes):
@@ -699,22 +793,38 @@ def main(argv=None):
     packed = sum(len(item[3]) for item in lists)
     print(f'{len(lists)} lists, {packed >> 10} KB, '
           f'{dropped} too far from their tile', flush=True)
-    cells = cell_sights(corners[still], mat[still], where, floors)
+    cells = None
+    if args.keep_sights:
+        cells = kept_sights(os.path.join(args.out, 'mesh.bin'), lists)
+        print('sights kept' if cells else 'sights not kept: other lists',
+              flush=True)
+    if not cells:
+        cells = cell_sights(corners[still], mat[still], where, floors)
+    far = None
+    if args.far:
+        far = far_lists(tuple(a[still] for a in kept), lists, where, params,
+                        sizes)
     write_mesh(args.out, (SCALE, len(sizes), blob, start_place(floors)),
-               lists, cells)
+               lists, cells, far)
     doors_nds.write(args.out, leaves)
 
 
-def write_mesh(out, head_parts, lists, cells):
+def write_mesh(out, head_parts, lists, cells, far=None):
     scale, ntex, blob, start = head_parts
-    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 12, 0, ntex,
+    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 13 if far else 12, 0, ntex,
                        fixed8(scale), len(blob), *start, 0, TILE_YALMS)
     rows, bodies, at = [], [], 0
-    for c, r, height, packed, whole in lists:
-        rows.append(struct.pack('<2hiIIII', c, r, height, at, len(packed),
-                                whole, 0))
+    for n, (c, r, height, packed, whole) in enumerate(lists):
+        row = struct.pack('<2hiIII', c, r, height, at, len(packed), whole)
         bodies.append(packed)
         at += len(packed)
+        if far:
+            row += struct.pack('<III', at, len(far[n][0]), far[n][1])
+            bodies.append(far[n][0])
+            at += len(far[n][0])
+        else:
+            row += bytes(4)
+        rows.append(row)
     # the cells by row, column and level, and what each sees
     cells = sorted(cells, key=lambda cs: (cs[0][1], cs[0][0], cs[0][2]))
     sights, places, sat = [], [], 0
@@ -727,7 +837,7 @@ def write_mesh(out, head_parts, lists, cells):
         sights.append(packed)
         sat += len(packed)
     lists_at = len(head) + len(blob) + 16
-    cells_at = lists_at + len(rows) * ENTRY + at
+    cells_at = lists_at + sum(len(row) for row in rows) + at
     table = struct.pack('<4I', len(lists), lists_at, len(cells), cells_at)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, 'mesh.bin'), 'wb') as f:

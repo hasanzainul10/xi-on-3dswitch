@@ -48,6 +48,9 @@ int gear_kind(int race, uint16_t main);
  */
 int gear_shot(int race, uint16_t ranged);
 
+/* files read from the card and looks let go, since last asked */
+void gear_counts(int *reads, int *dropped);
+
 /* each frame, first: the frame's budget of files read from the card */
 void gear_frame(void);
 /*

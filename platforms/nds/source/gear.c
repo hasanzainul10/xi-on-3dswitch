@@ -120,6 +120,7 @@ static int ndrawings;
 static struct file *cache;
 static struct set *sets;
 static int ncache, nsets;
+static int file_reads, looks_dropped;
 static uint64_t load_until;
 static unsigned int ticks;
 
@@ -264,6 +265,7 @@ static struct file *file_of(int race, int slot, int model, int kind)
 	f->kind = kind;
 	f->known = true;
 	f->used = ++ticks;
+	file_reads++;
 	load(f);
 	return f;
 }
@@ -290,6 +292,14 @@ static int slot_at(const struct gear_look *look, int s)
 	    look->work == GEAR_EMOTE)
 		return -1;
 	return look->shot ? RANGED_SLOT : PROP_SLOT;
+}
+
+void gear_counts(int *reads, int *dropped)
+{
+	*reads = file_reads;
+	*dropped = looks_dropped;
+	file_reads = 0;
+	looks_dropped = 0;
 }
 
 void gear_frame(void)
@@ -364,6 +374,8 @@ static struct set *set_of(const struct gear_look *look)
 		for (i = 1; i < nsets; i++)
 			if (sets[i].used < t->used)
 				t = &sets[i];
+		if (t->used)
+			looks_dropped++;
 		let_go(t);
 		t->look = *look;
 	}

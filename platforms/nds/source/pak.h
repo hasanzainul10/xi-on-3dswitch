@@ -3,7 +3,7 @@
  * The data folder's packs (tools/cardpack_nds.py): a folder's files kept
  * in one file, <folder>.pak, beside it. A card's FAT finds a name by
  * reading its folder through, which on a DSi's card is slow for folders
- * of hundreds of files; a pack finds it in its index, kept in memory.
+ * of hundreds of files; a pack finds it in its sorted index.
  */
 #ifndef XINDS_PAK_H
 #define XINDS_PAK_H

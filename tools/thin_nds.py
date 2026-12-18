@@ -35,6 +35,10 @@ KEPT, MOST = 0.6, 300
 # a face turned further than this (cosine) is folded over, and costs as
 # if it had moved this many times as far
 TURN, FOLD = 0.2, 4.0
+# A whole room is one model of many loose parts. There, moving a corner
+# costs as much as moving it the same share of its part's size this many
+# yalms across, so a table leg is not lost before a wall loses a corner.
+PART_SIZE = 1.0
 
 
 def cross(a, b):
@@ -71,7 +75,8 @@ def error(q, p):
 class Mesh:
     """Welded triangles: corner positions shared, the rest each face's."""
 
-    def __init__(self, tris):
+    def __init__(self, tris, by_part=False):
+        self.by_part = by_part
         names = list(tris)
         every = np.concatenate([tris[n] for n in names])
         grid = np.rint(every[..., :3].reshape(-1, 3) / WELD).astype(np.int64)
@@ -214,6 +219,13 @@ class Mesh:
             for i in faces:
                 add(ends, plane(cross(along, self.normal(self.faces[i])), a,
                                 weight * dot(along, along)))
+        if self.by_part:
+            for part in self.parts():
+                corners = {p for i in part for p in self.faces[i]}
+                size = np.ptp([self.points[p] for p in corners], axis=0).max()
+                scale = (PART_SIZE / max(size, SPECK)) ** 2
+                for p in corners:
+                    q[p] = tuple(scale * x for x in q[p])
         return q
 
     def folded(self, u, v):
@@ -328,12 +340,13 @@ def surface(tris):
         axis=1).sum() / 2
 
 
-def thin(tris, target):
+def thin(tris, target, by_part=False):
     """tris thinned to target triangles, or to more where that few would
-    lose the shape."""
+    lose the shape. by_part weighs each loose part by its size, for rooms
+    (PART_SIZE)."""
     whole = surface(tris)
     while True:
-        mesh = Mesh(tris)
+        mesh = Mesh(tris, by_part)
         mesh.drop_specks()
         mesh.reduce(target)
         out = mesh.triangles()

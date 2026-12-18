@@ -87,6 +87,7 @@ GUIDE_FILES = ('chronicle_roe.bin', 'chronicle.bin', 'chronicle_pages.bin',
 # LandSandBoat's zone types drawn coarser, as they are large: fields
 # and dungeons
 COARSE = (2, 4)
+TOWN = 1
 # map pixels a yalm, and for COARSE zones, which the DS scales up
 MAP_SCALE, COARSE_SCALE = 16, 8
 
@@ -103,6 +104,8 @@ def steps_of(args, zone, nav, work, pack):
     mapped = os.path.join(work, 'map')
     rooms = os.path.join(work, 'rooms')
     scale = COARSE_SCALE if args.types.get(zone) in COARSE else MAP_SCALE
+    # the towns are the maps that run out of triangles
+    far = ['--far', '--keep-sights'] if args.types.get(zone) == TOWN else []
     return [
         ('map', tool('map_nds.py', dump, nav, '--out', mapped, *where,
                      '--scale', scale, '--jobs', args.inner),
@@ -119,7 +122,7 @@ def steps_of(args, zone, nav, work, pack):
                       '--jobs', args.inner),
          os.path.join(pack, 'npcs.bin')),
         ('mesh', tool('mesh_nds.py', dump, nav, '--out', pack, *where,
-                      '--game', args.game, '--image', args.image),
+                      '--game', args.game, '--image', args.image, *far),
          os.path.join(pack, 'mesh.bin')),
     ]
 
@@ -133,7 +136,7 @@ def current(step, made):
         return True
     with open(made, 'rb') as f:
         head = f.read(6)
-    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] == 12
+    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] in (12, 13)
 
 
 def build_zone(args, zone, name):

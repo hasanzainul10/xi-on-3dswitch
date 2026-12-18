@@ -889,19 +889,20 @@ static int swung(uint32_t id, struct gear_look *look, int sprite,
 }
 
 /*
- * add_characters()'s parts, timed in scanlines (63.5 us each, counted
- * by the display, which needs no timer of the Wi-Fi's), for the log
+ * add_characters()'s parts, timed for the log with the most characters
+ * given gear in a frame
  */
 enum { PART_OURS, PART_LOOP, PART_WALK, PART_GAIT, PART_ADD, PARTS };
-static uint32_t part_lines[PARTS], parts_chars;
-static int part_line;
+static uint32_t part_ticks[PARTS], parts_chars;
+static uint64_t part_at;
+static int dressed_most;
 
 static void part_end(int part)
 {
-	int now = REG_VCOUNT;
+	uint64_t now = systemCounterGetTicks();
 
-	part_lines[part] += (uint32_t)((now - part_line + 263) % 263);
-	part_line = now;
+	part_ticks[part] += (uint32_t)(now - part_at);
+	part_at = now;
 }
 
 static void log_parts(void)
@@ -909,18 +910,22 @@ static void log_parts(void)
 	static const char *const name[PARTS] = { "ours", "loop", "walk",
 						 "gait", "add" };
 	char line[120];
-	int i, n = 0, begun, dropped, behind;
+	int i, n = 0, begun, dropped, behind, reads, looks;
 
 	for (i = 0; i < PARTS; i++)
 		n += snprintf(line + n, sizeof(line) - n, " %s:%lu", name[i],
-			      (unsigned long)(part_lines[i] * 635 / 10000));
+			      ticks_us(part_ticks[i], 1000));
 	log_line("characters ms:%s, %lu handled\n", line,
 		 (unsigned long)parts_chars);
+	gear_counts(&reads, &looks);
+	log_line("gear: %d dressed at most, %d read, %d let go\n", dressed_most,
+		 reads, looks);
 	map_loads(&begun, &dropped, &behind);
 	log_line("map chunks: %d loaded, %d given up, %d frames behind\n",
 		 begun, dropped, behind);
-	memset(part_lines, 0, sizeof(part_lines));
+	memset(part_ticks, 0, sizeof(part_ticks));
 	parts_chars = 0;
+	dressed_most = 0;
 }
 
 /*
@@ -933,6 +938,8 @@ struct pose {
 	struct work work;
 	float phase;
 	uint32_t used; /* the frame it was last drawn in, 0 never */
+	float floor_at[3], floor_off; /* floor_under()'s last */
+	bool floor_found;
 	uint16_t entity;
 };
 
@@ -960,21 +967,71 @@ static struct pose *pose_for(int i, uint32_t frame)
 	return p;
 }
 
+/*
+ * The characters near enough to be drawn, or nearly so. Looking through
+ * every entity takes 2 ms, so it is done every NEAR_EVERY frames.
+ */
+#define NEAR_EVERY 4
+#define NEAR_MOST 256
+#define NEAR_REACH (SHOW_REACH + 4.0f)
+static int characters_near(const struct xi_zone *z, uint32_t frame,
+			   const uint16_t **list)
+{
+	static uint16_t near[NEAR_MOST];
+	static int n;
+	int i;
+
+	*list = near;
+	if (frame % NEAR_EVERY)
+		return n;
+	n = 0;
+	for (i = 0; i < XI_ENTITIES && n < NEAR_MOST; i++) {
+		const struct xi_entity *e = &z->entity[i];
+
+		if (e->seen && fabsf(e->pos[0] - z->pos[0]) < NEAR_REACH &&
+		    fabsf(e->pos[2] - z->pos[2]) < NEAR_REACH)
+			near[n++] = (uint16_t)i;
+	}
+	return n;
+}
+
+/*
+ * How far the floor under a character is from the height the server
+ * gives. That height is for where the character is, but it is drawn
+ * behind that on a slope, so it can stand inside the ground. One who
+ * walks is looked for every few frames, one who stands only once.
+ */
+static float floor_under(struct pose *p, const float place[3], bool turn)
+{
+	float h;
+
+	if (!turn || (p->floor_found &&
+		      !memcmp(p->floor_at, place, sizeof(p->floor_at))))
+		return p->floor_off;
+	memcpy(p->floor_at, place, sizeof(p->floor_at));
+	p->floor_off = 0.0f;
+	p->floor_found =
+		col_floor(place[0], place[1], place[2], SNAP_MAX, 0, &h);
+	if (p->floor_found && fabsf(h - place[1]) < SNAP_MAX)
+		p->floor_off = h - place[1];
+	return p->floor_off;
+}
+
 static void add_characters(const struct xi_zone *z, float pace, float dt)
 {
 	static float our_phase;
 	static uint64_t we_died;
 	static struct work our_work;
 	static uint32_t frame;
-	static float floor_off[XI_ENTITIES];
+	const uint16_t *near;
 	struct pose *pose;
 	struct gear_look look;
 	struct gear_look *dress = NULL;
 	int32_t at[3];
-	int i, motion, sprite, swing;
+	int i, k, n, motion, sprite, swing, dressed = 0;
 	uint16_t phase;
 
-	part_line = REG_VCOUNT;
+	part_at = systemCounterGetTicks();
 	to_fixed(z->pos, at);
 	sprite = npc_sprite(net_race(), NULL);
 	dress = our_look(z, &look);
@@ -990,10 +1047,12 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 			swing >= 0 ? swing : motion, phase, NULL);
 	part_end(PART_OURS);
 	frame++;
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
+	n = characters_near(z, frame, &near);
+	for (k = 0; k < n; k++) {
+		const struct xi_entity *e = &z->entity[near[k]];
 		float place[3], their_pace, dx, dz;
 
+		i = near[k];
 		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED &&
 		     e->kind != XI_MODEL) ||
 		    !e->seen || e->id == z->login->character ||
@@ -1016,32 +1075,18 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 				NULL;
 		if (sprite < 0 && !dress)
 			continue;
+		dressed += dress != NULL;
 		part_end(PART_LOOP);
 		parts_chars++;
 		walk_step(i, e->pos[0], e->pos[2], xi_ms(), place, &their_pace);
 		place[2] = place[1];
 		place[1] = e->pos[1];
-		/*
-		 * The server's height is for where the character is, but it is
-		 * drawn behind that on a slope, so it can stand inside the
-		 * ground. The floor under the drawn place is found every few
-		 * frames.
-		 */
-		if (map_is_3d() && col_ready()) {
-			float h;
-
-			if (((frame + i) & 3) == 0) {
-				floor_off[i] = 0.0f;
-				if (col_floor(place[0], place[1], place[2],
-					      SNAP_MAX, 0, &h) &&
-				    fabsf(h - place[1]) < SNAP_MAX)
-					floor_off[i] = h - place[1];
-			}
-			place[1] += floor_off[i];
-		}
+		pose = pose_for(i, frame);
+		if (map_is_3d() && col_ready())
+			place[1] += floor_under(pose, place,
+						((frame + i) & 3) == 0);
 		to_fixed(place, at);
 		part_end(PART_WALK);
-		pose = pose_for(i, frame);
 		motion = gait(their_pace, e->speed_base, standing(e->status),
 			      sprite, dress, dt, &pose->phase);
 		phase = (uint16_t)(pose->phase * 65535);
@@ -1055,6 +1100,8 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 		part_end(PART_ADD);
 	}
 	part_end(PART_LOOP);
+	if (dressed > dressed_most)
+		dressed_most = dressed;
 }
 
 /*

@@ -178,6 +178,14 @@ struct map3d_list {
  */
 void map3d_piece(const struct map3d_list *lists, int n, const int32_t pos[3],
 		 int reach, int angle);
+/*
+ * As map3d_piece(), but the map leaves room for it, so the map's
+ * farthest goes first: for a piece too big to be lost, as a ship.
+ * It is tipped by tilt about its own z before it is turned, and is drawn
+ * however far it is: past the map's far side, shrunk to fit inside it.
+ */
+void map3d_piece_kept(const struct map3d_list *lists, int n,
+		      const int32_t pos[3], int reach, int angle, int tilt);
 
 /* The pieces the last frame had room for. */
 int map3d_pieces_drawn(void);

@@ -112,6 +112,8 @@
 #define NO_SKY 0x607080
 /* the see-through copy stands this far from the camera (1/16 yalm) */
 #define GHOST_AWAY 6
+/* where a far piece ends when shrunk (shrink()), 1/16 yalm */
+#define SHRUNK_TO (FAR - 16)
 /* how far the sky stands (1/16 yalm): behind all the map */
 #define SKY_AWAY (FAR - 4)
 /* the sky's rows: three from its colours, then the fog's */
@@ -245,10 +247,13 @@ static bool indoors;
 /* the frame's pieces (map3d_piece()), and how many of the last were drawn */
 static struct {
 	const struct map3d_list *lists;
-	int n, cost, angle;
+	int n, cost, angle, tilt, reach;
+	bool kept;
 	int32_t pos[3];
 } pieces[PIECES];
 static int npieces, pieces_drawn;
+/* the kept pieces' cost (map3d_piece_kept()), this frame's and the last's */
+static int kept_cost, kept_last;
 /* the most polygons and vertices a frame had since map3d_behind() */
 static int most_polys, most_verts;
 
@@ -981,15 +986,20 @@ static int32_t along_fine(const int32_t p[3], int k)
  * camera's view: in front of each of its four sides by less than r,
  * across that side (r over the side's cosine).
  */
-static bool in_view(const int32_t mid[3], int32_t r)
+static bool in_view_to(const int32_t mid[3], int32_t r, int32_t far)
 {
 	int32_t ahead = along(mid, 6), side = along(mid, 0);
 	int32_t rise = along(mid, 3);
 	int32_t wide = (ahead * tan_x >> 12) + (r * sec_x >> 12);
 	int32_t high = (ahead * tan_y >> 12) + (r * sec_y >> 12);
 
-	return ahead > NEAR - r && ahead < FAR + r && side > -wide &&
+	return ahead > NEAR - r && ahead < far + r && side > -wide &&
 	       side < wide && rise > -high && rise < high;
+}
+
+static bool in_view(const int32_t mid[3], int32_t r)
+{
+	return in_view_to(mid, r, FAR);
 }
 
 /*
@@ -1324,7 +1334,7 @@ static int first_copy(int i)
 void map3d_view(void)
 {
 	/* the doors' cost is not known yet: the last frame's is near it */
-	int i, left = BUDGET - leaves_cost;
+	int i, left = BUDGET - leaves_cost - kept_last;
 
 	if (!on)
 		return;
@@ -1381,9 +1391,9 @@ static bool engine_full(void)
 {
 	int polygons = GFX_POLYGON_RAM_USAGE;
 	int vertices = GFX_VERTEX_RAM_USAGE;
+	int room = ROOM_LEFT + kept_cost;
 
-	return polygons >= POLYGONS - ROOM_LEFT ||
-	       vertices >= VERTICES - 3 * ROOM_LEFT;
+	return polygons >= POLYGONS - room || vertices >= VERTICES - 3 * room;
 }
 
 /*
@@ -1393,7 +1403,7 @@ static bool engine_full(void)
  */
 static void draw_map(void)
 {
-	int i, last = -1, left = BUDGET_MOST - leaves_cost;
+	int i, last = -1, left = BUDGET_MOST - leaves_cost - kept_cost;
 
 	/* the compressed textures' colour pairs */
 	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
@@ -1403,7 +1413,7 @@ static void draw_map(void)
 
 		if (g->cost > left)
 			continue;
-		if (left < BUDGET_MOST - BUDGET && engine_full())
+		if ((kept_cost || left < BUDGET_MOST - BUDGET) && engine_full())
 			break;
 		if (at->c != last) {
 			last = at->c;
@@ -1652,35 +1662,63 @@ static void draw_sky(void)
 	glLoadIdentity();
 }
 
-/* Loads the matrix of a list standing at pos, turned by angle. */
-static void stand(const int32_t pos[3], int angle)
+/*
+ * A piece wholly ahead that reaches past the far side is drawn shrunk
+ * toward the eye until it ends at SHRUNK_TO. That shows it the same, in
+ * the fog, but it may be drawn in front of a wall that stands before it.
+ * A ship far off is seen so.
+ */
+static void shrink(m4x3 *m, int reach)
+{
+	int32_t ahead = -m->m[11], r = reach * 256, k;
+	int i;
+
+	if (ahead <= r || ahead + r <= inttof32(SHRUNK_TO) / 16)
+		return;
+	k = divf32(inttof32(SHRUNK_TO) / 16, ahead + r);
+	for (i = 0; i < 12; i++)
+		m->m[i] = mulf32(m->m[i], k);
+}
+
+/*
+ * Loads the matrix of a list standing at pos, tipped by tilt about its
+ * own z and then turned by angle, as the 3DS's RotateY(angle) then
+ * RotateZ(tilt). A list that reaches reach (1/16 yalm) is shrunk when
+ * far (shrink()); reach -1 draws it as it is.
+ */
+static void stand(const int32_t pos[3], int angle, int tilt, int reach)
 {
 	int32_t c = cosLerp(angle), s = sinLerp(angle);
+	int32_t ct = cosLerp(tilt), st = sinLerp(tilt);
+	/* the list's x, y and z in the world's */
+	int32_t lx[3] = { (c * ct) >> 12, st, -((s * ct) >> 12) };
+	int32_t ly[3] = { -((c * st) >> 12), ct, (s * st) >> 12 };
+	int32_t lz[3] = { s, 0, c };
 	m4x3 m;
 	int k;
 
-	/*
-	 * as tile_matrix(), with the list's x and z turned: they go to
-	 * (c, 0, -s) and (s, 0, c) of the world's
-	 */
+	/* as tile_matrix(), with each of the list's axes along the camera's */
 	for (k = 0; k < 3; k++) {
 		int32_t x = axes12[3 * k], y = axes12[3 * k + 1];
 		int32_t z = axes12[3 * k + 2], sign = k == 2 ? -8 : 8;
 
-		m.m[k] = sign * ((x * c - z * s) >> 12);
-		m.m[3 + k] = sign * y;
-		m.m[6 + k] = sign * ((x * s + z * c) >> 12);
+		m.m[k] = sign * ((x * lx[0] + y * lx[1] + z * lx[2]) >> 12);
+		m.m[3 + k] = sign * ((x * ly[0] + y * ly[1] + z * ly[2]) >> 12);
+		m.m[6 + k] = sign * ((x * lz[0] + z * lz[2]) >> 12);
 	}
 	m.m[9] = along_fine(pos, 0);
 	m.m[10] = along_fine(pos, 3);
 	m.m[11] = -along_fine(pos, 6);
+	if (reach >= 0)
+		shrink(&m, reach);
 	glLoadMatrix4x3(&m);
 	GFX_PAL_FORMAT = MAP_PALETTE >> 4;
 }
 
 /*
  * The pieces go after the map, so a full frame loses them and not the
- * walls, and each only whole.
+ * walls, and each only whole. A kept piece always goes: the map left it
+ * room, as near as the engine's counts tell.
  */
 static void draw_pieces(void)
 {
@@ -1691,10 +1729,12 @@ static void draw_pieces(void)
 		/* the counts are of what the engine has worked through */
 		while (GFX_STATUS & GE_BUSY)
 			;
-		if (GFX_POLYGON_RAM_USAGE + pieces[i].cost > POLYGONS ||
-		    GFX_VERTEX_RAM_USAGE + 3 * pieces[i].cost > VERTICES)
+		if (!pieces[i].kept &&
+		    (GFX_POLYGON_RAM_USAGE + pieces[i].cost > POLYGONS ||
+		     GFX_VERTEX_RAM_USAGE + 3 * pieces[i].cost > VERTICES))
 			continue;
-		stand(pieces[i].pos, pieces[i].angle);
+		stand(pieces[i].pos, pieces[i].angle, pieces[i].tilt,
+		      pieces[i].kept ? pieces[i].reach : -1);
 		for (k = 0; k < pieces[i].n; k++)
 			glCallList(pieces[i].lists[k].list);
 		pieces_drawn++;
@@ -1718,6 +1758,8 @@ void map3d_flush(void)
 		glFlush(0);
 	}
 	npieces = 0;
+	kept_last = kept_cost;
+	kept_cost = 0;
 }
 
 void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
@@ -1729,27 +1771,45 @@ void map3d_leaf(const uint32_t *list, int cost, const int32_t pos[3], int reach,
 	    leaves_cost + cost > BUDGET)
 		return;
 	leaves_cost += cost;
-	stand(pos, angle);
+	stand(pos, angle, 0, -1);
 	glCallList(list);
 }
 
-void map3d_piece(const struct map3d_list *lists, int n, const int32_t pos[3],
-		 int reach, int angle)
+static void piece(const struct map3d_list *lists, int n, const int32_t pos[3],
+		  int reach, int angle, int tilt, bool kept)
 {
 	int32_t mid[3] = { pos[0] >> 4, pos[1] >> 4, pos[2] >> 4 };
 	int k, i = npieces;
 
-	if (!on || behind || i == PIECES || !in_view(mid, reach))
+	if (!on || behind || i == PIECES ||
+	    !in_view_to(mid, reach, kept ? INT16_MAX : FAR))
 		return;
 	pieces[i].lists = lists;
 	pieces[i].n = n;
 	pieces[i].angle = angle;
+	pieces[i].tilt = tilt;
+	pieces[i].reach = reach;
 	for (k = 0; k < 3; k++)
 		pieces[i].pos[k] = pos[k];
 	pieces[i].cost = 0;
 	for (k = 0; k < n; k++)
 		pieces[i].cost += lists[k].cost;
+	pieces[i].kept = kept;
+	if (kept)
+		kept_cost += pieces[i].cost;
 	npieces++;
+}
+
+void map3d_piece(const struct map3d_list *lists, int n, const int32_t pos[3],
+		 int reach, int angle)
+{
+	piece(lists, n, pos, reach, angle, 0, false);
+}
+
+void map3d_piece_kept(const struct map3d_list *lists, int n,
+		      const int32_t pos[3], int reach, int angle, int tilt)
+{
+	piece(lists, n, pos, reach, angle, tilt, true);
 }
 
 int map3d_pieces_drawn(void)

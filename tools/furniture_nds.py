@@ -125,7 +125,7 @@ def target_of(item, tris):
 
 def pack(tris, known):
     """A model as furniture.bin has it, and how far it reaches."""
-    textures, lists, reach = [], [], 0.0
+    textures, used, lists, reach = [], [], [], 0.0
     for name, corners_of in tris.items():
         tex = known.get(name)
         # vertex: x, y, z, a normal, b, g, r, a, u, v
@@ -142,8 +142,12 @@ def pack(tris, known):
             [(tex[2], tex[3])] if tex else [])
         index = NO_TEXTURE
         if tex:
-            index = len(textures)
-            textures.append(tex[:2])
+            # lists given one texture object share its copy
+            index = next((i for i, t in enumerate(used) if t is tex),
+                         len(textures))
+            if index == len(textures):
+                used.append(tex)
+                textures.append(tex[:2])
         lists.append(struct.pack('<3I', index, cost, len(words)) + words)
         reach = max(reach, float(np.linalg.norm(corners, axis=2).max()))
     out = bytearray(struct.pack('<2I', len(textures), len(lists)))

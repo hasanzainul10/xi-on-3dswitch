@@ -101,8 +101,9 @@ def moves_of(b):
     return ticks, moves
 
 
-def ship(data, keys):
-    """A ship's part of ships.pak, or None when it has no moves."""
+def routes(data):
+    """A ship's paths and schedules as ships.pak has them, or None when
+    it has no moves."""
     paths = paths_of(data)
     names = sorted(paths)
     schedules = [(0, [])] * SCHEDULES
@@ -113,13 +114,6 @@ def ship(data, keys):
                 ticks, moves = moves_of(data[at + 16:at + size])
                 schedules[k] = (ticks, [m for m in moves if m[2] in paths])
     if not any(moves for _, moves in schedules):
-        return None
-    mesh = None
-    for name in MESHES:
-        mesh = furniture3ds.model(data, keys, name, True)
-        if mesh:
-            break
-    if not mesh:
         return None
     out = bytearray(struct.pack('<I', len(names)))
     for ticks, moves in schedules:
@@ -132,7 +126,22 @@ def ship(data, keys):
         for start, run, name, flags, easing, angle in moves:
             out += MOVE.pack(start, run, names.index(name), flags & 0xFF,
                              min(easing, 0xFF), 0, angle)
-    return bytes(out + mesh)
+    return bytes(out)
+
+
+def ship(data, keys):
+    """A ship's part of ships.pak, or None when it has no moves."""
+    route = routes(data)
+    if route is None:
+        return None
+    mesh = None
+    for name in MESHES:
+        mesh = furniture3ds.model(data, keys, name, True)
+        if mesh:
+            break
+    if not mesh:
+        return None
+    return route + mesh
 
 
 def write(files, image, out):

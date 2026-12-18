@@ -70,6 +70,7 @@
 #include "radar.h"
 #include "records.h"
 #include "shop.h"
+#include "ships.h"
 #include "ui_tabs.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -1219,6 +1220,7 @@ static void open_zone(int zone, int room)
 	char dir[64];
 
 	house_close();
+	ships_close();
 	snprintf(dir, sizeof(dir), room ? "%s/maps/mh%d" : "%s/maps/%d",
 		 data_dir(), room ? room : zone);
 	if (map_open(dir))
@@ -2009,6 +2011,7 @@ int main(void)
 		step_to(STEP_DOORS);
 		doors_draw();
 		house_draw(z);
+		ships_draw(z);
 		step_to(STEP_NPC);
 		npc_draw(x, y, zoom, changed);
 		if (!z)

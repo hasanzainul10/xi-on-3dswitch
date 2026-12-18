@@ -340,16 +340,16 @@ def surface(tris):
         axis=1).sum() / 2
 
 
-def thin(tris, target, by_part=False):
-    """tris thinned to target triangles, or to more where that few would
-    lose the shape. by_part weighs each loose part by its size, for rooms
-    (PART_SIZE)."""
+def thin(tris, target, by_part=False, kept=KEPT):
+    """tris thinned to target triangles, or to more where less than kept
+    of the surface would be left. by_part weighs each loose part by its
+    size, for rooms (PART_SIZE)."""
     whole = surface(tris)
     while True:
         mesh = Mesh(tris, by_part)
         mesh.drop_specks()
         mesh.reduce(target)
         out = mesh.triangles()
-        if target >= MOST or (out and surface(out) >= KEPT * whole):
+        if target >= MOST or (out and surface(out) >= kept * whole):
             return out
         target = min(MOST, target * 2)

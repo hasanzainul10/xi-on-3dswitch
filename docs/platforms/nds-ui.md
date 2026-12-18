@@ -235,6 +235,31 @@ thin box. `tools/build_all_nds.py` runs it, and the file goes in the
 card's `xinds` folder. Without it the boxes are drawn flat, in the same
 colours.
 
+## Characters' gear
+
+A character is put together from layers made by `tools/gearpack_nds.py`
+(`source/gear.c`). Each race, slot and model has a file, packed into
+`g/<race>/<slot>.pak`. Battle kinds, shooting, riding, mounts, work and
+emotes have files of their own. A view's pieces are put down far to
+near.
+
+- Worn armour with no battle file shows bare in a fight, so the swing
+  still plays.
+- A suit, such as the Kupo suit, sends its own model for the parts it
+  covers. The game's files for those parts are empty, and they draw
+  nothing.
+- A part that only another item's look sends must be in the parts list
+  too. A dress's gloves are hands model 116, which no hand item has.
+- Weapons show in battle, shooting and fishing. Out of battle they show
+  sheathed on a DSi only. melonDS runs as a plain DS, so it never shows
+  them.
+
+A sheathed weapon is layered pixel by pixel against the whole body.
+Pixels the head or hair hide are left out. Pixels over the body are a
+layer in front of it (class 9). The rest goes wholly in front of the
+body or wholly behind it, so a robe bigger than the reference body
+covers it or not, as the weapon lies.
+
 ## Memory
 
 melonDS runs as a plain DS, with 4 MB. The sprite and gear caches fill
@@ -314,6 +339,22 @@ The furniture cannot be moved. When the server opens the Moogle's menu
 in our own Mog House, the menu opens on More's Mog House squares:
 Delivery Box, Change Job, and Open House or Shut House for visitors.
 Gardening and Layout are not ported.
+
+## Airships and ferries
+
+A ship runs on its route as on the 3DS (`platforms/3ds/ship.c`, built
+in through `source/shared/ship.c`), tipped up or down as it climbs or
+lands. `tools/ships_nds.py` writes `ships.bin`: each hull thinned to
+about 400 triangles, and to about 150 for a ship more than 8 yalms off.
+Both keep the hull's six most used textures; the rest is drawn in each
+texture's mean colour.
+
+The map leaves a ship room in its polygons, so the farthest of the map
+goes first and the ship is never dropped. A ship that reaches past the
+map's 30-yalm far side is drawn shrunk toward the eye until it fits.
+It looks the same and is in the fog, but it can show in front of a
+wall that stands before it. Ships are drawn up to 100 yalms past their
+size. The card build does not make `ships.bin` yet.
 
 ## Status effects
 

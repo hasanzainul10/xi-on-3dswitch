@@ -97,7 +97,8 @@ CLASSES = 16
 # weapon (2993, ye0 to ye6), /toss, the dances and /bell. The cutscenes'
 # mq* and the logout's rx* and rs0, which the race file has, are left
 # out. Then come synthesis's end (rx2), the rod's motions (fh0 to fhd),
-# the job emotes (job_emote) and the rider's (RIDE).
+# the job emotes (job_emote), the chair's (CHAIR), a ranged attack's
+# (RANGED_KINDS) and the rider's (RIDE).
 EXTRA = list(range(2984, 3001)) + [3013]
 EXTRA_SKIP = ('rx', 'rs0', 'mq')
 EXTRA_MAGIC = b'XR3E0001'
@@ -117,6 +118,16 @@ RIDE_CHOCOBO, RIDE_MOUNT = -1, 4
 RIDE = (('chi', 'qhi'), ('wlk', 'qlk'), ('run', 'qun'), ('mvb', 'qvb'),
         ('chh', 'qdg'))
 RIDE_SETS, RIDE_MOTIONS = 7, ('hi', 'lk', 'un', 'vb')
+# In a chair (/sitchair) the PC client plays the schedulers chi0 (sitting
+# down), chi1 (sat) and chi2 (getting up) of the file CHAIR from the
+# rod's, kept as ci0 to ci2. Their arms (layer 2) are CHAIR_ARMS after.
+CHAIR, CHAIR_ARMS = 3, 32
+# A ranged attack's aim is the race's scheduler lc0n, its shot ls0n
+# (lc1n, ls1n for n 10 and 11), kept as lcn and lsn with n in hex. n is
+# the ranged weapon's kind, byte RANGED_KIND of its info chunk (FFXiMain
+# 0x1005ae19 in build 30251227_0).
+RANGED_KINDS = (0, 1, 2, 3, 4, 5, 6, 10, 11)
+RANGED_KIND = 14
 
 
 def read(path):
@@ -428,9 +439,17 @@ def job_emote(files, base_number, job):
     motion (some jobs' are only effects)."""
     first = read(files.path(base_number))
     data = read(files.path(base_number + JOB_EMOTES + (job - 1) // 2))
-    found = [[_motion(data, f'{n}{layer}') or _motion(first, f'{n}{layer}')
+    return scheduled(data, f'em0{(job - 1) % 2}', [(data, first)] * 3)
+
+
+def scheduled(data, name, sources):
+    """The layers (0 to 2) of what scheduler name of data plays: its
+    motions one after another, layer k from the first of sources[k] that
+    has it; None when it plays none."""
+    found = [[next((m for m in (_motion(d, f'{n}{layer}')
+                                for d in sources[layer]) if m), None)
               for layer in (0, 1, 2)]
-             for n in scheduler_motions(data, f'em0{(job - 1) % 2}')]
+             for n in scheduler_motions(data, name)]
     found = [layers for layers in found if any(layers)]
     if not found:
         return None
@@ -476,6 +495,16 @@ def extra_file(files, client, race):
                                  if typ == 0x2b and n.startswith('fh')})]
     more += [(f'j{job:02d}', job_emote(files, base_number, job))
              for job in range(1, JOBS + 1)]
+    chair = read(files.path(rod_number(race) + CHAIR))
+    arms = read(files.path(rod_number(race) + CHAIR + CHAIR_ARMS))
+    more += [(f'ci{k}', scheduled(chair, f'chi{k}', [(chair,), (chair,),
+                                                     (arms,)]))
+             for k in range(3)]
+    arms = read(files.path(base_number + LAYERS[2][1]))
+    more += [(f'{own}{kind:x}',
+              scheduled(first, f'{own}{kind // 10}{kind % 10}',
+                        [(first,), (first,), (arms,)]))
+             for own in ('lc', 'ls') for kind in RANGED_KINDS]
     chocobo = read(files.path(rod_number(race) + RIDE_CHOCOBO))
     more += [(name, [_motion(chocobo, f'{own}{layer}')
                      for layer in (0, 1, 2)]) for own, name in RIDE]
@@ -551,6 +580,23 @@ def battle_kinds(files, client, race):
     return bytes(kinds)
 
 
+def ranged_kinds(files, client, race):
+    """Each ranged model's kind (RANGED_KIND), 0xff for none."""
+    slot = xifiles.SLOTS.index('ranged')
+    models = sum(count for _, count in client.gear[race - 1][slot])
+    kinds = bytearray(b'\xff' * models)
+    for model in range(1, models):
+        number = client.gear_file(race, slot, model)
+        path = files.path(number) if number else None
+        if not path or not os.path.exists(path):
+            continue
+        data = read(path)
+        for at, _, typ, size in xidat.chunks(data):
+            if typ == 0x45 and size > 16 + RANGED_KIND:
+                kinds[model] = data[at + 16 + RANGED_KIND]
+    return bytes(kinds)
+
+
 def _motion(data, name):
     for at, n, typ, _ in xidat.chunks(data):
         if typ == 0x2b and n == name:
@@ -602,13 +648,16 @@ def battle_file(files, client, race, kind):
 
 
 def battle(out, files, client, races):
-    """<out>/battle/<race>.xk (a byte a main hand model, its kind) and
+    """<out>/battle/<race>.xk (a byte a main hand model, its kind),
+    <out>/battle/<race>.xl (a byte a ranged model, its kind) and
     <out>/battle/<race>/<kind>.xr for each kind the models use."""
     for race in races:
         kinds = battle_kinds(files, client, race)
         os.makedirs(os.path.join(out, 'battle', str(race)), exist_ok=True)
         with open(os.path.join(out, 'battle', f'{race}.xk'), 'wb') as f:
             f.write(kinds)
+        with open(os.path.join(out, 'battle', f'{race}.xl'), 'wb') as f:
+            f.write(ranged_kinds(files, client, race))
         for kind in sorted(set(kinds)):
             blob = battle_file(files, client, race, kind)
             if blob:

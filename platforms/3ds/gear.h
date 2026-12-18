@@ -197,6 +197,11 @@ int gear_body(int race);
  */
 int gear_battle_kind(int race, const u16 look[9]);
 /*
+ * A player's ranged weapon's kind (tools/gear3ds.py's RANGED_KINDS), by
+ * its race and Look; -1 when it has none or it is not known
+ */
+int gear_ranged_kind(int race, const u16 look[9]);
+/*
  * Light added over a character, as the game's casting glow: rgb (0xRRGGBB)
  * times amount (0 to 1; 0 none)
  */

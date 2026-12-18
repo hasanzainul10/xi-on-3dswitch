@@ -1134,6 +1134,12 @@ void xi_zone_stand(struct xi_zone *z);
 /* Starts resting (/heal): 0x0E8 with mode 1. */
 void xi_zone_rest(struct xi_zone *z);
 /*
+ * Sits in chair or stands up (/sitchair): 0x113, mode 0 either, 1 sit,
+ * 2 stand. Chair 0 is everyone's; the rest need their key item, and the
+ * server gives chair 0 without it.
+ */
+void xi_zone_sitchair(struct xi_zone *z, uint8_t mode, uint8_t chair);
+/*
  * An emote (0x05D): at the entity id and index (ours for none), the
  * emote's number (LandSandBoat's xi.emote) and parameter (a job emote's
  * job), its text and motion both. The server sends it back to us and to

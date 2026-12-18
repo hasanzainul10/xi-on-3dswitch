@@ -1413,6 +1413,10 @@ static void step_dust(float dt, int running);
 #define RESTING 33 /* our status while /heal rests us */
 #define SYNTHESIZING 44
 #define SITTING 47 /* /sit */
+/* /sitchair: SITCHAIR plus the chair's number, up to CHAIRS of them */
+#define SITCHAIR 63
+#define CHAIRS 21
+#define IN_CHAIR(s) ((s) >= SITCHAIR && (s) < SITCHAIR + CHAIRS)
 #define ON_CHOCOBO 5
 #define ON_MOUNT 85 /* any other mount, xi_entity's mount */
 /* a rider's mount's own id for gear.c, apart from the server's ids */
@@ -8047,6 +8051,12 @@ static u32 g_player[XI_ENTITIES]; /* the id each entity was drawn as */
 static u32 g_ridden[XI_ENTITIES];
 /* each angler's rod as gear.c draws it (ROD_ID), 0 for none */
 static u32 g_rod[XI_ENTITIES];
+/* each sitter's chair as gear.c draws it (CHAIR_ID), 0 for none */
+static u32 g_chair[XI_ENTITIES];
+/* and its chair's number plus one, kept while it stands up */
+static u8 g_chair_n[XI_ENTITIES];
+/* whether each one aims a ranged attack, its last frame held */
+static u8 g_aiming[XI_ENTITIES];
 static u32 g_logged[XI_ENTITIES]; /* the id each entity was logged as */
 /* the model each was drawn with, and whether its not being drawn is logged */
 static u16 g_model_was[XI_ENTITIES];
@@ -12050,10 +12060,41 @@ static void cast_begun(const struct xi_action *a)
 }
 
 /*
+ * A player's ranged attack: its aim (12, RANGED_STOP when it is cut
+ * short), held at its end until its shot (2). Both are by the ranged
+ * weapon's kind (tools/gear3ds.py's RANGED_KINDS). The motion played,
+ * or -1.
+ */
+#define RANGED_STOP 0x676C7073u /* "splg" */
+static int ranged_part(const struct xi_action *a)
+{
+	for (int i = 0; i < XI_ENTITIES; ++i) {
+		const struct xi_entity *e = &g_zone.entity[i];
+		char name[12];
+		int kind;
+
+		if (!e->seen || e->id != a->actor || !e->is_player)
+			continue;
+		g_aiming[i] = a->category == 12 && a->arg != RANGED_STOP;
+		if (a->category == 12 && !g_aiming[i]) {
+			gear_still(e->id);
+			return -1;
+		}
+		kind = gear_ranged_kind(e->race, e->look);
+		if (kind < 0)
+			return -1;
+		snprintf(name, sizeof(name), "%s%x",
+			 a->category == 12 ? "lc" : "ls", kind);
+		return gear_play(e->id, gear_named(name));
+	}
+	return -1;
+}
+
+/*
  * The actor's part of an action, once on its first result: a melee
  * round (1) or a monster's skill (11) swung; a spell begun (8, "starts
  * casting" 3 on itself or 327 on another, else stopped) and finished
- * (4). The motion played, or -1.
+ * (4); a ranged aim (12) and shot (2). The motion played, or -1.
  */
 static int actor_part(const struct xi_action *a, u32 me)
 {
@@ -12079,6 +12120,8 @@ static int actor_part(const struct xi_action *a, u32 me)
 			osGetTime() + spell_row((u16)a->arg)[5] * 250u;
 	if (a->category == 4 && casting(a->actor, 0) >= 0)
 		played = gear_play(a->actor, GEAR_CAST_END);
+	if (a->category == 12 || a->category == 2)
+		played = ranged_part(a);
 	return played;
 }
 
@@ -12452,6 +12495,39 @@ static int rod_slot(int motion)
 }
 
 /*
+ * Entity i's chair while it sits in one, and while it stands up from it.
+ * The chair holds its one pose (tools/mounts3ds.py). The rise starts a
+ * frame late, or later on its first read, so the chair waits for it.
+ */
+#define CHAIR_ID(id) ((id) | 0x20000000u)
+#define CHAIR_FIRST 0x600
+#define RISE_WAIT_MS 500
+static u64 g_chair_left[XI_ENTITIES];
+static void sit_chair(int i, const struct xi_entity *e, const float at[3],
+		      float yaw)
+{
+	int rise = gear_named("ci2");
+	float time;
+
+	if (IN_CHAIR(e->status)) {
+		g_chair_n[i] = e->status - SITCHAIR + 1;
+		g_chair_left[i] = osGetTime();
+	} else if (rise < 0 || (gear_now(e->id, &time) != rise &&
+				osGetTime() - g_chair_left[i] > RISE_WAIT_MS)) {
+		g_chair_n[i] = 0;
+	}
+	if (g_chair_n[i]) {
+		g_chair[i] = CHAIR_ID(e->id);
+		gear_set_mount(g_chair[i], CHAIR_FIRST + g_chair_n[i] - 1, at,
+			       yaw, GEAR_IDLE, 1.0f, 1.0f);
+		return;
+	}
+	if (g_chair[i])
+		gear_remove(g_chair[i]);
+	g_chair[i] = 0;
+}
+
+/*
  * Entity i's rod while it fishes, else none: in the motion the angler
  * plays now, as far into it, so a cast it plays once starts with it.
  * While the angler stands in the idle for a motion still read, the rod
@@ -12464,10 +12540,10 @@ static void fish_rod(int i, const struct xi_entity *e, const float at[3],
 	float time = 0.0f;
 	int now = gear_now(e->id, &time);
 
-	/* fishing's end plays to its last frame and stays */
-	gear_hold_end(e->id,
-		      fishing(e->status) && (motion == GEAR_FISH_DONE ||
-					     motion == GEAR_FISH_BROKEN));
+	/* fishing's end and a ranged aim play to their last frame and stay */
+	gear_hold_end(e->id, g_aiming[i] || (fishing(e->status) &&
+					     (motion == GEAR_FISH_DONE ||
+					      motion == GEAR_FISH_BROKEN)));
 	slot = rod_slot(now);
 	/* the angler stands in the idle while its motion is read */
 	if (slot < 0) {
@@ -12671,6 +12747,13 @@ static void net_frame(float dt)
 			gear_remove(g_rod[i]);
 			g_rod[i] = 0;
 		}
+		if ((!here || !dressed) && g_chair[i]) {
+			gear_remove(g_chair[i]);
+			g_chair[i] = 0;
+			g_chair_n[i] = 0;
+		}
+		if (!here || !dressed)
+			g_aiming[i] = 0;
 		if (!here) {
 			if (g_player[i]) {
 				gear_remove(g_player[i]);
@@ -12700,6 +12783,10 @@ static void net_frame(float dt)
 			motion = GEAR_LOGOUT;
 		else if (status == SITTING)
 			motion = GEAR_REST;
+		/* a chair's, /sit's on data made before chairs */
+		else if (IN_CHAIR(status))
+			motion = gear_named("ci1") >= 0 ? gear_named("ci1") :
+							  GEAR_REST;
 		else if (g_cast_until[i] > osGetTime())
 			motion = GEAR_CAST;
 		else if (status == 1)
@@ -12722,6 +12809,7 @@ static void net_frame(float dt)
 				ok = gear_set(e->id, body, e->look, g_me,
 					      g_me_yaw, m, rate);
 			fish_rod(i, e, g_me, g_me_yaw, m);
+			sit_chair(i, e, g_me, g_me_yaw);
 		} else {
 			float rate = 1.0f;
 
@@ -12749,9 +12837,11 @@ static void net_frame(float dt)
 				     gear_set_model(e->id, e->model, g_shown[i],
 						    g_shown_yaw[i], motion,
 						    rate);
-			if (dressed)
+			if (dressed) {
 				fish_rod(i, e, g_shown[i], g_shown_yaw[i],
 					 motion);
+				sit_chair(i, e, g_shown[i], g_shown_yaw[i]);
+			}
 		}
 		if (log)
 			log_line("%u: %s, %lu KB linear free\n", i,
@@ -12798,6 +12888,10 @@ static void net_frame(float dt)
 					gear_play(e->id, GEAR_LOGOUT_END);
 			} else if (g_status[i] == SITTING) {
 				gear_play(e->id, GEAR_REST_END);
+			} else if (IN_CHAIR(status) && !IN_CHAIR(g_status[i])) {
+				gear_play(e->id, gear_named("ci0"));
+			} else if (IN_CHAIR(g_status[i]) && !IN_CHAIR(status)) {
+				gear_play(e->id, gear_named("ci2"));
 			} else if (status == 1 && !g_status[i]) {
 				gear_play(e->id, GEAR_DRAW);
 				if (e->id == g_login.character)
@@ -20774,6 +20868,14 @@ static u32 macro_line(const char *text)
 		break;
 	case HB_MOUNT:
 		mount_named(c.what);
+		break;
+	case HB_SITCHAIR:
+		if (c.number < 0)
+			xi_zone_sitchair(&g_zone, 2, 0);
+		else if (c.number < CHAIRS)
+			xi_zone_sitchair(&g_zone, 0, (u8)c.number);
+		else
+			macro_bad("Macro: no chair %s.", "that far");
 		break;
 	case HB_DISMOUNT:
 	case HB_DIG:

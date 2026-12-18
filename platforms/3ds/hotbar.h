@@ -136,6 +136,7 @@ enum hb_verb {
 	HB_MOUNT, /* /mount ["Name"]: that mount, or the list of them */
 	HB_DISMOUNT, /* /dismount */
 	HB_DIG, /* /dig: on a chocobo, where the server allows it */
+	HB_SITCHAIR, /* /sitchair [N|off]: number N, or -1 to stand */
 	HB_BAD
 };
 

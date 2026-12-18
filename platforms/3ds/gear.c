@@ -244,6 +244,9 @@ static struct race g_race[BODIES + 1];
  */
 static u8 *g_bkinds[BODIES + 1];
 static size_t g_nbkinds[BODIES + 1];
+/* each race's ranged kinds, a ranged model each (battle/<race>.xl) */
+static u8 *g_rkinds[BODIES + 1];
+static size_t g_nrkinds[BODIES + 1];
 static struct race *g_battle[BODIES + 1][256];
 static struct piece *g_pieces;
 static struct kind g_kind[KINDS];
@@ -723,6 +726,16 @@ int gear_battle_kind(int race, const u16 look[9])
 	return g_bkinds[race][model];
 }
 
+int gear_ranged_kind(int race, const u16 look[9])
+{
+	u32 model = look[8] & 0xfff;
+
+	if (race < 1 || race > BODIES || model >= g_nrkinds[race] ||
+	    g_rkinds[race][model] == 0xff)
+		return -1;
+	return g_rkinds[race][model];
+}
+
 /* a player kind's battle motions, by its main hand: those of no kind */
 static const struct race *battle_of(struct kind *k)
 {
@@ -764,6 +777,8 @@ static int load_race(int race)
 	}
 	data_path(path, sizeof(path), "battle/%d.xk", race);
 	g_bkinds[race] = read_all(path, &g_nbkinds[race], 0);
+	data_path(path, sizeof(path), "battle/%d.xl", race);
+	g_rkinds[race] = read_all(path, &g_nrkinds[race], 0);
 	return parse_race(r, r->blob + 8);
 }
 
@@ -1885,6 +1900,9 @@ static int let_go_files(void)
 		free(g_bkinds[race]);
 		g_bkinds[race] = NULL;
 		g_nbkinds[race] = 0;
+		free(g_rkinds[race]);
+		g_rkinds[race] = NULL;
+		g_nrkinds[race] = 0;
 		freed = 1;
 	}
 	if (freed)

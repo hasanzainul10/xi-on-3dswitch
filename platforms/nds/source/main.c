@@ -45,6 +45,7 @@
 #include "fishing.h"
 #include "gear.h"
 #include "group.h"
+#include "heapguard.h"
 #include "house.h"
 #include "hud.h"
 #include "irq.h"
@@ -1983,6 +1984,8 @@ int main(void)
 		}
 		step_to(STEP_LOAD);
 		map_work();
+		if (!heapguard_check())
+			stop("Heap guard: a block was broken. See log.txt");
 		step_to(STEP_IDLE);
 		cothread_yield_irq(IRQ_VBLANK);
 		step_to(STEP_VBLANK);

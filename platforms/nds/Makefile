@@ -53,4 +53,14 @@ TLS_UNUSED	:= mbedtls_ssl_handshake_server_step \
 LDFLAGS		:= -Wl,--undefined=tls_absent $(foreach f,$(TLS_UNUSED),\
 		   -Wl,--wrap=$(f) -Wl,--defsym=__wrap_$(f)=tls_absent)
 
+# make HEAPGUARD=1: xinds-debug.nds, a ROM that guards each heap block
+# (source/heapguard.h), built apart from the normal one
+ifeq ($(HEAPGUARD),1)
+NAME		:= xinds-debug
+GAME_TITLE	:= XI DS HEAP DEBUG
+GAME_SUBTITLE	:= slower: checks memory each frame
+DEFINES		+= -DHEAPGUARD
+LDFLAGS		+= $(foreach f,malloc calloc realloc free,-Wl,--wrap=$(f))
+endif
+
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile

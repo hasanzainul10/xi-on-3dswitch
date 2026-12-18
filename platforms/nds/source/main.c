@@ -123,6 +123,8 @@ static volatile int step;
 /* the part of a step being run, to name where the game stopped */
 static volatile int sub;
 static volatile uint32_t loops;
+/* the sign-in page waits on the player, which is no stop */
+static volatile bool signing_in;
 /* the main loop's steps, in the order it takes them */
 enum {
 	STEP_NONE,
@@ -262,7 +264,7 @@ static void watch(void)
 	char text[] = " stuck at 00.0 s0 ";
 
 	music_irq();
-	if (loops != seen) {
+	if (loops != seen || signing_in) {
 		seen = loops;
 		still = 0;
 		return;
@@ -1501,6 +1503,16 @@ static int zoom_toward(int zoom, int mark)
 	return zoom + step;
 }
 
+static bool sign_in_page(const char *why)
+{
+	bool ok;
+
+	signing_in = true;
+	ok = signin_run(why);
+	signing_in = false;
+	return ok;
+}
+
 /*
  * The zone ended (the link or the server went away): sign in again a few
  * times, then ask on the sign-in page. False when neither worked.
@@ -1520,7 +1532,7 @@ static bool reconnect(void)
 		for (int k = 0; k < 180; k++)
 			cothread_yield_irq(IRQ_VBLANK);
 	}
-	return signin_run("Connection lost") != 0;
+	return sign_in_page("Connection lost");
 }
 
 /*
@@ -1808,13 +1820,15 @@ int main(void)
 			}
 			step_to(STEP_NET);
 			if (!net_poll()) {
+				/* the map hides the text pages below */
+				mapview_show(false);
 				/* no signing in again until someone is there */
 				lid_wait();
 				/* a logout goes to the sign-in page, not on */
 				if (z->logged_out) {
 					music_play(0);
 					sound_silence();
-					if (!signin_run("Logged out"))
+					if (!sign_in_page("Logged out"))
 						stop("Logged out");
 				} else if (!reconnect()) {
 					stop("The zone ended");

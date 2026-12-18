@@ -29,7 +29,7 @@
  * A zone line can put us above the floor. We are let down to it from
  * this high, or no step would pass MAX_STEP.
  */
-#define SETTLE_MAX 6.0f
+#define SETTLE_MAX 16.0f
 
 bool move_open(int zone)
 {

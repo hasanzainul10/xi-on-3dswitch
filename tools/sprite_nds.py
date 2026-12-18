@@ -619,11 +619,16 @@ class Character:
                           'motion*rest')
         self.unrest = xidat.mat_inverse_rigid(rest[0])
         # how far the proportions lift the feet: the lowest point (the
-        # game's y grows downward) at the first frame, with and without
+        # game's y grows downward) at the first frame, with and without.
+        # A weapon hung below the feet does not count, or it would lift
+        # the body off the ground.
         self.lift = 0.0
         if self.scales:
-            plain = self.corners(0, 0.0, {})[0][..., 1].max()
-            self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
+            body = ~np.isin(self.slot, WEAPON_SLOTS)
+            if not body.any():
+                body[:] = True
+            plain = self.corners(0, 0.0, {})[0][body][..., 1].max()
+            self.lift = plain - self.corners(0, 0.0)[0][body][..., 1].max()
 
     @property
     def frames(self):

@@ -99,7 +99,6 @@ import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 ARMOUR = range(6)
 WEAPONS = range(6, 9)
 FACE = 0
-BODY = xifiles.SLOTS.index('body')
 # the motions out of battle and in it, and how many frames each is cut
 # into: a held pose 1, a short move 2 to 4, a walk or run 8
 STILL = (('idl', 1), ('wlk', 8), ('run', 8), ('ded', 4), ('cor', 1),
@@ -116,9 +115,11 @@ EMOTE_NAMES = (
 EMOTE_FRAMES = 3
 # a weapon's still motions: hung where the game sheathes it
 SHEATHED = STILL[:3]
-# the class of a sheathed weapon's part above the shoulders, which no
-# hide byte names (tools/char3ds.py HIDES)
-TIP_CLASS = 9
+# the class of a sheathed weapon's part over the body, which no hide byte
+# names (tools/char3ds.py HIDES)
+FRONT_CLASS = 9
+# bare_views by race, motion and frames
+BARE = {}
 # how near on the screen, in model units, a weapon's triangle is to the
 # body's for the two to overlap
 OVERLAP = 0.03
@@ -291,14 +292,64 @@ def in_front(centres, basis, ahead, weapon, body):
     return np.median(near[weapon]) < np.median(near[body])
 
 
+def bare_views(args, frames):
+    """The reference body with no weapon, every class drawn. It does not
+    change with the weapon, so one serves a race's motion.
+    """
+    key = (args.race, args.motion, tuple(frames))
+    if key not in BARE:
+        look = gearsprites_nds.reference_of([1] + [0] * 8)
+        BARE[key] = gearsprites_nds.Views(args, look, frames)
+    return BARE[key]
+
+
+def against_body(views, bare, v, slot):
+    """For each small pixel of view v: whether the whole body hides the
+    weapon there, and whether the weapon lies over the body. The weapon's
+    render keeps only the class 0 parts, so the head and hair are not in
+    it: a blade behind the head would show through them.
+    """
+    k = views.k
+    _, z, ids = views.full[v]
+    _, body_z, body_ids = bare.full[v]
+    h, w = ids.shape[0] // k, ids.shape[1] // k
+
+    def count(a):
+        return a[:h * k, :w * k].reshape(h, k, w, k).sum(axis=(1, 3))
+
+    def least(a, on):
+        a = np.where(on, a, np.inf)[:h * k, :w * k]
+        return a.reshape(h, k, w, k).min(axis=(1, 3))
+
+    mine = (ids >= 0) & (views.ch.slot[np.maximum(ids, 0)] == slot)
+    body = body_ids >= 0
+    nearer = mine & (~body | (z < body_z))
+    over = count(mine & body & (z < body_z))
+    samples, seen = count(mine), count(nearer)
+    hidden = seen * 2 < samples
+    above = (over > 0) & (over * 2 >= seen)
+    # an outline pixel holds no weapon sample: it goes with the weapon's
+    # depth beside it
+    arm_z = least(z, mine)
+    near = np.full((h, w), np.inf)
+    for dy, dx in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        near = np.minimum(near, np.roll(arm_z, (dy, dx), axis=(0, 1)))
+    behind = least(body_z, body)
+    edge = (samples == 0) & np.isfinite(behind)
+    hidden |= edge & (near >= behind)
+    above |= edge & (near < behind)
+    return hidden, above
+
+
 def hung(args, views, frames, slot, layers):
-    """A sheathed weapon's layers, each view wholly behind the body or
-    wholly in front of it. A median depth would sort the weapon among
-    the body's own layers, and as the camera looks down it mostly
+    """A sheathed weapon's layers. A median depth would sort the weapon
+    among the body's own layers, and as the camera looks down it mostly
     measures height: a staff on the back then went under a robe.
 
-    Behind the body, the part above the shoulders is a layer of
-    TIP_CLASS in front, so a staff's top shows over the hair.
+    The pixels over the body are a layer of FRONT_CLASS in front of it,
+    since the weapon's render already cut them where the body is nearer.
+    The rest goes wholly behind the body or wholly in front, as the
+    weapon lies, so a bigger robe than the reference covers it or not.
     """
     basis = sprite_nds.camera_basis(args.pitch, args.turn)
     ahead = basis[2] * (1.0, 0.0, 1.0)
@@ -316,26 +367,23 @@ def hung(args, views, frames, slot, layers):
     out = {c: (list(images), [None if d is None else s
                               for d, s in zip(depths, sides)])
            for c, (images, depths) in layers.items()}
-    tips, tip_depths = [], []
-    for v, side in enumerate(sides):
-        tip = None
-        rows = np.nonzero(views.mask(v, BODY).any(axis=1))[0]
-        if side == mount_nds.BEHIND and rows.size:
-            top = rows[0] // views.k
-            for images, _ in out.values():
-                img = images[v]
-                above = np.zeros(img.shape[:2], bool)
-                above[:top] = img[:top, :, 3] == 255
-                if above.any():
-                    tip = np.zeros_like(img) if tip is None else tip
-                    tip[above] = img[above]
-                    images[v] = img.copy()
-                    images[v][above] = 0
-        tips.append(tip if tip is not None else
-                    np.zeros_like(next(iter(out.values()))[0][v]))
-        tip_depths.append(None if tip is None else mount_nds.BEFORE)
-    if any(d is not None for d in tip_depths):
-        out[TIP_CLASS] = (tips, tip_depths)
+    bare = bare_views(args, frames)
+    fronts, front_depths = [], []
+    for v in range(len(sides)):
+        hidden, above = against_body(views, bare, v, slot)
+        front = np.zeros_like(next(iter(out.values()))[0][v])
+        for images, _ in out.values():
+            img = images[v]
+            solid = img[..., 3] == 255
+            mine = solid & above & ~hidden
+            front[mine] = img[mine]
+            images[v] = img.copy()
+            images[v][solid & (hidden | above)] = 0
+        fronts.append(front)
+        front_depths.append(mount_nds.BEFORE if (front[..., 3] == 255).any()
+                            else None)
+    if any(d is not None for d in front_depths):
+        out[FRONT_CLASS] = (fronts, front_depths)
     return out
 
 

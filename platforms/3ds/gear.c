@@ -1654,6 +1654,20 @@ static const struct motion *pak_motion(struct kind *k, int m)
 	return &a->mo;
 }
 
+/*
+ * Whether a battle motion moves the body. One with only its weapon layer
+ * would put the rest of the body in the skeleton's rest pose. It counts
+ * as missing, so the first attack stands in for it.
+ */
+static int moves_body(const struct race *r, const struct motion *mo)
+{
+	for (int l = 0; l < 2; ++l)
+		for (u32 b = 0; b < r->nbones; ++b)
+			if (mo->layer[l].kinds && mo->layer[l].kinds[b])
+				return 1;
+	return 0;
+}
+
 static const struct motion *motion_of(struct kind *k, int m)
 {
 	const struct race *r = k->r;
@@ -1675,6 +1689,8 @@ static const struct motion *motion_of(struct kind *k, int m)
 			return NULL;
 	}
 	if (m < 0 || m >= (int)r->nmotions || !r->motion[m].frames)
+		return NULL;
+	if (r != k->r && !moves_body(r, &r->motion[m]))
 		return NULL;
 	return &r->motion[m];
 }
@@ -3101,6 +3117,15 @@ static void pose(struct gchar *c, int blend)
 	float a, ease = 0.0f, l[12];
 	C3D_FVec root[3];
 
+	/*
+	 * A motion's frames can be missing: freed while the heap was short,
+	 * or not made for lack of it. bone_at() would then give the skeleton's
+	 * rest pose. Make them again, or keep the last pose.
+	 */
+	if (mo && m < GEAR_MOTIONS && !frames_of(c->kind, m))
+		mo = NULL;
+	if (was && c->from < GEAR_MOTIONS && !frames_of(c->kind, c->from))
+		was = NULL;
 	if (!mo)
 		return;
 	f0 = (u32)c->time;

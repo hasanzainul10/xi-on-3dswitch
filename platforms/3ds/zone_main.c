@@ -12695,7 +12695,7 @@ static void net_frame(float dt)
 		else if (status == RESTING && ours &&
 			 osGetTime() - g_stood_ms < STAND_WAIT_MS)
 			motion = GEAR_IDLE;
-		/* resting kneels, as logging out does; /sit sits */
+		/* resting and logging out share a motion; /sit has its own */
 		else if (status == RESTING)
 			motion = GEAR_LOGOUT;
 		else if (status == SITTING)

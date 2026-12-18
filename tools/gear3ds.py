@@ -73,18 +73,14 @@ import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 LAYERS = ((0, 0), (1, 1), (2, 3), (2, 4))
 # the motions a character plays: standing, walking, running, then after
 # the battle motions' places dying and dead, and after three more of them
-# casting: its start, while it lasts, its end; then resting (the client's
-# "si1" while status 33 lasts): kneeling, knelt, getting up
+# casting: its start, while it lasts, its end; then sitting down, sat
+# and getting up for /sit (status 47, the client's sit0 and sit2), and
+# the same for resting and logging out (status 33, its res0 and res2)
 MOTIONS = ('idl', 'wlk', 'run')
 LAST = ('ded', 'cor')
 CAST = ('ma0', 'ma1', 'ma2')
 REST = ('si0', 'si1', 'si2')
-# logging out: kneeling with the hands together, held, getting up. The
-# /kneel emote (kne, in the race's emote file EMOTES after its first)
-# goes down and up again, so its halves are the first and the last; the
-# hold is rs0 (in the file HOLD after), or the kneel's middle where a
-# race has none.
-EMOTES, HOLD = 2984, 2988
+HEAL = ('rx0', 'rx1', 'rx2')
 # Synthesis is the client's res0 (rx0 kneeling to it, rx1 while it
 # lasts) and res2 (rx2, getting up, whatever the result), all in the
 # race's first file. Fishing is the rod file's schedulers fsh0 to fsh9,
@@ -320,7 +316,7 @@ def race_file(files, client, race):
     """A race's skeleton and its motions, each in layers: the idle, the
     walk and the run, none in the battle motions' places (a battle file's,
     BATTLE), dying and dead, none in three more of a battle file's, then
-    casting (CAST), resting (REST), logging out (logout_motions),
+    casting (CAST), sitting (REST), resting and logging out (HEAL),
     synthesis (CRAFT) and the fishing cast (rod_number), as
     platforms/3ds/gear.h numbers them."""
     base_number = client.race_files[race]
@@ -336,7 +332,7 @@ def race_file(files, client, race):
             for d, (layer, _) in zip(datas, LAYERS)])
     for _ in range(5):
         out += motion_blob(skel, [None] * len(LAYERS))
-    for motion in LAST + (None, None, None) + CAST + REST:
+    for motion in LAST + (None, None, None) + CAST + REST + HEAL:
         if motion is None:
             out += motion_blob(skel, [None] * len(LAYERS))
             continue
@@ -344,13 +340,15 @@ def race_file(files, client, race):
             _motion(d, f'{motion}{layer}') or
             _motion(base, f'{motion}{layer}')
             for d, (layer, _) in zip(datas, LAYERS)])
-    for layers in logout_motions(files, base_number):
-        out += motion_blob(skel, layers)
+    for motion in CRAFT:
+        out += motion_blob(skel, [
+            _motion(d, f'{motion}{layer}') or
+            _motion(base, f'{motion}{layer}')
+            for d, (layer, _) in zip(datas, LAYERS)])
     rod = read(files.path(rod_number(race)))
-    for data, motion in ((base, CRAFT[0]), (base, CRAFT[1]), (rod, 'fh0')):
-        out += motion_blob(skel, [_motion(data, f'{motion}{layer}')
-                                  for layer in (0, 1)] +
-                           [None] * (len(LAYERS) - 2))
+    out += motion_blob(skel, [_motion(rod, f'fh0{layer}')
+                              for layer in (0, 1)] +
+                       [None] * (len(LAYERS) - 2))
     return bytes(out)
 
 
@@ -500,15 +498,6 @@ def extra_file(files, client, race):
     return bytes(out)
 
 
-def _frames(m, first, end):
-    """Frames first to end of a motion, a motion of its own."""
-    if m is None:
-        return None
-    return {'frames': end - first, 'speed': m['speed'],
-            'bones': {b: tuple([c[first:end] for c in chs] for chs in v)
-                      for b, v in m['bones'].items()}}
-
-
 def child_extra_file(files, client, body):
     """A child's extra file, as extra_file's, with only its face's
     motions: the jaw and the eyelids."""
@@ -527,21 +516,6 @@ def child_extra_file(files, client, body):
     for blob in blobs:
         out += blob
     return bytes(out)
-
-
-def logout_motions(files, base_number):
-    """Kneeling to log out, held, and getting up, each in LAYERS."""
-    emotes = read(files.path(base_number + EMOTES))
-    hold = read(files.path(base_number + HOLD))
-    kneel = [_motion(emotes, f'kne{layer}') for layer in (0, 1)]
-    mid = min(m['frames'] for m in kneel if m) // 2
-    held = [_motion(hold, f'rs0{layer}') for layer in (0, 1)]
-    if not any(held):
-        held = [_frames(m, mid, mid + 1) for m in kneel]
-    pad = [None] * (len(LAYERS) - 2)
-    return ([_frames(m, 0, mid + 1) for m in kneel] + pad, held + pad,
-            [_frames(m, mid, m['frames']) if m else None
-             for m in kneel] + pad)
 
 
 # A main hand's battle motions: the stance and three attacks. Each race

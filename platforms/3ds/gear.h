@@ -41,10 +41,10 @@ enum {
 	GEAR_CAST_START, /* casting: its start, while it lasts, its end */
 	GEAR_CAST,
 	GEAR_CAST_END,
-	GEAR_REST_START, /* resting (/heal): kneeling, knelt, getting up */
+	GEAR_REST_START, /* /sit (status 47): sitting down, sat, getting up */
 	GEAR_REST,
 	GEAR_REST_END,
-	/* logging out: kneeling with the hands together, knelt, getting up */
+	/* resting (/heal) and logging out, both status 33: the same three */
 	GEAR_LOGOUT_START,
 	GEAR_LOGOUT,
 	GEAR_LOGOUT_END,

@@ -7,9 +7,12 @@
 #include "../../3ds/page.h"
 #include "../../3ds/target.h"
 #include "battle.h"
+#include "chat.h"
 #include "command.h"
+#include "fishing.h"
 #include "menu.h"
 #include "page.h"
+#include "shop.h"
 
 enum cmd {
 	CMD_ATTACK,
@@ -21,11 +24,14 @@ enum cmd {
 	CMD_ABILITY,
 	CMD_SKILL,
 	CMD_ITEMS,
+	CMD_TELL,
+	CMD_FISH,
+	CMD_TRADE,
 };
 
 static const char *const cmd_name[] = {
-	"Attack", "Disengage", "Ranged Attack", "Talk", "Check",
-	"Magic",  "Abilities", "Weapon Skills",	"Items",
+	"Attack",    "Disengage",     "Ranged Attack", "Talk", "Check", "Magic",
+	"Abilities", "Weapon Skills", "Items",	       "Tell", "Fish",	"Trade",
 };
 
 #define MAX_CMDS 8
@@ -69,10 +75,16 @@ bool command_open_for(struct xi_zone *z)
 		add(CMD_MAGIC);
 		add(CMD_ABILITY);
 		add(CMD_ITEMS);
-		if (!is_us())
+		if (is_us()) {
+			add(CMD_FISH);
+		} else {
+			add(CMD_TELL);
+			add(CMD_TRADE);
 			add(CMD_CHECK);
+		}
 	} else {
 		add(CMD_TALK);
+		add(CMD_TRADE);
 	}
 	made_for = g_target;
 	shown = true;
@@ -129,6 +141,15 @@ static void run(enum cmd c)
 		break;
 	case CMD_ITEMS:
 		menu_command(zone, MENU_ITEMS);
+		break;
+	case CMD_TELL:
+		chat_open_tell(zone->entity[g_target].name);
+		break;
+	case CMD_FISH:
+		fishing_cast(zone);
+		break;
+	case CMD_TRADE:
+		shop_trade(zone);
 		break;
 	}
 }

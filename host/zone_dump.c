@@ -24,6 +24,7 @@
  * Submesh flags: 1 blended, 2 two-sided.
  */
 #include "zone_dump.h"
+#include "build.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +116,12 @@ static int is_mgr(uint32_t p)
 
 static uint32_t find_mgr(void)
 {
+#ifdef FFXI_SCENE_MGR
+	/* builds whose metadata names the manager's pointer */
+	uint32_t m = rd32(FFXI_SCENE_MGR);
+
+	return m && gwin_is_committed(m) ? m : 0;
+#else
 	if (g_dump.mgr_ptr && is_mgr(rd32(g_dump.mgr_ptr)))
 		return rd32(g_dump.mgr_ptr);
 	for (uint32_t a = DATA_LO; a < DATA_HI; a += 4) {
@@ -128,6 +135,7 @@ static uint32_t find_mgr(void)
 		}
 	}
 	return 0;
+#endif
 }
 
 /* both slots' instance arrays: it changes when the zone does */

@@ -20,6 +20,7 @@
 #include "fishing.h"
 #include "logs.h"
 #include "macro.h"
+#include "map3d.h"
 #include "nametag.h"
 #include "page.h"
 #include "photo.h"
@@ -150,7 +151,7 @@ static const char *const topic_label[TOPICS] = { "Camera", "Names",
 /* the open topic, or TOPIC_NONE for the list */
 static int topic = TOPIC_NONE;
 /* the camera topic's rows */
-enum { CAMERA_MODE, CAMERA_FOLLOW, CAMERA_ROWS };
+enum { CAMERA_MODE, CAMERA_FOLLOW, CAMERA_NEAR, CAMERA_DEPTH, CAMERA_ROWS };
 /* the dialogue topic's rows: each type's box, then its seconds */
 #define DIALOG_ROWS (DIALOG_TYPES * 2)
 static const char *const camera_label[CAMERAS] = { "Drift", "Stay", "Centred" };
@@ -572,6 +573,18 @@ static void menu_row(int k, struct row *r)
 				 dialogopt_band(t) ? "Band" : "Window");
 			return;
 		}
+		if (k == CAMERA_NEAR) {
+			snprintf(r->left, sizeof(r->left), "Near plane");
+			snprintf(r->right, sizeof(r->right), "%d/16 yalm",
+				 map3d_near());
+			return;
+		}
+		if (k == CAMERA_DEPTH) {
+			snprintf(r->left, sizeof(r->left), "Depth buffer");
+			snprintf(r->right, sizeof(r->right), "%s",
+				 map3d_wbuf() ? "W" : "Z");
+			return;
+		}
 		if (k == CAMERA_FOLLOW) {
 			snprintf(r->left, sizeof(r->left), "3D camera");
 			snprintf(r->right, sizeof(r->right), "%s",
@@ -828,6 +841,11 @@ static void choose(int k, bool on_us)
 			count();
 		} else if (topic == TOPIC_CAMERA && k == CAMERA_MODE) {
 			camera_set_mode((camera_mode() + 1) % CAMERAS);
+		} else if (topic == TOPIC_CAMERA && k == CAMERA_NEAR) {
+			map3d_set_near(map3d_near() >= 32 ? 4 :
+						       map3d_near() * 2);
+		} else if (topic == TOPIC_CAMERA && k == CAMERA_DEPTH) {
+			map3d_set_wbuf(!map3d_wbuf());
 		} else if (topic == TOPIC_CAMERA) {
 			camera_set_follows(!camera_follows());
 		} else if (topic == TOPIC_NAMES && !k) {

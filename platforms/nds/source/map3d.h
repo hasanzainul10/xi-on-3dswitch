@@ -83,6 +83,12 @@ bool map3d_player(const int32_t pos[3]);
  */
 void map3d_first(bool on);
 
+/* The near plane in 1/16 yalm (1 to 64), and whether depth is by W. */
+int map3d_near(void);
+void map3d_set_near(int n);
+bool map3d_wbuf(void);
+void map3d_set_wbuf(bool on);
+
 /* Whether the camera has moved or turned since the last call. */
 bool map3d_camera_moved(void);
 

@@ -16,6 +16,7 @@
 #include "npc.h"
 #include "page.h"
 #include "pak.h"
+#include "settings.h"
 
 #define HEAD 32
 #define TABLE 16
@@ -53,7 +54,10 @@
  * the camera (1/16 yalm): what it sees, from NEAR to FAR, the place it
  * looks at over the player's feet, and how far it stands from it
  */
-#define NEAR 4
+/* settings.txt "near" (1/16 yalm) and "wbuf=on" try other depth setups */
+static int near_plane = 4;
+static bool w_buffer;
+#define NEAR near_plane
 #define FAR (30 * 16)
 /* past this, along the camera's forward, a group's far copy is drawn */
 #define FAR_FROM (12 * 16)
@@ -256,6 +260,15 @@ static int npieces, pieces_drawn;
 static int kept_cost, kept_last;
 /* the most polygons and vertices a frame had since map3d_behind() */
 static int most_polys, most_verts;
+/*
+ * the groups a frame left out since map3d_behind(): over the cost left,
+ * or after the engine ran full, the most in one frame, the frames with
+ * any, and the pieces left out
+ */
+static int most_over_cost, most_cut, cut_frames, pieces_left;
+/* the engine's counts once the map's groups are sent, and the frames over */
+static int most_map_polys, most_map_verts, over_frames, biggest_group;
+static int frame_over_cost, frame_cut;
 
 static struct {
 	int e;
@@ -452,6 +465,12 @@ static void start_3d(void)
 
 	if (!done) {
 		done = true;
+		near_plane = atoi(settings_get("near", "4"));
+		if (near_plane < 1 || near_plane > 64)
+			near_plane = 4;
+		w_buffer = !strcmp(settings_get("wbuf", "off"), "on");
+		log_line("3d: near %d, %s buffer\n", near_plane,
+			 w_buffer ? "W" : "Z");
 		glInit();
 		glEnable(GL_TEXTURE_2D | GL_BLEND | GL_FOG);
 		glFogShift(fog_shift());
@@ -813,6 +832,33 @@ void map3d_tilt(float degrees, int closer)
 		away = AWAY_MAX;
 	set_axes();
 	place_eye();
+}
+
+int map3d_near(void)
+{
+	return near_plane;
+}
+
+void map3d_set_near(int n)
+{
+	char text[8];
+
+	near_plane = n;
+	snprintf(text, sizeof(text), "%d", n);
+	settings_set("near", text);
+	log_line("3d: near %d\n", n);
+}
+
+bool map3d_wbuf(void)
+{
+	return w_buffer;
+}
+
+void map3d_set_wbuf(bool on)
+{
+	w_buffer = on;
+	settings_set("wbuf", on ? "on" : "off");
+	log_line("3d: %s buffer\n", on ? "W" : "Z");
 }
 
 void map3d_first(bool on)
@@ -1389,9 +1435,14 @@ void map3d_view(void)
 /* whether the 3D engine's polygon or vertex memory is nearly full */
 static bool engine_full(void)
 {
-	int polygons = GFX_POLYGON_RAM_USAGE;
-	int vertices = GFX_VERTEX_RAM_USAGE;
+	int polygons, vertices;
 	int room = ROOM_LEFT + kept_cost;
+
+	/* the counts are of what the engine has worked through */
+	while (GFX_STATUS & GE_BUSY)
+		;
+	polygons = GFX_POLYGON_RAM_USAGE;
+	vertices = GFX_VERTEX_RAM_USAGE;
 
 	return polygons >= POLYGONS - room || vertices >= VERTICES - 3 * room;
 }
@@ -1411,17 +1462,31 @@ static void draw_map(void)
 		const struct near *at = &near[order[i]];
 		const struct group *g = &cache[at->c].groups[at->k];
 
-		if (g->cost > left)
+		if (g->cost > left) {
+			frame_over_cost++;
 			continue;
-		if ((kept_cost || left < BUDGET_MOST - BUDGET) && engine_full())
+		}
+		if (engine_full()) {
+			frame_cut = nnear - i;
 			break;
+		}
 		if (at->c != last) {
 			last = at->c;
 			tile_matrix(last);
 		}
 		glCallList(g->list);
 		left -= g->cost;
+		if (g->cost > biggest_group)
+			biggest_group = g->cost;
 	}
+	while (GFX_STATUS & GE_BUSY)
+		;
+	if (GFX_POLYGON_RAM_USAGE > most_map_polys)
+		most_map_polys = GFX_POLYGON_RAM_USAGE;
+	if (GFX_VERTEX_RAM_USAGE > most_map_verts)
+		most_map_verts = GFX_VERTEX_RAM_USAGE;
+	if (GFX_POLYGON_RAM_USAGE > POLYGONS || GFX_VERTEX_RAM_USAGE > VERTICES)
+		over_frames++;
 	glLoadIdentity();
 }
 
@@ -1604,12 +1669,20 @@ uint32_t map3d_behind(void)
 
 	log_line("3d: at most %d polygons, %d vertices a frame\n", most_polys,
 		 most_verts);
+	log_line("3d: groups left out, most in a frame: %d over the cost, "
+		 "%d after the engine was full (%d frames), %d pieces\n",
+		 most_over_cost, most_cut, cut_frames, pieces_left);
+	log_line("3d: after the map: %d polygons, %d vertices at most, %d "
+		 "frames over the engine's limits, biggest group %d\n",
+		 most_map_polys, most_map_verts, over_frames, biggest_group);
 	log_line("3d: at %ld, %ld, %ld (1/16 yalm)\n", (long)player_at[0],
 		 (long)player_at[1], (long)player_at[2]);
 	log_line("3d: yaw %d, tilt %d, %d away, %d now, %lu cells read late\n",
 		 (int)yaw, (int)pitch, away, pulled, (unsigned long)late);
 	late = 0;
 	most_polys = most_verts = 0;
+	most_over_cost = most_cut = cut_frames = pieces_left = 0;
+	most_map_polys = most_map_verts = over_frames = biggest_group = 0;
 	skipped = 0;
 	return n;
 }
@@ -1731,8 +1804,10 @@ static void draw_pieces(void)
 			;
 		if (!pieces[i].kept &&
 		    (GFX_POLYGON_RAM_USAGE + pieces[i].cost > POLYGONS ||
-		     GFX_VERTEX_RAM_USAGE + 3 * pieces[i].cost > VERTICES))
+		     GFX_VERTEX_RAM_USAGE + 3 * pieces[i].cost > VERTICES)) {
+			pieces_left++;
 			continue;
+		}
 		stand(pieces[i].pos, pieces[i].angle, pieces[i].tilt,
 		      pieces[i].kept ? pieces[i].reach : -1);
 		for (k = 0; k < pieces[i].n; k++)
@@ -1746,6 +1821,7 @@ void map3d_flush(void)
 	if (on && !behind) {
 		int polys, verts;
 
+		frame_over_cost = frame_cut = 0;
 		draw_sky();
 		draw_map();
 		draw_pieces();
@@ -1755,7 +1831,13 @@ void map3d_flush(void)
 			most_polys = polys;
 		if (verts > most_verts)
 			most_verts = verts;
-		glFlush(0);
+		if (frame_over_cost > most_over_cost)
+			most_over_cost = frame_over_cost;
+		if (frame_cut > most_cut)
+			most_cut = frame_cut;
+		if (frame_cut)
+			cut_frames++;
+		glFlush(w_buffer ? GL_WBUFFERING : 0);
 	}
 	npieces = 0;
 	kept_last = kept_cost;

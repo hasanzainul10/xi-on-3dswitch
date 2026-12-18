@@ -99,6 +99,7 @@ import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 ARMOUR = range(6)
 WEAPONS = range(6, 9)
 FACE = 0
+BODY = xifiles.SLOTS.index('body')
 # the motions out of battle and in it, and how many frames each is cut
 # into: a held pose 1, a short move 2 to 4, a walk or run 8
 STILL = (('idl', 1), ('wlk', 8), ('run', 8), ('ded', 4), ('cor', 1),
@@ -115,6 +116,12 @@ EMOTE_NAMES = (
 EMOTE_FRAMES = 3
 # a weapon's still motions: hung where the game sheathes it
 SHEATHED = STILL[:3]
+# the class of a sheathed weapon's part above the shoulders, which no
+# hide byte names (tools/char3ds.py HIDES)
+TIP_CLASS = 9
+# how near on the screen, in model units, a weapon's triangle is to the
+# body's for the two to overlap
+OVERLAP = 0.03
 BATTLE = (('btl', 2), ('at0', 4), ('at1', 4), ('at2', 4))
 KINDS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 127)
 # a ranged weapon's class, byte 14 of its info chunk, and the game's
@@ -249,6 +256,8 @@ def draw(job):
             heads.append((name, 0, 0))
             continue
         layers = gearsprites_nds.slot_layers(views, slot)
+        if kind == SHEATHE:
+            layers = hung(args, views, frames, slot, layers)
         eyes = []
         if slot == FACE:
             eyes = sprite_nds.eye_spots(views.ch, args, frames, views.full)
@@ -262,6 +271,72 @@ def draw(job):
     parts = [({c: v for c, v in layers.items() if c != mount_nds.SEAT_CLASS},
               eyes, count) for layers, eyes, count in parts]
     return job, pack(args, parts, heads, hides, slot == FACE)
+
+
+def in_front(centres, basis, ahead, weapon, body):
+    """Whether a weapon is nearer than the body where the two overlap on
+    the screen. Only there does the order show: a staff across the back
+    seen from behind and to one side reaches past the body's middle at
+    both ends, yet covers the back between them. With no overlap, the
+    middle depths decide.
+    """
+    near = centres @ ahead
+    screen = np.stack([centres @ basis[0], centres @ basis[1]], 1)
+    mine, theirs = np.nonzero(weapon)[0], np.nonzero(body)[0]
+    apart = np.linalg.norm(screen[mine, None] - screen[None, theirs], axis=2)
+    votes = [near[w] < np.median(near[theirs[row < OVERLAP]])
+             for w, row in zip(mine, apart) if row.min() < OVERLAP]
+    if votes:
+        return np.mean(votes) > 0.5
+    return np.median(near[weapon]) < np.median(near[body])
+
+
+def hung(args, views, frames, slot, layers):
+    """A sheathed weapon's layers, each view wholly behind the body or
+    wholly in front of it. A median depth would sort the weapon among
+    the body's own layers, and as the camera looks down it mostly
+    measures height: a staff on the back then went under a robe.
+
+    Behind the body, the part above the shoulders is a layer of
+    TIP_CLASS in front, so a staff's top shows over the hair.
+    """
+    basis = sprite_nds.camera_basis(args.pitch, args.turn)
+    ahead = basis[2] * (1.0, 0.0, 1.0)
+    weapon = views.ch.slot == slot
+    body = (views.ch.cls == 0) & ~weapon
+    if not weapon.any() or not body.any():
+        return layers
+    sides = []
+    for facing in sprite_nds.DRAWN:
+        for f in frames:
+            tris, _ = views.ch.corners(f,
+                                       sprite_nds.facing_yaw(facing, basis))
+            front = in_front(tris.mean(axis=1), basis, ahead, weapon, body)
+            sides.append(mount_nds.BEFORE if front else mount_nds.BEHIND)
+    out = {c: (list(images), [None if d is None else s
+                              for d, s in zip(depths, sides)])
+           for c, (images, depths) in layers.items()}
+    tips, tip_depths = [], []
+    for v, side in enumerate(sides):
+        tip = None
+        rows = np.nonzero(views.mask(v, BODY).any(axis=1))[0]
+        if side == mount_nds.BEHIND and rows.size:
+            top = rows[0] // views.k
+            for images, _ in out.values():
+                img = images[v]
+                above = np.zeros(img.shape[:2], bool)
+                above[:top] = img[:top, :, 3] == 255
+                if above.any():
+                    tip = np.zeros_like(img) if tip is None else tip
+                    tip[above] = img[above]
+                    images[v] = img.copy()
+                    images[v][above] = 0
+        tips.append(tip if tip is not None else
+                    np.zeros_like(next(iter(out.values()))[0][v]))
+        tip_depths.append(None if tip is None else mount_nds.BEFORE)
+    if any(d is not None for d in tip_depths):
+        out[TIP_CLASS] = (tips, tip_depths)
+    return out
 
 
 def draw_prop(args, layers):

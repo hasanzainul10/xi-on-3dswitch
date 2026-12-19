@@ -55,6 +55,15 @@
  * MELEE_FX + its weapon's battle kind times 2, plus 1 for a critical
  */
 #define MELEE_FX 20000
+/*
+ * Effects by category: a spell's (4) is its animation, a weapon skill's
+ * (3), an ability's (6), a dance's (14) and a ward's (15) one of these
+ * plus it, as tools/fxrecord.py numbers them
+ */
+#define WS_FX 30000
+#define JA_FX 31000
+#define DANCE_FX 34000
+#define RUNE_FX 35000
 /* a main hand whose kind the game files do not say (tools/gear3ds.py) */
 #define KIND_UNKNOWN 127
 #define SWINGS 16
@@ -440,6 +449,25 @@ static void cast_bar(void)
 		 gone >= cast_ms ? 100 : (int)(gone * 100 / cast_ms));
 }
 
+/* an action's recorded effect, or 0 for none */
+static int effect_of(const struct xi_action *a)
+{
+	switch (a->category) {
+	case 4:
+		return a->anim;
+	case 3:
+		return WS_FX + a->anim;
+	case 6:
+		return JA_FX + a->anim;
+	case 14:
+		return DANCE_FX + a->anim;
+	case 15:
+		return RUNE_FX + a->anim;
+	default:
+		return 0;
+	}
+}
+
 static void actions(struct xi_zone *z)
 {
 	static u32 seen;
@@ -472,11 +500,9 @@ static void actions(struct xi_zone *z)
 			sound_heard(z, a->actor, SOUND_ATTACKS);
 		if (a->target && (hit || deals_damage(a->message)))
 			sound_heard(z, a->target, SOUND_IS_HIT);
-		/* a spell, skill, ability, item or move done: its effect */
-		if (a->anim && !a->later && a->target &&
-		    ((a->category >= 3 && a->category <= 6) ||
-		     a->category == 11 || a->category >= 13))
-			fx_play(a->anim, a->actor, a->target, NULL, NULL);
+		/* a spell, weapon skill or ability done: its effect */
+		if (a->anim && !a->later && a->target && effect_of(a))
+			fx_play(effect_of(a), a->actor, a->target, NULL, NULL);
 		if (a->category == 8 && a->actor == self_id() && !a->later)
 			cast_begun(a);
 		else if (a->category == 4 && a->actor == self_id())

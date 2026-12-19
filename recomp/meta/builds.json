@@ -590,7 +590,8 @@
         "frame_cam_swing": "0x1001fad8",
         "frame_cam_wait": "0x1001f9ac",
         "frame_look1": "0x1001f3e9",
-        "frame_look2": "0x1001ff8c"
+        "frame_look2": "0x1001ff8c",
+        "se_play": "0x10249130"
       },
       "modern": {
         "mgr": "0x105ecb98",
@@ -1884,6 +1885,7 @@
         "lod_pick2": "0x1017f5ed",
         "cull_test": "0x10183180",
         "cull_test2": "0x10183640",
+        "se_play": "0x1024c1b0",
         "cexi_ja_search": "0x10224557",
         "cexi_fx_spell_edi": "0x100a8e9c",
         "cexi_fx_spell_eax": "0x100a9733",

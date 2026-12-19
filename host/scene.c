@@ -2251,10 +2251,26 @@ static void world_flush(void)
 }
 #endif
 
+#ifdef FFXI_HOOK_SE_PLAY
+extern GuestFn rt_hook_se_play;
+void fxr_sound(uint32_t id);
+
+/* The game's sound-effect lookup, at its entry. The id is its first
+ * argument. The effect recorder notes it with the recording. */
+static void se_play(Guest *g)
+{
+	fxr_sound(rd32(g->esp + 4));
+}
+#endif
+
 void scene_setup(void)
 {
 	const char *log = getenv("FFXI_SCENELOG");
 	g_log = log && log[0] && log[0] != '0';
+#ifdef FFXI_HOOK_SE_PLAY
+	if (getenv("FFXI_FXREC"))
+		rt_hook_se_play = se_play;
+#endif
 #ifdef HAVE_CHARS
 	const char *ch = getenv("FFXI_SCENE_CHARS");
 	g_chars_off = ch && ch[0] == '0';

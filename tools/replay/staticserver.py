@@ -49,6 +49,11 @@ In the zone, chat commands (say them, e.g. "!zone 245"):
                              the first ending in 45 s, the rest in 5 minutes
   !pbuffs <k> [id ...]       party member k's effects (0x076)
   !menu <kind>|all           open a menu of each kind (tools/replay/menutest.py)
+  !fxtarget <x> <y> <z> [model]  a monster there, which !cast and !act hit
+  !act <category> <anim> [message]  an action (0x028) of that category at
+                             it, or at us: 1 a melee hit (67 critical), 3 a
+                             weapon skill, 6 an ability, 14 a dance, 15 a ward
+  !main <model>              hold another main hand weapon
 FFXI_STATIC_DEBUG=1 logs every zone packet the client sends.
 Zone lines work when --sql points at a LandSandBoat sql/ folder (zonelines.sql); its
 zone_settings.sql adds each zone's music.
@@ -651,6 +656,12 @@ ACTOR_ID, ACTOR_INDEX = 0x00100100, TARGID + 0x40
 EMOTES = list(range(0, 39)) + [43, 44, 65, 66, 67, 68]
 
 
+# !fxtarget's monster, and each !act category's message: a melee hit, a
+# weapon skill's damage, an ability used, a dance's and a ward's
+FX_TARGET_INDEX = 0x320
+ACT_MESSAGES = {1: 1, 3: 185, 6: 100, 14: 100, 15: 100}
+
+
 def action_packet(actor, category, arg, target, anim, message, value,
                   added=None):
     """An action (0x028) with one target and one result, in bits from
@@ -798,6 +809,7 @@ class ZoneSession:
         self.trade_counter = 0
         self.status = 0  # 33 while resting
         self.casting_until = 0.0
+        self.fx_target = None  # !fxtarget's monster: what !cast and !act hit
         self.logout_timer = None
         self.menus = menutest.MenuTest(self, sub, log)
 
@@ -1413,7 +1425,26 @@ class ZoneSession:
                 spell = int(words[1], 0)
                 anim = int(words[2], 0) if len(words) > 2 else \
                     self.srv.zones.animations.get(spell, spell)
-                self.cast(spell, anim)
+                self.cast(spell, anim, self.fx_target)
+            elif words and words[0] == 'fxtarget' and len(words) >= 4:
+                self.fx_target = 0x01000000 | FX_TARGET_INDEX
+                self.queue.append(npc_packet(
+                    FX_TARGET_INDEX,
+                    int(words[4], 0) if len(words) > 4 else 280,
+                    tuple(float(v) for v in words[1:4]), name='Target',
+                    monster=True))
+            elif words and words[0] == 'act' and len(words) >= 3:
+                me = self.srv.char['char_id']
+                category, anim = int(words[1], 0), int(words[2], 0)
+                message = int(words[3], 0) if len(words) > 3 else \
+                    ACT_MESSAGES.get(category, 0)
+                self.queue.append(action_packet(
+                    me, category, 0 if category == 1 else anim,
+                    self.fx_target or me, 0 if category == 1 else anim,
+                    message, 20 if category == 1 else 50))
+            elif words and words[0] == 'main' and len(words) >= 2:
+                self.srv.char['main'] = int(words[1], 0)
+                self.queue += [self.char_update(), self.grap_list()]
             elif words and words[0] == 'motions':
                 self.motions(words[1:])
             elif words and words[0] == 'emote' and len(words) >= 2:
@@ -1433,6 +1464,9 @@ class ZoneSession:
                          '!hp <k> <hp> [mp tp], !leave <k>, '
                          '!pos <x> <y> <z> [rot], !where, !time <hour>, '
                          '!buffs [id ...], !cast <spell> [animation], '
+                         '!fxtarget <x> <y> <z> [model], '
+                         '!act <category> <animation> [message], '
+                         '!main <model>, '
                          '!roe <record> <count>, !menu <kind>|all, '
                          '!motions [me] [from <step>] [race <n>], '
                          '!emote <n> [me]')

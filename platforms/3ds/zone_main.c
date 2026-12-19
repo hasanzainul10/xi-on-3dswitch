@@ -102,7 +102,7 @@
 /*
  * The offline server (net/local.h) shares the heap. With its code (about
  * 27 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
- * The Forever Offline server's modules and squad need 10 MB more, which
+ * The Forever Offline server's modules and squad need 7 MB more, which
  * costs some zone cells and characters drawn far away.
  */
 #ifndef LOCAL_HEAP_MB

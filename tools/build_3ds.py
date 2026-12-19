@@ -203,8 +203,8 @@ FO = {'lib': 'xilocal-fo', 'name': 'xizone_offline_fo',
                 '-DLOCAL_SERVER="local-fo"',
                 '-DLOCAL_LABEL="Forever Offline (this 3DS)"',
                 '-DLOCAL_SET="xifo"',
-                '-DLOCAL_HEAP_MB=68u', '-DLOCAL_LINEAR_MB=26u',
-                '-DGEO_RESERVE_MB=5u', '-DKIND_FLOOR_MB=7u'],
+                '-DLOCAL_HEAP_MB=72u', '-DLOCAL_LINEAR_MB=22u',
+                '-DGEO_RESERVE_MB=4u', '-DKIND_FLOOR_MB=6u'],
       'title': 'XI on Anything FO', 'id': '0xF3DB2'}
 
 

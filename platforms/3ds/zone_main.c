@@ -26392,20 +26392,86 @@ static void ask_text(void)
 	run_event();
 }
 
-static void ask_number(void)
-{
-	SwkbdState kb;
-	char text[16] = "";
-	int digits = ev_number_digits();
-	long n = -1;
+/*
+ * An event asking for a number (a casket's combination, how many to buy):
+ * our own digits on the bottom screen, as the PC client's. The system
+ * keyboard would stop this thread, and with it the game, while the
+ * offline server goes on. Left and right pick a digit, up and down change
+ * it, A gives the number and B none.
+ */
+static int g_num_open, g_num_n, g_num_at;
+static char g_num_digit[10];
 
-	swkbdInit(&kb, SWKBD_TYPE_NUMPAD, 2, digits);
-	swkbdSetHintText(&kb, "how many");
-	if (swkbdInputText(&kb, text, sizeof(text)) == SWKBD_BUTTON_CONFIRM &&
-	    text[0])
-		n = strtol(text, NULL, 10);
+static void num_row(int k, struct row *r)
+{
+	size_t at = 0;
+
+	(void)k;
+	for (int i = 0; i < g_num_n && at + 4 < sizeof(r->left); ++i) {
+		if (i == g_num_at)
+			at += (size_t)snprintf(r->left + at,
+					       sizeof(r->left) - at, "[%c]",
+					       g_num_digit[i]);
+		else
+			at += (size_t)snprintf(r->left + at,
+					       sizeof(r->left) - at, " %c ",
+					       g_num_digit[i]);
+	}
+}
+
+static void show_number(void)
+{
+	struct row r = { "", "", 0 };
+
+	if (g_ui) {
+		page_list("Enter a number", "", 1, 0, 0, num_row, "",
+			  "D-pad: change  A: OK  B: cancel");
+		return;
+	}
+	num_row(0, &r);
+	on_tab(TAB_MAIN);
+	printf("\x1b[20;0HEnter a number: %s\x1b[K\n", r.left);
+	on_tab(TAB_DEBUG);
+}
+
+static void ask_number(u32 down)
+{
+	long n = 0;
+
+	if (!g_num_open) {
+		g_num_open = 1;
+		g_num_n = ev_number_digits();
+		g_num_at = g_num_n - 1;
+		memset(g_num_digit, '0', sizeof(g_num_digit));
+		show_number();
+		return;
+	}
+	down |= hidKeysDownRepeat() &
+		(KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT);
+	if (down & (KEY_DUP | KEY_DDOWN)) {
+		int d = g_num_digit[g_num_at] - '0' + (down & KEY_DUP ? 1 : 9);
+
+		g_num_digit[g_num_at] = (char)('0' + d % 10);
+		effect(EFFECT_MOVE);
+	}
+	if (down & KEY_DLEFT && g_num_at > 0)
+		--g_num_at;
+	if (down & KEY_DRIGHT && g_num_at < g_num_n - 1)
+		++g_num_at;
+	if (!(down & (KEY_A | KEY_B))) {
+		if (down & (KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT))
+			show_number();
+		return;
+	}
+	if (down & KEY_A)
+		for (int i = 0; i < g_num_n; ++i)
+			n = n * 10 + (g_num_digit[i] - '0');
+	else
+		n = -1;
+	g_num_open = 0;
 	log_line("event number: %ld\n", n);
 	ev_give_number(n);
+	page_closed();
 	run_event();
 }
 
@@ -26651,10 +26717,14 @@ static void pad(u32 down)
 	    g_hb_layer < 0)
 		down |= hidKeysDownRepeat() &
 			(KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT);
-	/* an event asking for a number: the keyboard's number pad */
+	/* an event asking for a number: our own digits */
 	if (ev_state() == EV_NUMBER) {
-		ask_number();
+		ask_number(down);
 		return;
+	}
+	if (g_num_open) {
+		g_num_open = 0;
+		page_closed();
 	}
 	if (ev_state() == EV_STRING) {
 		ask_text();
@@ -31793,7 +31863,7 @@ int main(void)
 		if (g_ui && g_net && g_tab_dirty && tab_page(g_tab) &&
 		    !g_main && !g_menu && !g_hp_page && !g_ev_page && !g_shop &&
 		    !g_bags && !g_mog && !g_trade_prompt && !g_invite_prompt &&
-		    !g_res_prompt && !g_pf_prompt && !g_photo)
+		    !g_res_prompt && !g_pf_prompt && !g_photo && !g_num_open)
 			show_tab_page();
 		u64 d2 = svcGetSystemTick();
 

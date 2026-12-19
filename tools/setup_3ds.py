@@ -318,16 +318,16 @@ def download(url, dest):
 # libraries, linked into the CIA, and its folder for the card. Their
 # source is https://github.com/hasanzainul10/xi3ds-lsb.
 OFFLINE_URL = ('https://github.com/hasanzainul10/xi-on-3dswitch/'
-               'releases/download/3ds-v0.6/')
+               'releases/download/3ds-v0.7/')
 OFFLINE_LIBS = 'xiserver-libs.zip'
 OFFLINE_CARD = 'xiserver-card.zip'
 OFFLINE_SHA256 = {
     OFFLINE_LIBS: (
-        'f31d2d7f4f6a732b07f58251384f9d51'
-        'd954b831b5fddd696c353977bd92840e'),
+        '9bb20c893330965adea65f59f6e1e2ab'
+        '50d18c946953b8799943fa1f11f964dc'),
     OFFLINE_CARD: (
-        '06d8f2401ee94389633fac5adfb09121'
-        'd982dcfc8c3108e31e12f8e4b06161f5'),
+        'c0417e918c693a702c0ea3dfa6893747'
+        '5330594b0d779a9554246a7063aa568a'),
 }
 
 
@@ -359,8 +359,18 @@ def offline_libs():
         z.extractall(into)
 
 
+def save_format(text):
+    """The number in a card's save.version. A card without one is 1."""
+    return text.strip() if text else '1'
+
+
 def put_offline_card(root):
-    """The server's folder on the card. The save on it is kept."""
+    """The server's folder on the card.
+
+    The save on it is kept while its format is the new card's. A save of
+    another format does not load in the new server, so it is moved aside
+    and the card's empty save takes its place.
+    """
     card = offline_file(OFFLINE_CARD)
     into = root / '3ds'
     mark = into / 'xiserver/card.sha256'
@@ -370,8 +380,22 @@ def put_offline_card(root):
         return
     note('copying the offline server to the card (it takes a while)')
     save_file = into / 'xiserver/xi.sqlite'
-    keep = save_file.exists()
+    version = into / 'xiserver/save.version'
     with zipfile.ZipFile(card) as z:
+        try:
+            new = z.read('xiserver/save.version').decode('ascii')
+        except KeyError:
+            new = None
+        old = version.read_text(encoding='ascii') if version.exists() \
+            else None
+        keep = save_file.exists() and save_format(old) == save_format(new)
+        if save_file.exists() and not keep:
+            n = 1
+            while (aside := save_file.with_name(f'xi.sqlite.old{n}')).exists():
+                n += 1
+            save_file.replace(aside)
+            note('the offline save is of an older server: moved to '
+                 f'xiserver/{aside.name}, and a new one starts')
         for entry in z.infolist():
             if not (keep and entry.filename == 'xiserver/xi.sqlite'):
                 z.extract(entry, into)

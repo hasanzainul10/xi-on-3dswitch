@@ -37,6 +37,11 @@ item has its flags at +0x04 (0x8000 Rare, 0x4000 Ex), and a weapon,
 ranged weapon or ammunition its skill at +0x22 (3,813 of LandSandBoat's
 3,899 weapons agree; fishing rods and bait are 48).
 
+Game versions from late 2026 make each item 0x1400 bytes and its flags
+32 bits. The level is then at +0x10, the slots at +0x12, the races at
++0x14, the jobs at +0x18 and the skill at +0x26. Each file is read the
+way its first two items' numbers fit.
+
   <out>/equip.bin   "XE3E0002", the items, then each item by number:
                     its number, slots (0 for an item that is not gear),
                     races and level (16 bits each), jobs (32 bits),
@@ -66,10 +71,38 @@ import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 
 FILES = (73, 74, 75, 76, 77, 91, 55667, 55668, 55670, 55671)
 ITEM = 0xC00
+# An item's size, then where its level, slots, races, jobs and skill are
+OLD = (ITEM, 0x0E, 0x10, 0x12, 0x14, 0x22)
+NEW = (0x1400, 0x10, 0x12, 0x14, 0x18, 0x26)
 
 
 def unturn(data):
     return bytes(((b >> 5) | (b << 3)) & 0xff for b in data)
+
+
+def layout(data):
+    """NEW when the file's items are 0x1400 bytes: then the second
+    item's number follows the first's."""
+    size = NEW[0]
+    if len(data) % size or len(data) < 2 * size:
+        return OLD
+    first, second = (struct.unpack_from('<I', data, at)[0] & 0xffff
+                     for at in (0, size))
+    return NEW if second == first + 1 else OLD
+
+
+def records(files):
+    """Each item in the item files, with its file's layout."""
+    for number in FILES:
+        path = files.path(number)
+        if not path or not os.path.exists(path):
+            continue
+        with open(path, 'rb') as f:
+            data = unturn(f.read())
+        where = layout(data)
+        size = where[0]
+        for at in range(0, len(data) - size + 1, size):
+            yield data[at:at + size], where
 
 
 ELEMENTS = ('Fire', 'Ice', 'Wind', 'Earth', 'Lightning', 'Water', 'Light',
@@ -128,8 +161,7 @@ def name_of(item):
     return None
 
 
-GEAR = 0x0E  # level, slots, races, then jobs
-FLAGS, SKILL = 0x04, 0x22
+FLAGS = 0x04
 MOST_LEVEL = 150  # past it, the words are not gear's
 
 
@@ -138,35 +170,29 @@ def items(files):
     flags, skill), the first four 0 for an item that is not gear, and
     its log names for one and for more."""
     found, gear, descs, one, many = {}, {}, {}, {}, {}
-    for number in FILES:
-        path = files.path(number)
-        if not path or not os.path.exists(path):
+    for item, where in records(files):
+        name = name_of(item)
+        # an unused number's name is a dot
+        if not name or name == '.':
             continue
-        with open(path, 'rb') as f:
-            data = unturn(f.read())
-        for at in range(0, len(data) - ITEM + 1, ITEM):
-            item = data[at:at + ITEM]
-            name = name_of(item)
-            # an unused number's name is a dot
-            if not name or name == '.':
-                continue
-            key = struct.unpack_from('<I', item, 0)[0] & 0xffff
-            found[key] = name
-            texts = strings(item)
-            if len(texts) > DESCRIPTION and texts[DESCRIPTION]:
-                descs[key] = readable(texts[DESCRIPTION])
-            if len(texts) > MANY and texts[ONE] and texts[MANY]:
-                one[key] = readable(texts[ONE])
-                many[key] = readable(texts[MANY])
-            level, slots, races = struct.unpack_from('<3H', item, GEAR)
-            jobs = struct.unpack_from('<I', item, GEAR + 6)[0]
-            flags = struct.unpack_from('<H', item, FLAGS)[0]
-            if not slots or level > MOST_LEVEL:
-                slots, races, level, jobs = 0, 0, 0, 0
-            # a weapon's skill, and a ranged one's, ammunition's and a
-            # fishing rod's and bait's (48)
-            gear[key] = (slots, races, level, jobs, flags,
-                         item[SKILL] if slots & 0x0F else 0)
+        key = struct.unpack_from('<I', item, 0)[0] & 0xffff
+        found[key] = name
+        texts = strings(item)
+        if len(texts) > DESCRIPTION and texts[DESCRIPTION]:
+            descs[key] = readable(texts[DESCRIPTION])
+        if len(texts) > MANY and texts[ONE] and texts[MANY]:
+            one[key] = readable(texts[ONE])
+            many[key] = readable(texts[MANY])
+        level, slots, races = (struct.unpack_from('<H', item, at)[0]
+                               for at in where[1:4])
+        jobs = struct.unpack_from('<I', item, where[4])[0]
+        flags = struct.unpack_from('<H', item, FLAGS)[0]
+        if not slots or level > MOST_LEVEL:
+            slots, races, level, jobs = 0, 0, 0, 0
+        # a weapon's skill, and a ranged one's, ammunition's and a
+        # fishing rod's and bait's (48)
+        gear[key] = (slots, races, level, jobs, flags,
+                     item[where[5]] if slots & 0x0F else 0)
     return found, gear, descs, one, many
 
 
@@ -214,19 +240,12 @@ def halve(rows):
 def icons(files):
     """Each named item's icon, as ICON by ICON tiled RGBA4 texels."""
     found = {}
-    for number in FILES:
-        path = files.path(number)
-        if not path or not os.path.exists(path):
-            continue
-        with open(path, 'rb') as f:
-            data = unturn(f.read())
-        for at in range(0, len(data) - ITEM + 1, ITEM):
-            item = data[at:at + ITEM]
-            name = name_of(item)
-            rows = icon_rows(item) if name and name != '.' else None
-            if rows:
-                key = struct.unpack_from('<I', item, 0)[0] & 0xffff
-                found[key] = zone3ds.tile(halve(rows), True)
+    for item, _ in records(files):
+        name = name_of(item)
+        rows = icon_rows(item) if name and name != '.' else None
+        if rows:
+            key = struct.unpack_from('<I', item, 0)[0] & 0xffff
+            found[key] = zone3ds.tile(halve(rows), True)
     return found
 
 

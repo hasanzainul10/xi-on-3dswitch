@@ -1893,6 +1893,12 @@ static void read_status(struct xi_zone *z, const uint8_t *m, size_t n, int type)
 		read_unity(z, m);
 		return;
 	}
+	if (type == 0x063 && n >= 8 + sizeof(z->teleports) &&
+	    rd16(m + 4) == 6) {
+		memcpy(z->teleports, m + 8, sizeof(z->teleports));
+		z->teleports_ready = 1;
+		return;
+	}
 	if (!to)
 		return;
 	memset(to, 0, most);

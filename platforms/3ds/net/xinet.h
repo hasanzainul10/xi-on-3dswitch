@@ -609,6 +609,12 @@ struct xi_zone {
 	uint8_t currency[0x100], currency2[0xA0];
 	uint32_t status_changes; /* counts those that came */
 	/*
+	 * The teleports we have (0x063 type 6, from +8, sent at each zone
+	 * in): home points' 128 bits, survival guides' 128, then the
+	 * waypoints' 64 and 64 unused. teleports_ready once one came.
+	 */
+	uint8_t teleports[0x30], teleports_ready;
+	/*
 	 * Synthesis: who began one and its element (0x030: the effect 0x10
 	 * water to 0x17 dark, the outcome 0 normal, 1 broken, 2 high
 	 * quality) and our result (0x06F: 0 made, 1 failed, 2 interrupted,

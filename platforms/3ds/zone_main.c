@@ -42,6 +42,7 @@
 #include <malloc.h>
 
 #include "anim.h"
+#include "charcopy.h"
 #include "chars.h"
 #include "collide.h"
 #include "datadir.h"
@@ -14736,12 +14737,13 @@ enum {
 	STAT_CURRENCIES,
 	STAT_UNITY,
 	STAT_EFFECTS,
+	STAT_COPY,
 	STAT_PAGES
 };
 static const char *const stat_page[STAT_PAGES] = {
 	"Profile",	"Details",	"Job Levels", "Combat Skills",
 	"Magic Skills", "Craft Skills", "Merits",     "Job Points",
-	"Currencies",	"Unity",	"Effects",
+	"Currencies",	"Unity",	"Effects",    "Copy for offline",
 };
 #define DETAILS 13
 static const struct {
@@ -15565,6 +15567,27 @@ static int job_points_pad(u32 down)
 	return 1;
 }
 
+/*
+ * Status's "Copy for offline": saves us for the offline card's server
+ * page (charcopy.h). The currencies come only when asked, so the first
+ * press without them asks, and the next saves with whatever came.
+ */
+static void copy_for_offline(void)
+{
+	static int asked;
+	char line[120];
+
+	if (!g_zone.currency[0] && !asked) {
+		asked = 1;
+		xi_zone_ask(&g_zone, 0x10F);
+		xi_zone_ask(&g_zone, 0x115);
+		say_long("Getting the currencies. Press A again to save.");
+		return;
+	}
+	charcopy_save(&g_zone, line, sizeof(line));
+	say_long(line);
+}
+
 static void stats_pad(u32 down)
 {
 	if (g_main == MAIN_STAT_ROWS && g_stat_page == STAT_MERITS &&
@@ -15579,6 +15602,11 @@ static void stats_pad(u32 down)
 	if (g_main == MAIN_STAT_ROWS && g_stat_page == STAT_EFFECTS &&
 	    down & KEY_A) {
 		cancel_effect(g_main_at);
+		return;
+	}
+	if (down & KEY_A && g_main == MAIN_STATUS_MENU &&
+	    g_main_at == STAT_COPY) {
+		copy_for_offline();
 		return;
 	}
 	if (down & KEY_A && g_main == MAIN_STATUS_MENU) {
@@ -29197,7 +29225,29 @@ static const struct {
 	{ 4096, "Fire Crystal" }, { 1514, "Chocobo Ticket" },
 };
 static int g_sv_item;
-enum { SV_CHAR, SV_GIL, SV_LEVEL, SV_JOBS, SV_ITEM, SV_AH, SV_DB_ROWS };
+enum {
+	SV_CHAR,
+	SV_GIL,
+	SV_LEVEL,
+	SV_JOBS,
+	SV_ITEM,
+	SV_AH,
+	SV_COPY_FROM,
+	SV_COPY_HOW,
+	SV_COPY_GO,
+	SV_DB_ROWS
+};
+/* the characters saved by Status's "Copy for offline" (charcopy.h) */
+static char g_cc_names[CHARCOPY_NAMES][20];
+static int g_cc_n, g_cc_at, g_cc_how, g_cc_ask;
+
+/* the card's character of the snapshot's name, if there is one */
+static void cc_pick(void)
+{
+	for (int i = 0; g_cc_n && i < g_sv_nchars; ++i)
+		if (!strcasecmp(g_svc[i].name, g_cc_names[g_cc_at]))
+			g_sv_char = i;
+}
 
 static int sv_got(void *user, int n, char **v, char **names)
 {
@@ -29254,6 +29304,10 @@ static void sv_db_read(void)
 	local_sql("SELECT COUNT(*) FROM auction_house", sv_count_got, &g_sv_ah);
 	if (g_sv_char >= g_sv_nchars)
 		g_sv_char = 0;
+	g_cc_n = charcopy_list(g_cc_names, CHARCOPY_NAMES);
+	g_cc_ask = 0;
+	if (g_cc_at >= g_cc_n)
+		g_cc_at = 0;
 }
 
 /* the row of "Back to defaults" */
@@ -29376,6 +29430,30 @@ static void sv_db_row(int k, struct row *r)
 		snprintf(r->left, sizeof(r->left), "  Give item");
 		snprintf(r->right, sizeof(r->right), "%s",
 			 g_sv_items[g_sv_item].name);
+		break;
+	case SV_COPY_FROM:
+		snprintf(r->left, sizeof(r->left), "Copy a character in");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_cc_n ? g_cc_names[g_cc_at] : "none saved");
+		r->colour = g_cc_n ? UI_WHITE : UI_GREY;
+		break;
+	case SV_COPY_HOW:
+		if (g_cc_how == CHARCOPY_NEW)
+			snprintf(r->left, sizeof(r->left),
+				 "  As a new character");
+		else
+			snprintf(r->left, sizeof(r->left), "  Onto %s",
+				 c->name);
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_cc_how == CHARCOPY_NEW   ? "new" :
+			 g_cc_how == CHARCOPY_MERGE ? "merge" :
+						      "replace");
+		break;
+	case SV_COPY_GO:
+		snprintf(r->left, sizeof(r->left), "  Copy");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_cc_ask ? "A again: copy" : "A: copy");
+		r->colour = g_cc_ask ? BAD_COLOUR : UI_WHITE;
 		break;
 	default:
 		snprintf(r->left, sizeof(r->left), "Auction house");
@@ -30105,6 +30183,7 @@ static int title_profiles(u32 down)
 		g_sv_back = g_title_at;
 		sv_read();
 		sv_db_read();
+		cc_pick();
 		title_go(TITLE_SERVER, 0);
 		g_title_said[0] = 0;
 	} else if (down & KEY_Y && g_title_at < g_nprofiles) {
@@ -30985,6 +31064,36 @@ static void title_visit(u32 down)
 	}
 }
 
+/*
+ * The copy rows: which saved character, replace, merge or new, and A
+ * twice to copy it onto the character chosen above, or as a new one on
+ * its account. The report also goes to
+ * the folder's last_import.txt.
+ */
+static void title_server_copy(u32 down, int row, int dir)
+{
+	int id = g_svc[g_sv_char].id;
+
+	if (row == SV_COPY_FROM && dir && g_cc_n) {
+		g_cc_at = (g_cc_at + g_cc_n + dir) % g_cc_n;
+		cc_pick();
+	} else if (row == SV_COPY_HOW && (dir || down & KEY_A)) {
+		g_cc_how = (g_cc_how + 3 + (dir ? dir : 1)) % 3;
+	} else if (row == SV_COPY_GO && down & KEY_A && g_cc_n) {
+		if (!g_cc_ask) {
+			g_cc_ask = 1;
+			return;
+		}
+		g_cc_ask = 0;
+		title_draw("Copying...");
+		g_title_good = charcopy_import(g_cc_names[g_cc_at], id,
+					       g_cc_how, g_title_said,
+					       sizeof(g_title_said));
+		sv_db_read();
+		cc_pick();
+	}
+}
+
 /* a database row changed: left or right steps its value, A clears */
 static void title_server_db(u32 down, int row)
 {
@@ -30993,6 +31102,11 @@ static void title_server_db(u32 down, int row)
 	long levels[ARRAY_SIZE(g_sv_levels)];
 
 	g_sv_ah_ask &= row == SV_AH;
+	g_cc_ask &= row == SV_COPY_GO;
+	if (row >= SV_COPY_FROM) {
+		title_server_copy(down, row, dir);
+		return;
+	}
 	if (row == SV_GIL && dir) {
 		int i = sv_step_of(g_sv_gils, ARRAY_SIZE(g_sv_gils), c->gil,
 				   dir);

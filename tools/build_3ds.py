@@ -234,6 +234,7 @@ def zone(pack=None, chars=None, char=None, offline=False):
                             ('platforms/3ds/gear.c', flags),
                             ('platforms/3ds/homepoint.c', flags),
                             ('platforms/3ds/event.c', flags),
+                            ('platforms/3ds/charcopy.c', flags),
                             ('platforms/3ds/collide.c', flags),
                             ('platforms/3ds/sky.c', flags),
                             ('platforms/3ds/audio.c', flags),

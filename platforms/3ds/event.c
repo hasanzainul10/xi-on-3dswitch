@@ -2267,7 +2267,11 @@ static void use_block(uint8_t *b, uint32_t i, uint16_t id, int any)
 	g_ev.block = b;
 }
 
-/* the side of actor who, made the first time; NULL when it has no block */
+/*
+ * The side of actor who, made the first time; NULL when it has no block.
+ * The event's own NPC has one too: a gate guard's event asks the guard's
+ * other entries for the rest of the scene and its last choice.
+ */
 static struct side *side_of(uint32_t who)
 {
 	struct side *s;
@@ -2277,7 +2281,7 @@ static struct side *side_of(uint32_t who)
 	for (int k = 0; k < g_nsides; ++k)
 		if (g_side[k].id == who)
 			return &g_side[k];
-	if (g_nsides == SIDES || who == g_ev.npc || who == g_me.id)
+	if (g_nsides == SIDES || who == g_me.id)
 		return NULL;
 	for (uint32_t i = 0; i < g_blocks; ++i) {
 		uint8_t *b;

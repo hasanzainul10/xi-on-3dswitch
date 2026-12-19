@@ -375,13 +375,18 @@ static int parse_race(struct race *r, const u8 *p)
  * with others' reads for a second or more; the main thread parses it
  * once read. Until then its kind fights in its other motions
  * (playable()). A file's state: BATTLE_NONE, then asked, read (its bytes
- * in g_battle_file), then made.
+ * in g_battle_file), then made. A read that fails, often for want of the
+ * heap while the offline server is busy, is asked again BATTLE_WAIT_MS
+ * later, BATTLE_TRIES times.
  */
 enum { BATTLE_NONE, BATTLE_ASKED, BATTLE_READ, BATTLE_MADE };
+#define BATTLE_TRIES 30
+#define BATTLE_WAIT_MS 2000
 static u32 g_battle_state[BODIES + 1][256]; /* __atomic */
 static u8 *g_battle_file[BODIES + 1][256];
 static size_t g_battle_size[BODIES + 1][256];
 static u8 g_battle_tries[BODIES + 1][256];
+static u32 g_battle_wait[BODIES + 1][256]; /* osGetTime()'s low bits */
 static LightEvent g_battle_event;
 static Thread g_battle_reader;
 static int g_battle_quit; /* __atomic */
@@ -667,6 +672,9 @@ static const struct race *load_battle(int race, int kind)
 		return g_battle[race][kind] && g_battle[race][kind]->blob ?
 			       g_battle[race][kind] :
 			       NULL;
+	if (state == BATTLE_NONE && g_battle_tries[race][kind] &&
+	    (s32)((u32)osGetTime() - g_battle_wait[race][kind]) < 0)
+		return NULL;
 	if (state == BATTLE_NONE && g_battle_reader) {
 		__atomic_store_n(&g_battle_state[race][kind], BATTLE_ASKED,
 				 __ATOMIC_RELEASE);
@@ -682,9 +690,13 @@ static const struct race *load_battle(int race, int kind)
 		g_battle_file[race][kind] =
 			read_all(path, &g_battle_size[race][kind], 0);
 	}
-	/* a failed open may pass: the file is asked for again, 3 times */
-	if (!g_battle_file[race][kind] && g_battle_tries[race][kind] < 3) {
+	if (!g_battle_file[race][kind] &&
+	    g_battle_tries[race][kind] < BATTLE_TRIES) {
 		++g_battle_tries[race][kind];
+		g_battle_wait[race][kind] = (u32)osGetTime() + BATTLE_WAIT_MS;
+		log_line("battle %d/%d: not read (try %d), %lu KB heap free\n",
+			 race, kind, g_battle_tries[race][kind],
+			 (unsigned long)(heap_free() >> 10));
 		__atomic_store_n(&g_battle_state[race][kind], BATTLE_NONE,
 				 __ATOMIC_RELEASE);
 		return NULL;

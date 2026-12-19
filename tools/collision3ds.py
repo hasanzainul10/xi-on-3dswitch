@@ -15,7 +15,8 @@ are xor'd with 0x55.
 
 Then, as LandSandBoat's navmesh builder and xi-tools read it: the first
 non-zero word from +8 points at the collision's head, whose word at
-+0x10 points at a grid of words, (+0x0C) * 10 by (+0x0D) * 10 of them.
++0x10 points at a grid of words, (+0x0C) * (+0x0E) / 4 by (+0x0D) *
+(+0x0F) / 4 of them.
 A grid word points at a list ending in a zero: a word of where it is,
 then pairs of a transform (16 floats, column-major, to world) and a
 mesh. A mesh is where its vertices are (3 floats each), its normals and
@@ -152,7 +153,7 @@ def triangles(b):
     grid = word(b, head + 0x10)
     if not 0 < grid < len(b):
         return []
-    width, height = b[0x0C] * 10, b[0x0D] * 10
+    width, height = b[0x0C] * b[0x0E] // 4, b[0x0D] * b[0x0F] // 4
     placed, out = set(), []
     for cell in range(width * height):
         at = word(b, grid + 4 * cell)

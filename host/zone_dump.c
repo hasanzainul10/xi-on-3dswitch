@@ -7,9 +7,9 @@
  * 0x152: 36-byte vertices), and each texture's largest level that holds
  * its texels in memory, up to 256 wide and tall.
  *
- * It reads the zone manager (CTsZoneMap) with scene.c's layout, but
- * needs no address for the build: the manager is found once in the
- * game's data, as the object whose vtable is the manager's.
+ * It reads the zone manager (CTsZoneMap) with scene.c's layout. Builds
+ * with an address for it in builds.json (FFXI_SCENE_MGR) use that. In
+ * the others the game's data is searched once for it, by its shape.
  *
  * zone_<key>.xizd, little-endian 32-bit words unless said:
  *   "XIZD0002", view[16] (floats), the counts of instances, vertex
@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "build.h"
 #include "../runtime/portable/winapi/d3d8.h"
 #include "gwin.h"
 #include "runtime.h"
@@ -64,13 +65,8 @@ enum {
 	SUB_VB = 0x28,
 };
 
-/*
- * CTsZoneMap's vtable, and the game's data where the pointer to it is
- * kept, in builds 2025-11-12 and 2025-12-26 (FFXiMain's .data section).
- */
-#define MGR_VTABLE 0x10334600u
-#define DATA_LO 0x1034d000u
-#define DATA_HI 0x109c5000u
+/* where FFXiMain is loaded, in every build */
+#define IMAGE_BASE 0x10000000u
 
 struct dump_sub {
 	uint32_t vb, tex, prim, count, flags;
@@ -98,11 +94,10 @@ static void read_mat(float *m, uint32_t a)
 		m[i] = rdf32(a + 4u * i);
 }
 
-/* a pointer to a live manager: its vtable, and slots that look like slots */
-static int is_mgr(uint32_t p)
+/* a pointer to live memory whose slots look like slots */
+static int has_slots(uint32_t p)
 {
-	if (!p || !gwin_is_committed(p) || !gwin_is_committed(p + MGR_VIEW) ||
-	    rd32(p) != MGR_VTABLE)
+	if (!p || !gwin_is_committed(p) || !gwin_is_committed(p + MGR_VIEW))
 		return 0;
 	for (uint32_t s = 0; s < 2; ++s) {
 		uint32_t slot = p + SLOT_BASE + s * SLOT_SIZE;
@@ -113,14 +108,98 @@ static int is_mgr(uint32_t p)
 	return 1;
 }
 
+#ifdef FFXI_SCENE_MGR
 static uint32_t find_mgr(void)
 {
-	if (g_dump.mgr_ptr && is_mgr(rd32(g_dump.mgr_ptr)))
+	uint32_t p = rd32(FFXI_SCENE_MGR);
+
+	if (!has_slots(p))
+		return 0;
+	g_dump.mgr_ptr = FFXI_SCENE_MGR;
+	return p;
+}
+#else
+/* a view matrix: a rotation, then a move, the last column 0 0 0 1 */
+static int is_view(uint32_t a)
+{
+	float m[16];
+
+	read_mat(m, a);
+	if (m[3] != 0.0f || m[7] != 0.0f || m[11] != 0.0f || m[15] != 1.0f)
+		return 0;
+	for (int r = 0; r < 3; ++r) {
+		float len = m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] +
+			    m[r * 4 + 2] * m[r * 4 + 2];
+
+		if (!(len > 0.98f && len < 1.02f))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * FFXiMain's .data section, from its headers: the search's range. The
+ * code and constants are below it.
+ */
+static int data_range(uint32_t *lo, uint32_t *hi)
+{
+	uint32_t pe, sec, n;
+
+	if (!gwin_is_committed(IMAGE_BASE) || rd16(IMAGE_BASE) != 0x5a4d)
+		return 0;
+	pe = IMAGE_BASE + rd32(IMAGE_BASE + 0x3c);
+	if (!gwin_is_committed(pe) || rd32(pe) != 0x4550)
+		return 0;
+	n = rd16(pe + 6);
+	sec = pe + 24 + rd16(pe + 20);
+	for (uint32_t i = 0; i < n && i < 32; ++i, sec += 40) {
+		if (rd32(sec) == 0x7461642e && rd16(sec + 4) == 0x61 &&
+		    rd8(sec + 6) == 0) { /* ".data" */
+			*lo = IMAGE_BASE + rd32(sec + 12);
+			*hi = *lo + rd32(sec + 8);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * The manager by its shape, so no build's vtable address is needed: a
+ * vtable in the game's code or constants, slots that look like slots,
+ * one of them holding a zone, and the camera's view.
+ */
+static int is_mgr(uint32_t p, uint32_t data_lo)
+{
+	uint32_t vt, live = 0;
+
+	if (!has_slots(p))
+		return 0;
+	vt = rd32(p);
+	if (vt <= IMAGE_BASE || vt >= data_lo || !is_view(p + MGR_VIEW))
+		return 0;
+	for (uint32_t s = 0; s < 2; ++s) {
+		uint32_t slot = p + SLOT_BASE + s * SLOT_SIZE;
+		uint32_t arr = rd32(slot + SLOT_INSTS);
+
+		if ((rd32(slot) == 1 || rd32(slot) == 2) &&
+		    rd32(slot + SLOT_COUNT) && arr && gwin_is_committed(arr))
+			live = 1;
+	}
+	return live;
+}
+
+static uint32_t find_mgr(void)
+{
+	uint32_t lo, hi;
+
+	if (g_dump.mgr_ptr && has_slots(rd32(g_dump.mgr_ptr)))
 		return rd32(g_dump.mgr_ptr);
-	for (uint32_t a = DATA_LO; a < DATA_HI; a += 4) {
+	if (!data_range(&lo, &hi))
+		return 0;
+	for (uint32_t a = lo; a < hi; a += 4) {
 		if (!gwin_is_committed(a))
 			continue;
-		if (is_mgr(rd32(a))) {
+		if (is_mgr(rd32(a), lo)) {
 			g_dump.mgr_ptr = a;
 			rt_log("[recomp] zone dump: the zone manager is at %08x, held at %08x\n",
 			       rd32(a), a);
@@ -129,6 +208,7 @@ static uint32_t find_mgr(void)
 	}
 	return 0;
 }
+#endif
 
 /* both slots' instance arrays: it changes when the zone does */
 static uint32_t zone_key(uint32_t mgr)

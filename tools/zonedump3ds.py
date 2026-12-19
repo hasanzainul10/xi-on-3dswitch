@@ -3,7 +3,7 @@
   py -3.12 tools/zonedump3ds.py --game <folder> --client <host64.exe>
                                 --huffman <folder with compress.dat>
                                 [--zones all|missing|<list>] [--redo]
-                                [--windows N] [--hidden]
+                                [--windows N] [--hidden] [--no-packs]
                                 [--out build/3ds/xinet/zones]
 
 A zone's geometry and textures are only known once the game has loaded
@@ -21,11 +21,11 @@ zones:
      A room is the model the zone-in names (MOG_ROOMS), not a zone.
 
 --windows runs N copies of the game at once, each with a static server
-of its own on its own loopback address (127.0.0.10 on) and control port,
-and its own dump and data folders (w<k> under --dumps, the first's
---dumps itself). They take the zones and rooms from one list. Only the
-first writes the graphics pipeline cache the copies share
-(FFXI_PIPE_CACHE_READONLY). --hidden shows no game window
+of its own on its own loopback address (127.0.0.10 on, or 16 on when
+taken) and control port, and its own dump and data folders (w<k> under
+--dumps, the first's --dumps itself). They take the zones and rooms
+from one list. Only the first writes the graphics pipeline cache the
+copies share (FFXI_PIPE_CACHE_READONLY). --hidden shows no game window
 (FFXI_HIDDEN): the game runs as if its window were shown.
 
 A zone that gives no dump is skipped and named at the end. A client
@@ -36,6 +36,10 @@ pack), "towns", "mog" (the rooms alone), or numbers and ranges such as
 "230-246,118". The first four take the rooms too. Without --redo a
 zone or room that has a pack is left alone.
 
+--no-packs keeps the dumps and makes no packs, for the DS setup, which
+reads the dumps. Then "missing" and the check without --redo look for
+a dump, not a pack.
+
 The dumps and packs are made from your own game files. Keep them on
 your own PC and console.
 """
@@ -44,6 +48,7 @@ import argparse
 import concurrent.futures
 import glob
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -57,6 +62,7 @@ import replay  # noqa: E402  pylint: disable=wrong-import-position
 
 ALL_ZONES = [z for z in range(1, 300) if z != 286]  # 0 and 286 give none
 TOWNS = list(range(230, 254)) + [26, 50, 53, 118]
+ZONE_PORT = 54230  # staticserver.py's UDP zone port
 # The Mog House rooms LandSandBoat's zone-in names (GetMogHouseModelID),
 # each with a town it is entered from
 MOG_ROOMS = {
@@ -119,6 +125,11 @@ def parse_rooms(spec, out):
             if spec != 'missing' or not os.path.exists(room_path(out, r))]
 
 
+def dump_path(dumps, place):
+    room, n = place
+    return os.path.join(dumps, f"{'mh' if room else 'zone'}{n}.xizd")
+
+
 def pack_path(out, zone):
     return os.path.join(out, f'z{zone}.xz3')
 
@@ -146,6 +157,24 @@ def progress(done, total, detail=''):
           flush=True)
 
 
+def free_address(k):
+    """Window k's loopback address: 127.0.0.(10 + k), or one 16 on.
+
+    Another static server may hold the zone port on the first choice.
+    The server's TCP ports would bind anyway (SO_REUSEADDR), so this
+    tries the UDP one, as the server binds it.
+    """
+    for last in range(10 + k, 255, 16):
+        ip = f'127.0.0.{last}'
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            try:
+                s.bind((ip, ZONE_PORT))
+                return ip
+            except OSError:
+                pass
+    raise SystemExit(f'window {k + 1}: no free loopback address')
+
+
 class Session:
     """Copy k's static server and host64, signed in and in a zone."""
 
@@ -153,7 +182,7 @@ class Session:
         self.a = a
         self.server = self.client = self.ctl = None
         self.dumps = a.dumps if k == 0 else os.path.join(a.dumps, f'w{k}')
-        ip = f'127.0.0.{10 + k}'
+        ip = free_address(k)
         os.makedirs(self.dumps, exist_ok=True)
         log = os.path.join(self.dumps, 'server.log')
         with open(log, 'w', encoding='utf-8') as f:
@@ -171,13 +200,18 @@ class Session:
         try:
             replay.wait_server(self.server, log)
             data = os.path.join(self.dumps, 'data')
+            # the game writes a character's files in its USER folder, which
+            # an install in Program Files does not allow
+            user = os.path.join(self.dumps, 'user')
             os.makedirs(data, exist_ok=True)
+            os.makedirs(user, exist_ok=True)
             opts = SimpleNamespace(control_port=a.control_port + k,
                                    client=a.client, game=a.game,
                                    client_args=[])
             self.client, self.ctl = replay.launch(
                 opts, data, os.path.join(self.dumps, 'client.log'),
-                ['--server', ip, '--user', 'dump', '--pass', 'dump'], env)
+                ['--server', ip, '--user', 'dump', '--pass', 'dump',
+                 '--user-dir', user], env)
             replay.through_lobby(self.ctl)
         except BaseException:
             self.close()
@@ -240,8 +274,7 @@ def wait_dump(session, dumps, since):
 def claim(a, path, place):
     """The dump at path, renamed for its zone or room before the next
     place's dump is looked for, so that no two places take one file."""
-    room, n = place
-    keep = os.path.join(a.dumps, f"{'mh' if room else 'zone'}{n}.xizd")
+    keep = dump_path(a.dumps, place)
     os.replace(path, keep)
     return keep
 
@@ -262,6 +295,12 @@ def convert(a, keep, place):
     return os.path.getsize(out)
 
 
+def converters(windows):
+    """Zones converted at once: about one for each window, up to half the
+    cores and 8 (a converter takes up to about 1 GB of memory)."""
+    return max(2, min(windows, (os.cpu_count() or 4) // 2, 8))
+
+
 def dump(a, places):
     """Dumps and converts places, each (room, number): a zone's number, or
     with room a Mog House room's, with a.windows copies of the game.
@@ -269,9 +308,20 @@ def dump(a, places):
     made, failed, too_big = [], [], []
     todo = list(places)
     lock = threading.Lock()
-    done = [0]
-    pool = concurrent.futures.ThreadPoolExecutor(2)
+    # each place counts twice on the bar: its dump, then its conversion
+    done, total = [0, 0], (1 if a.no_packs else 2) * len(places)
+    pool = concurrent.futures.ThreadPoolExecutor(converters(a.windows))
     jobs = {}
+
+    def step(detail):
+        with lock:
+            if not a.no_packs:
+                done[1] += 1
+            progress(done[0] + done[1], total, detail)
+
+    def converted(job):
+        place = jobs[job]
+        step(f'{place_name(place)} converted')
 
     def put_back(place):
         with lock:
@@ -305,8 +355,7 @@ def dump(a, places):
                         continue
                 name = place_name(place)
                 with lock:
-                    done[0] += 1
-                    progress(done[0] - 1, len(places), name)
+                    progress(done[0] + done[1], total, name)
                 try:
                     if place[0]:
                         arrived = session.go_mog(place[1])
@@ -318,14 +367,24 @@ def dump(a, places):
                     # its control port closed: the game stopped
                     put_back(place)
                     continue
+                with lock:
+                    done[0] += 1
                 if not path:
                     say(f'{name}: no dump, skipped')
                     with lock:
                         failed.append(name)
+                    step(name)
                     continue
                 keep = claim(a, path, place)
+                if a.no_packs:
+                    with lock:
+                        made.append(name)
+                    step(f'{name} dumped')
+                    continue
                 with lock:
-                    jobs[pool.submit(convert, a, keep, place)] = place
+                    job = pool.submit(convert, a, keep, place)
+                    jobs[job] = place
+                job.add_done_callback(converted)
         finally:
             if session:
                 session.close()
@@ -336,8 +395,13 @@ def dump(a, places):
         t.start()
     for t in threads:
         t.join()
-    progress(len(places), len(places), 'converting the last ones')
+    with lock:
+        left = sum(not j.done() for j in jobs)
+        if left:
+            progress(done[0] + done[1], total,
+                     f'converting the last {left}')
     pool.shutdown(wait=True)
+    progress(total, total, 'done')
     failed += [place_name(p) for p in todo]
     for job, place in sorted(jobs.items(), key=lambda j: j[1]):
         name = place_name(place)
@@ -373,24 +437,38 @@ def main():
                     help='copies of the game at once (default 1)')
     ap.add_argument('--hidden', action='store_true',
                     help='show no game window')
+    ap.add_argument('--no-packs', action='store_true',
+                    help='keep the dumps, make no 3DS packs')
     a = ap.parse_args()
     a.dumps = os.path.abspath(a.dumps)
     a.client = os.path.abspath(a.client)
-    zones = parse_zones(a.zones, a.out)
-    rooms = parse_rooms(a.zones, a.out)
-    if not a.redo:
-        zones = [z for z in zones if not os.path.exists(pack_path(a.out, z))]
-        rooms = [r for r in rooms if not os.path.exists(room_path(a.out, r))]
-    if not zones and not rooms:
-        say('every zone asked for has a pack already')
+    if a.no_packs:
+        spec = 'all' if a.zones == 'missing' else a.zones
+        places = [(False, z) for z in parse_zones(spec, a.out)] + [
+            (True, r) for r in parse_rooms(spec, a.out)]
+        if not a.redo or a.zones == 'missing':
+            places = [p for p in places
+                      if not os.path.exists(dump_path(a.dumps, p))]
+    else:
+        places = [(False, z) for z in parse_zones(a.zones, a.out)] + [
+            (True, r) for r in parse_rooms(a.zones, a.out)]
+        if not a.redo:
+            places = [p for p in places if not os.path.exists(
+                room_path(a.out, p[1]) if p[0] else pack_path(a.out, p[1]))]
+    zones = [n for room, n in places if not room]
+    rooms = [n for room, n in places if room]
+    if not places:
+        say('every place asked for is done already')
         return
     say(f'{len(zones)} zones and {len(rooms)} Mog House rooms to dump, '
         f'about 15 seconds each, {max(1, a.windows)} at a time')
-    made, failed, too_big = dump(a, [(False, z) for z in zones] +
-                                 [(True, r) for r in rooms])
-    say(f'{len(made)} packs made in {a.out}')
+    made, failed, too_big = dump(a, places)
+    if a.no_packs:
+        say(f'{len(made)} dumps written in {a.dumps}')
+    else:
+        say(f'{len(made)} packs made in {a.out}')
     if failed:
-        say('no pack for ' + ', '.join(failed))
+        say(f"no {'dump' if a.no_packs else 'pack'} for " + ', '.join(failed))
     if too_big:
         say('too large for the 3DS to load (over 40 MB): ' +
             ', '.join(too_big))

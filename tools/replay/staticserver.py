@@ -102,6 +102,7 @@ KNOWN_POSITIONS = {
     50: (-11.0, 2.0, -142.0, 192),   # Aht Urhgan Whitegate
     100: (-126.0, -62.0, 273.0, 99),  # West Ronfaure
     118: (111.5, 0.5, -137.3, 0),    # Buburimu Peninsula
+    191: (-4.0, -4.4, 0.0, 112),     # Dangruf Wadi: hangs at 0,0,0
     231: (0.0, 0.0, -13.0, 192),     # Northern San d'Oria
     232: (-1.0, 0.0, 44.0, 128),     # Port San d'Oria
     236: (-36.0, 7.0, -58.0, 194),   # Port Bastok

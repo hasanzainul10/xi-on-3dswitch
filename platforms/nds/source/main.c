@@ -666,6 +666,17 @@ static void add_offline_self(const float pos[3], float yaw, float pace,
 }
 
 /*
+ * The sprite model tools/crystal_nds.py draws for a home point crystal,
+ * whose own model is a world object the character sprites lack.
+ */
+#define CRYSTAL_MODEL 65535
+
+static bool is_crystal(const struct xi_entity *e)
+{
+	return !strncmp(e->name, "Home Point", 10);
+}
+
+/*
  * The race, face, armour and weapons of a player or an NPC dressed as
  * one, or NULL.
  */
@@ -675,7 +686,7 @@ static struct gear_look *look_of(const struct xi_entity *e,
 	int i;
 
 	/* a child (race over 8) has no gear layers, only its sprite */
-	if (!e->seen || e->race > 8 ||
+	if (!e->seen || e->race > 8 || is_crystal(e) ||
 	    (e->kind != XI_PLAYER && e->kind != XI_DRESSED))
 		return NULL;
 	memset(look, 0, sizeof(*look));
@@ -697,6 +708,8 @@ static struct gear_look *look_of(const struct xi_entity *e,
  */
 static int sprite_of(const struct xi_entity *e)
 {
+	if (is_crystal(e))
+		return npc_model_sprite(CRYSTAL_MODEL);
 	if (e->kind == XI_MODEL)
 		return npc_model_sprite(e->model);
 	return npc_sprite(e->race, e->kind == XI_DRESSED ? e->look : NULL);

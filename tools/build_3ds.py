@@ -292,7 +292,8 @@ def zone(pack=None, chars=None, char=None, offline=False):
     if char:
         shutil.copy(char, os.path.join(romfs, 'char.xc3'))
     smdh = os.path.join(OUT, name + '.smdh')
-    run([os.path.join(TOOLS, 'smdhtool'), '--create', 'XI on Anything',
+    run([os.path.join(TOOLS, 'smdhtool'), '--create',
+         FO['title'] if offline == 'fo' else 'XI on Anything',
          'Build ' + commit, 'xi-on-anything', ICON, smdh])
     out = os.path.join(OUT, name + '.3dsx')
     run([os.path.join(TOOLS, '3dsxtool'), elf, out, '--smdh=' + smdh,

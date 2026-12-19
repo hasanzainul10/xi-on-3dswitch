@@ -3094,6 +3094,9 @@ static int g_rfx_short;
 /* the reader's last read: whole or not, and how long it decompressed */
 static int g_rfx_whole;
 static u32 g_rfx_unpack_ms;
+/* why read_rfx last gave NULL with a size, for the log */
+enum { RFX_WHY_OPEN = 1, RFX_WHY_ROOM, RFX_WHY_UNPACK, RFX_WHY_PLAIN };
+static int g_rfx_why, g_rfx_errno;
 
 /* f's n packed bytes decompressed into out: 1 when they were */
 static int unpack_rfx(FILE *f, u8 *out, size_t n)
@@ -3136,9 +3139,13 @@ static u8 *read_rfx(const char *path, size_t *size)
 	int c;
 
 	*size = 0;
+	g_rfx_why = 0;
+	g_rfx_errno = 0;
 	if (!f) {
 		/* not there, or not opened now: tried again later */
 		*size = errno != ENOENT;
+		g_rfx_why = RFX_WHY_OPEN;
+		g_rfx_errno = errno;
 		return NULL;
 	}
 	c = fgetc(f);
@@ -3148,12 +3155,17 @@ static u8 *read_rfx(const char *path, size_t *size)
 		out = read_all(path, size, 0);
 		if (!out && !*size)
 			*size = 1;
+		if (!out)
+			g_rfx_why = RFX_WHY_PLAIN;
 		return out;
 	}
 	if (decompressHeader(&type, &n, decompressCallback_Stdio, f, 0) >= 0 &&
 	    type == DECOMPRESS_LZ11 && n) {
 		out = malloc(n);
+		g_rfx_why = out ? 0 : RFX_WHY_ROOM;
 		if (out && !unpack_rfx(f, out, n)) {
+			g_rfx_why = RFX_WHY_UNPACK;
+			g_rfx_errno = errno;
 			free(out);
 			out = NULL;
 		}
@@ -3313,6 +3325,7 @@ static struct {
 	u32 state; /* __atomic */
 	u8 *file;
 	size_t size;
+	int why, err; /* read_rfx's g_rfx_why and g_rfx_errno */
 } g_rfx_ask[RFX_ASKS];
 static LightEvent g_rfx_event;
 static Thread g_rfx_reader;
@@ -3352,6 +3365,8 @@ static void rfx_reader(void *arg)
 			io_lock_first();
 			locked = osGetTime();
 			g_rfx_ask[i].file = read_rfx(path, &g_rfx_ask[i].size);
+			g_rfx_ask[i].why = g_rfx_why;
+			g_rfx_ask[i].err = g_rfx_errno;
 			io_unlock();
 			if (osGetTime() - asked >= RFX_SLOW_MS) {
 				log_line("effect %d: card free in %lu ms, ",
@@ -3512,8 +3527,10 @@ static int rfx_make_room(void)
  * Effect number's file there but not read for want of the heap (size
  * bytes of it): every effect waits RFX_RETRY_MS. Said once an effect.
  */
-static void rfx_short(int number, size_t size)
+static void rfx_short(int number, size_t size, int why, int err)
 {
+	static const char *const whys[] = { "?", "open", "malloc", "unpack",
+					    "plain" };
 	static int said[32];
 	static u32 n;
 
@@ -3522,8 +3539,10 @@ static void rfx_short(int number, size_t size)
 		if (said[i] == number)
 			return;
 	said[n++ % ARRAY_SIZE(said)] = number;
-	log_line("recorded effect %d: not read (%lu KB), %lu KB heap free, ",
-		 number, (unsigned long)(size >> 10), heap_free_kb());
+	log_line("recorded effect %d: not read (%lu KB, %s, errno %d), ",
+		 number, (unsigned long)(size >> 10),
+		 whys[why >= 0 && why < (int)ARRAY_SIZE(whys) ? why : 0], err);
+	log_line("%lu KB heap free, ", heap_free_kb());
 	log_line("%lu KB at most in a block\n",
 		 (unsigned long)(heap_largest() >> 10));
 }
@@ -3552,7 +3571,7 @@ static struct rfx_spell *rfx_spell(int number)
 		if (!f && !size)
 			g_rfx_none[g_rfx_nones++ % RFX_NONE] = number;
 		else if (!f)
-			rfx_short(number, size);
+			rfx_short(number, size, g_rfx_why, g_rfx_errno);
 		if (!f)
 			return NULL;
 		r = rfx_make(number, f, size);
@@ -3648,7 +3667,8 @@ static void rfx_take(void)
 		else if (state == RFX_MISSING)
 			g_rfx_none[g_rfx_nones++ % RFX_NONE] = number;
 		else
-			rfx_short(number, g_rfx_ask[i].size);
+			rfx_short(number, g_rfx_ask[i].size, g_rfx_ask[i].why,
+				  g_rfx_ask[i].err);
 		free(g_rfx_ask[i].file);
 		g_rfx_ask[i].file = NULL;
 		__atomic_store_n(&g_rfx_ask[i].state, RFX_FREE,

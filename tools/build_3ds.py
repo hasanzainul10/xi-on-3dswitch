@@ -11,6 +11,7 @@ go to your own console only, never anywhere else.
                                              build/3ds/xizone.3dsx
   py -3.12 tools/build_3ds.py cia [offline]  build/3ds/xizone.cia, with
                                              the offline server if asked
+  py -3.12 tools/build_3ds.py cia offline-fo build/3ds/xizone_offline_fo.cia
   py -3.12 tools/build_3ds.py net            build/3ds/xinet.3dsx
   py -3.12 tools/build_3ds.py net-test       build/3ds/xinet_test.exe
   py -3.12 tools/build_3ds.py deploy <ip>    send it over 3dslink
@@ -26,6 +27,11 @@ A CIA with offline play links the offline server
 link.txt, made by the xi3ds-lsb fork's 3ds/export_xilocal.py. That server
 is GPL-3, so such a CIA is too. It plays offline only with the server's
 card folder, and it has 8 MB less linear memory than a CIA without.
+
+offline-fo links the XI: Forever Offline server instead, from
+build/3ds/xilocal-fo (export_xilocal.py of the xi3ds-lsb fork's
+3ds/fo-lite branch). It is a title of its own, with its card folder
+sdmc:/3ds/xiserver-fo, and its offline profile plays the xifo data set.
 
 The .cia needs makerom and bannertool, taken from XI_MAKEROM and
 XI_BANNERTOOL, or downloaded once into build/3ds/tools.
@@ -190,17 +196,31 @@ def build_id():
     return commit, src
 
 
+# what an offline-fo build changes: the server it links, its card folder,
+# the offline profile and the title
+FO = {'lib': 'xilocal-fo', 'name': 'xizone_offline_fo',
+      'flags': ['-DLOCAL_DIR="sdmc:/3ds/xiserver-fo"',
+                '-DLOCAL_SERVER="local-fo"',
+                '-DLOCAL_LABEL="Forever Offline (this 3DS)"',
+                '-DLOCAL_SET="xifo"',
+                '-DLOCAL_HEAP_MB=68u', '-DLOCAL_LINEAR_MB=26u',
+                '-DGEO_RESERVE_MB=5u', '-DKIND_FLOOR_MB=7u'],
+      'title': 'XI on Anything FO', 'id': '0xF3DB2'}
+
+
 def zone(pack=None, chars=None, char=None, offline=False):
     """The zone viewer .3dsx, with its packs in the RomFS.
 
     pack (if given) is from tools/zone3ds.py, chars (if given) from
     tools/chars3ds.py, char (if given, an animated character) from
     tools/char3ds.py. Returns the ELF and the RomFS folder, for cia().
-    offline links the offline server, with the heap it needs.
+    offline links the offline server, with the heap it needs; 'fo' links
+    the XI: Forever Offline one.
     """
     cc = ARM + 'gcc'
     lib, inc = net_tls()
-    flags = ARCH + ['-O2', '-g', '-Wall'] + OWN
+    flags = ARCH + ['-O2', '-g', '-Wall'] + OWN + (
+        FO['flags'] if offline == 'fo' else [])
     main_flags = flags + (['-DXI_LOCAL_SERVER'] if offline else [])
     net_flags = flags + inc + [f.replace('"', '') for f in TLS_3DS]
     quirc_flags = ARCH + ['-O2', '-g'] + OWN
@@ -244,14 +264,18 @@ def zone(pack=None, chars=None, char=None, offline=False):
                          'version_db.c')] +
                        [('third_party/qrcodegen/qrcodegen.c', quirc_flags)] +
                        [(s, net_flags) for s in NET + NET_3DS],
-                       os.path.join(OUT, 'obj-zone-offline' if offline
+                       os.path.join(OUT, 'obj-zone-offline-fo'
+                                    if offline == 'fo' else
+                                    'obj-zone-offline' if offline
                                     else 'obj-zone'))
-    name = 'xizone_offline' if offline else 'xizone'
+    name = (FO['name'] if offline == 'fo' else
+            'xizone_offline' if offline else 'xizone')
     elf = os.path.join(OUT, name + '.elf')
     # the offline server is C++: g++ brings its runtime
     link = ARM + ('g++' if offline else 'gcc')
     run([link, '-specs=3dsx.specs', '-g'] + ARCH + objs +
-        (local_link() if offline else []) +
+        (local_link(FO['lib'] if offline == 'fo' else 'xilocal')
+         if offline else []) +
         [lib, '-L' + os.path.join(CTRU, 'lib'), '-lcitro2d', '-lcitro3d',
          '-lctru', '-lm', '-o', elf])
     romfs = os.path.join(OUT, 'romfs-zone')
@@ -324,8 +348,10 @@ def cia(offline=False):
     """The zone viewer as an installable title: build/3ds/xizone.cia.
     It is the .3dsx's ELF and RomFS, with more memory on a New 3DS
     (platforms/3ds/xizone.rsf). offline links the offline server into the
-    same title."""
+    same title; 'fo' makes build/3ds/xizone_offline_fo.cia, a title of
+    its own with the XI: Forever Offline server."""
     elf, romfs, commit = zone(offline=offline)
+    fo = offline == 'fo'
     rsf = os.path.join(ROOT, 'platforms', '3ds', 'xizone.rsf')
     makerom = fetch_tool('XI_MAKEROM', MAKEROM)
     bannertool = fetch_tool('XI_BANNERTOOL', BANNERTOOL)
@@ -334,12 +360,13 @@ def cia(offline=False):
     bnr = os.path.join(OUT, 'xizone.bnr')
     icn = os.path.join(OUT, 'xizone.icn')
     run([bannertool, 'makebanner', '-i', BANNER, '-a', wav, '-o', bnr])
-    run([bannertool, 'makesmdh', '-s', 'XI on Anything',
+    run([bannertool, 'makesmdh', '-s',
+         FO['title'] if fo else 'XI on Anything',
          '-l', 'FINAL FANTASY XI for the New 3DS. Build ' + commit,
          '-p', 'xi-on-anything', '-i', ICON, '-o', icn])
-    out = os.path.join(OUT, 'xizone.cia')
+    out = os.path.join(OUT, FO['name'] + '.cia' if fo else 'xizone.cia')
     run([makerom, '-f', 'cia', '-o', out, '-target', 't', '-elf', elf,
-         '-rsf', rsf,
+         '-rsf', rsf, '-DAPP_UNIQUE_ID=' + (FO['id'] if fo else '0xF3DB1'),
          '-icon', icn, '-banner', bnr, '-DAPP_ROMFS=' + romfs])
     print(f'built {out}')
 
@@ -390,19 +417,17 @@ NET_3DS = ['platforms/3ds/net/tls_3ds.c', 'platforms/3ds/net/account.c',
            'platforms/3ds/net/session.c', 'platforms/3ds/net/xifo.c',
            'platforms/3ds/net/local.c']
 
-# the offline server's archives, for a build with offline play
-LOCAL = os.path.join(OUT, 'xilocal')
-
-
-def local_link():
-    """The offline server's archives and linker flags, from link.txt."""
-    with open(os.path.join(LOCAL, 'link.txt'), encoding='utf-8') as f:
+def local_link(folder):
+    """The offline server's archives and linker flags, from link.txt in
+    build/3ds/folder."""
+    local = os.path.join(OUT, folder)
+    with open(os.path.join(local, 'link.txt'), encoding='utf-8') as f:
         items = [line.strip() for line in f if line.strip()]
     # local.c refers to the server weakly, which pulls nothing from an
     # archive: -u does
     return ([f'-Wl,-u,{f}' for f in ('xi_local_dialogue', 'xi_local_start',
                                      'xi_local_state', 'xi_local_status')] +
-            [i if i.startswith('-') else os.path.join(LOCAL, i)
+            [i if i.startswith('-') else os.path.join(local, i)
              for i in items])
 
 
@@ -452,7 +477,8 @@ def main():
     elif what == 'zone':
         zone(*sys.argv[2:5])
     elif what == 'cia':
-        cia(offline=sys.argv[2:3] == ['offline'])
+        arg = sys.argv[2:3]
+        cia(offline='fo' if arg == ['offline-fo'] else arg == ['offline'])
     elif what == 'net':
         net()
     elif what == 'net-test':

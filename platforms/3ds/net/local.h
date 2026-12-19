@@ -12,8 +12,24 @@
 
 #include "xinet.h"
 
+/*
+ * A build that links another server (tools/build_3ds.py cia offline-fo)
+ * names its own card folder and its own profile server name, so the two
+ * titles' offline profiles stay apart, and the label and data set of that
+ * profile.
+ */
+#ifndef LOCAL_DIR
 #define LOCAL_DIR "sdmc:/3ds/xiserver"
+#endif
+#ifndef LOCAL_SERVER
 #define LOCAL_SERVER "local"
+#endif
+#ifndef LOCAL_LABEL
+#define LOCAL_LABEL "Offline (this 3DS)"
+#endif
+#ifndef LOCAL_SET
+#define LOCAL_SET ""
+#endif
 
 /*
  * The server's own functions (xilocal.h, of the xi3ds-lsb fork). Only

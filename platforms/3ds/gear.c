@@ -2032,9 +2032,13 @@ static struct kind *free_kind(void)
  * (zone_main.c's make_room). Past it, what no one shows is freed, then
  * the characters farther from g_focus than the new one are let go. It
  * is 2 MB above the cells' own reserve (zone_main.c's GEO_RESERVE), with
- * room for a model's entry while it is read.
+ * room for a model's entry while it is read. A title with less linear
+ * memory sets KIND_FLOOR_MB lower.
  */
-#define KIND_FLOOR (8u << 20)
+#ifndef KIND_FLOOR_MB
+#define KIND_FLOOR_MB 8u
+#endif
+#define KIND_FLOOR (KIND_FLOOR_MB << 20)
 /*
  * The heap a new kind leaves free: a model's race file is copied into it,
  * up to about 400 KB, and its motions are composed there. Under it, the

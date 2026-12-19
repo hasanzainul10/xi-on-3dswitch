@@ -1,6 +1,6 @@
 # The .cia's title, memory and permissions, for makerom
 # (tools/build_3ds.py cia). Adapted from Steveice10's buildtools template
-# (MIT). APP_ROMFS is given on makerom's command line.
+# (MIT). APP_ROMFS and APP_UNIQUE_ID are given on makerom's command line.
 BasicInfo:
   Title                   : "XI on Anything"
   ProductCode             : "CTR-H-XIOA"
@@ -11,7 +11,7 @@ RomFs:
 
 TitleInfo:
   Category                : Application
-  UniqueId                : 0xF3DB1
+  UniqueId                : $(APP_UNIQUE_ID)
 
 Option:
   UseOnSD                 : true

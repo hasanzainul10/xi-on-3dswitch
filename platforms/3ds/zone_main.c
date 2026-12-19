@@ -102,9 +102,15 @@
 /*
  * The offline server (net/local.h) shares the heap. With its code (about
  * 27 MB) both fit a retail New 3DS's 124 MB: linear memory gives up 8 MB.
+ * The Forever Offline server's modules need 6 MB more, which costs some
+ * zone cells drawn far away.
  */
-u32 __ctru_heap_size = 62u << 20;
-u32 __ctru_linear_heap_size = 32u << 20;
+#ifndef LOCAL_HEAP_MB
+#define LOCAL_HEAP_MB 62u
+#define LOCAL_LINEAR_MB 32u
+#endif
+u32 __ctru_heap_size = LOCAL_HEAP_MB << 20;
+u32 __ctru_linear_heap_size = LOCAL_LINEAR_MB << 20;
 #else
 u32 __ctru_heap_size = 20u << 20;
 u32 __ctru_linear_heap_size = 40u << 20;
@@ -340,8 +346,14 @@ struct cell_geo {
 };
 
 #define ASK_MAX 8
-/* linear memory kept for the characters and the GPU */
-#define GEO_RESERVE (6u << 20)
+/*
+ * linear memory kept for the characters and the GPU; a title with less
+ * linear memory sets GEO_RESERVE_MB lower
+ */
+#ifndef GEO_RESERVE_MB
+#define GEO_RESERVE_MB 6u
+#endif
+#define GEO_RESERVE (GEO_RESERVE_MB << 20)
 /* cells this far past the draw distance are read too, before they show */
 #define PRELOAD 16.0f
 /* the cells read around a character placed, this far from it */
@@ -29925,10 +29937,12 @@ static void title_offline(void)
 			return;
 		}
 		memset(&g_profiles[k], 0, sizeof(g_profiles[k]));
-		snprintf(g_profiles[k].label, sizeof(g_profiles[k].label),
-			 "Offline (this 3DS)");
+		snprintf(g_profiles[k].label, sizeof(g_profiles[k].label), "%s",
+			 LOCAL_LABEL);
 		snprintf(g_profiles[k].server, sizeof(g_profiles[k].server),
 			 "%s", LOCAL_SERVER);
+		snprintf(g_profiles[k].set, sizeof(g_profiles[k].set), "%s",
+			 LOCAL_SET);
 		++g_nprofiles;
 		net_profiles_save(g_profiles, g_nprofiles);
 	}

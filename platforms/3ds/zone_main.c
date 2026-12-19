@@ -6179,6 +6179,11 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 {
 	C3D_Mtx proj = *pproj, view = *pview, vp;
 	float lod = g_lod * g_scale, draw = world_reach();
+	/*
+	 * A cell drawn last frame stays a little past the reach, but not
+	 * past the cap: cap_cells() waits for those cells to stop being drawn.
+	 */
+	float keep = fminf(draw * CELL_KEEP, g_cell_cap);
 	float anchor[3];
 
 	for (int k = 0; k < 3; ++k)
@@ -6220,8 +6225,8 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 				g->far = 0;
 			first = g->far ? c->far_first : c->near_first;
 			count = g->far ? c->far_count : c->near_count;
-			if (d > (was ? draw * CELL_KEEP : draw) ||
-			    state_of(g) != GEO_IN || !visible(&vp, c)) {
+			if (d > (was ? keep : draw) || state_of(g) != GEO_IN ||
+			    !visible(&vp, c)) {
 				if (!pass && was && d < NEAR_GONE)
 					near_gone(i, d, draw, &vp);
 				continue;
@@ -12718,7 +12723,15 @@ static void net_frame(float dt)
 	g_players = g_dressed = g_modelled = g_models_drawn = 0;
 	/* a scene's actors are near its camera, not near us */
 	gear_focus(g_event_area ? g_pos : g_me);
-	for (int i = 0; i < XI_ENTITIES; ++i) {
+	/*
+	 * Ours first, then the rest in order: short of memory, the first
+	 * asked get the room for a new character, and ours must not wait
+	 * behind a town's crowd.
+	 */
+	for (int n = 0; n < XI_ENTITIES; ++n) {
+		int self = g_zone.self_index < XI_ENTITIES ? g_zone.self_index :
+							     0;
+		int i = !n ? self : n <= self ? n - 1 : n;
 		const struct xi_entity *e = &g_zone.entity[i];
 		/* players, dressed NPCs (children too) and models: gear.c's */
 		int body = gear_body(e->race);

@@ -16,6 +16,8 @@
 #include <unistd.h>
 
 /* weak, so absent when the server is not linked */
+#pragma weak xi_local_answer
+#pragma weak xi_local_ask
 #pragma weak xi_local_dialogue
 #pragma weak xi_local_sql
 #pragma weak xi_local_start
@@ -83,6 +85,17 @@ int local_sql(const char *sql, int (*row)(void *, int, char **, char **),
 {
 	return xi_local_sql &&
 	       xi_local_sql(LOCAL_DIR "/xi.sqlite", sql, row, user);
+}
+
+int local_ask(const char *request, char *reply, size_t n, void (*wait)(void))
+{
+	int got;
+
+	if (!xi_local_ask || started || !xi_local_ask(LOCAL_DIR, request))
+		return 0;
+	while (!(got = xi_local_answer(reply, n)))
+		wait();
+	return got > 0;
 }
 
 #define OLD_ID "(SELECT id FROM accounts WHERE login='player')"

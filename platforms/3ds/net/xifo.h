@@ -31,3 +31,7 @@ const char *xifo_why(void);
  */
 int xifo_ask(uint32_t ip, const char *user, const char *password,
 	     const char *fields, char *reply, size_t n, char *err, size_t errn);
+/* xifo_ask's two halves, for a service asked another way (local_ask) */
+void xifo_request(char *out, size_t n, const char *user, const char *password,
+		  const char *fields);
+int xifo_answer(const char *reply, char *err, size_t errn);

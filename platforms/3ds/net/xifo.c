@@ -82,27 +82,40 @@ const char *xifo_why(void)
 	return g_why;
 }
 
-int xifo_ask(uint32_t ip, const char *user, const char *password,
-	     const char *fields, char *reply, size_t n, char *err, size_t errn)
+void xifo_request(char *out, size_t n, const char *user, const char *password,
+		  const char *fields)
 {
-	char u[80], p[160], request[1024];
-	int ok;
+	char u[80], p[160];
 
 	json_string(u, sizeof(u), user);
 	json_string(p, sizeof(p), password);
-	snprintf(request, sizeof(request),
-		 "{\"v\":1,\"user\":%s,\"password\":%s,%s}\n", u, p, fields);
-	ok = ask(ip, request, reply, n, XIFO_WAIT_MS);
+	snprintf(out, n, "{\"v\":1,\"user\":%s,\"password\":%s,%s}\n", u, p,
+		 fields);
 	memset(p, 0, sizeof(p));
+}
+
+int xifo_answer(const char *reply, char *err, size_t errn)
+{
+	if (json_true(reply, "ok"))
+		return 1;
+	if (!json_str(reply, "error", err, errn))
+		snprintf(err, errn, "The service refused.");
+	return 0;
+}
+
+int xifo_ask(uint32_t ip, const char *user, const char *password,
+	     const char *fields, char *reply, size_t n, char *err, size_t errn)
+{
+	char request[1024];
+	int ok;
+
+	xifo_request(request, sizeof(request), user, password, fields);
+	ok = ask(ip, request, reply, n, XIFO_WAIT_MS);
 	memset(request, 0, sizeof(request));
 	if (!ok) {
 		snprintf(err, errn,
 			 "The Forever Offline service did not answer.");
 		return 0;
 	}
-	if (json_true(reply, "ok"))
-		return 1;
-	if (!json_str(reply, "error", err, errn))
-		snprintf(err, errn, "The service refused.");
-	return 0;
+	return xifo_answer(reply, err, errn);
 }

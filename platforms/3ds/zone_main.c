@@ -57,6 +57,7 @@
 #include "net/json.h"
 #include "net/local.h"
 #include "net/session.h"
+#include "net/xifo.h"
 #include "iolock.h"
 #include "hotbar.h"
 #include "kb.h"
@@ -28970,6 +28971,11 @@ static int vi_code_at(void)
 static int g_vi_char; /* which of g_xchars travels */
 static int g_visit_doomed = -1; /* the visit Y asked to take back */
 static int g_visit_force = -1; /* the visit to bring home without things */
+/*
+ * Visit a world from the offline profile, with no world started here: the
+ * requests go to the offline database (local_ask), not over the network.
+ */
+static int g_visit_direct;
 enum { VI_FROM, VI_CHAR, VI_GO, VI_ROWS };
 
 static void visit_row(int k, struct row *r)
@@ -29899,7 +29905,7 @@ static void title_draw(const char *doing)
 		where = corner;
 		if (g_title_at < g_nprofiles &&
 		    !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER))
-			hint = "A: play  SELECT: settings  X: forget";
+			hint = "A: play  ZR: visit  SELECT: setup  X: forget";
 		break;
 	case TITLE_MENU:
 		title = g_profiles[g_profile].label;
@@ -30241,6 +30247,8 @@ static void title_offline(void)
 	title_sign_in();
 }
 
+static void visit_direct(int k);
+
 /* the profiles page: 0 to play offline, -1 to go on */
 static int title_profiles(u32 down)
 {
@@ -30281,6 +30289,9 @@ static int title_profiles(u32 down)
 		cc_pick();
 		title_go(TITLE_SERVER, 0);
 		g_title_said[0] = 0;
+	} else if (down & KEY_ZR && g_title_at < g_nprofiles &&
+		   !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER)) {
+		visit_direct(g_title_at);
 	} else if (down & KEY_Y && g_title_at < g_nprofiles) {
 		if (net_profile_versions(&g_profiles[g_title_at]))
 			net_profiles_save(g_profiles, g_nprofiles);
@@ -30303,14 +30314,46 @@ static int word_at(const char *const *words, int n, const char *w)
 	return 0;
 }
 
+static const char *g_xifo_doing;
+
+static void xifo_wait(void)
+{
+	title_draw(g_xifo_doing);
+}
+
+/* xifo() for g_visit_direct, signed with the offline profile's account */
+static int xifo_direct(const char *fields, char *err, size_t errn)
+{
+	char path[64], user[64], pw[64], request[1024];
+	int ok;
+
+	g_xreply[0] = 0;
+	net_account_path(g_profile, path, sizeof(path));
+	if (!account_load(path, user, sizeof(user), pw, sizeof(pw))) {
+		snprintf(err, errn, "Play offline once first.");
+		return 0;
+	}
+	xifo_request(request, sizeof(request), user, pw, fields);
+	memset(pw, 0, sizeof(pw));
+	ok = local_ask(request, g_xreply, sizeof(g_xreply), xifo_wait);
+	memset(request, 0, sizeof(request));
+	if (!ok) {
+		snprintf(err, errn, "Restart the app to visit a world.");
+		return 0;
+	}
+	return xifo_answer(g_xreply, err, errn);
+}
+
 /* one request to the service, its answer in g_xreply; 0 with why said */
 static int xifo(const char *doing, const char *fields)
 {
 	char err[200];
 
 	title_draw(doing);
-	if (net_xifo(&g_login, fields, g_xreply, sizeof(g_xreply), err,
-		     sizeof(err)))
+	g_xifo_doing = doing;
+	if (g_visit_direct ? xifo_direct(fields, err, sizeof(err)) :
+			     net_xifo(&g_login, fields, g_xreply,
+				      sizeof(g_xreply), err, sizeof(err)))
 		return 1;
 	g_title_good = 0;
 	snprintf(g_title_said, sizeof(g_title_said), "%s", err);
@@ -30816,6 +30859,7 @@ static void visit_play(const struct visit *v)
 	account_save(path, v->login, v->password);
 	net_profiles_save(g_profiles, g_nprofiles);
 	log_line("profile %s for a visit, at %s\n", p.label, p.server);
+	g_visit_direct = 0;
 	g_title_page = TITLE_PROFILES;
 	g_title_at = k;
 	g_title_top = k >= PAGE_ROWS ? k - PAGE_ROWS + 1 : 0;
@@ -30837,7 +30881,7 @@ static void visit_over(const struct visit *v)
 			--g_profile;
 	}
 	title_draw("Reading the characters again...");
-	if (!net_signin_again(&g_login, err, sizeof(err)))
+	if (!g_visit_direct && !net_signin_again(&g_login, err, sizeof(err)))
 		log_line("not signed in again: %s\n", err);
 	xifo_chars();
 	visit_read();
@@ -31121,11 +31165,43 @@ static void visit_take_back(int k)
 	visit_over(&v);
 }
 
+/*
+ * ZR on the offline profile: Visit a world with no world started here. Once
+ * that world runs it holds the database, and a visit goes through it.
+ */
+static void visit_direct(int k)
+{
+	g_title_good = 0;
+	if (local_started()) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "Restart the app to visit a world.");
+		return;
+	}
+	if (!net_ready()) {
+		snprintf(g_title_said, sizeof(g_title_said), "%s",
+			 "The 3DS's network did not start.");
+		return;
+	}
+	g_title_said[0] = 0;
+	g_profile = k;
+	g_visit_direct = 1;
+	if (xifo_chars() && visit_read()) {
+		title_go(TITLE_VISIT, g_nvisits + VI_GO);
+		return;
+	}
+	g_visit_direct = 0;
+}
+
 static void title_visit(u32 down)
 {
 	int k = g_title_at - g_nvisits, step = down & KEY_DLEFT ? -1 : 1;
 	char text[sizeof(g_vi_code)];
 
+	if (down & KEY_B && g_visit_direct) {
+		g_visit_direct = 0;
+		title_go(TITLE_PROFILES, g_profile);
+		return;
+	}
 	if (down & KEY_B) {
 		title_go(TITLE_MENU, 5);
 		return;

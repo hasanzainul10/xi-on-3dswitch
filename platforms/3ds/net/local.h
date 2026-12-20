@@ -41,6 +41,8 @@ int xi_local_sql(const char *path, const char *sql,
 		 int (*row)(void *, int, char **, char **), void *user);
 int xi_local_state(void);
 const char *xi_local_status(void);
+int xi_local_ask(const char *dir, const char *line);
+int xi_local_answer(char *out, size_t n);
 
 /* Whether this build has the server and the card has its data. */
 int local_available(void);
@@ -66,6 +68,15 @@ void local_keep_save(const char *path);
 
 int local_sql(const char *sql, int (*row)(void *, int, char **, char **),
 	      void *user);
+
+/*
+ * One request line to the Forever Offline service (xifo.h), answered from
+ * the offline database while the servers have not started: a visit to a
+ * friend's world needs no world here. wait runs until the answer comes,
+ * so the screen keeps drawing. 1 with the answer line in reply, or 0 when
+ * it cannot be asked, as once the servers run.
+ */
+int local_ask(const char *request, char *reply, size_t n, void (*wait)(void));
 
 /* 1 once the servers were started. */
 int local_started(void);

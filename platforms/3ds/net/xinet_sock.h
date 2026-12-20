@@ -31,6 +31,19 @@ void xi_conn_close(struct xi_conn *c);
 void xi_tls_pin(const char *pin);
 
 /*
+ * The same over an opaque handle, for the offline server's visits to open
+ * worlds (coop_net.cpp), which is built without mbedTLS's headers. The
+ * server must show the key named by pin before anything is sent. NULL, with
+ * a message, when it cannot be reached. The message is "pin" when it shows
+ * another key.
+ */
+void *xi_tls_dial(const char *host, uint16_t port, const char *pin, int wait_ms,
+		  char *err, size_t errn);
+int xi_tls_write(void *conn, const void *p, size_t n);
+long xi_tls_read(void *conn, void *p, size_t n, int wait_ms);
+void xi_tls_hangup(void *conn);
+
+/*
  * A UDP socket sending to ip:port, from the local port given (0: any);
  * -1 when it fails
  */

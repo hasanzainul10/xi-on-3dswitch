@@ -30355,6 +30355,7 @@ static int xifo(const char *doing, const char *fields)
 			     net_xifo(&g_login, fields, g_xreply,
 				      sizeof(g_xreply), err, sizeof(err)))
 		return 1;
+	log_line("%s: %s\n", doing, err);
 	g_title_good = 0;
 	snprintf(g_title_said, sizeof(g_title_said), "%s", err);
 	return 0;

@@ -7,6 +7,7 @@
  */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
@@ -152,7 +153,7 @@ void xi_tls_pin(const char *pin)
  * Whether the server's key is the pinned one. The kit and xiloader 3 name
  * a key "SHA256:" and the base64, unpadded, of its SubjectPublicKeyInfo.
  */
-static int pin_matches(const mbedtls_ssl_context *ssl)
+static int pin_matches(const mbedtls_ssl_context *ssl, const char *pin)
 {
 	static const char b64[] =
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -175,31 +176,18 @@ static int pin_matches(const mbedtls_ssl_context *ssl)
 			key[at++] = b64[v >> (18 - 6 * k) & 63];
 	}
 	key[at] = 0;
-	return !strcmp(key, g_pin);
+	return !strcmp(key, pin);
 }
 
-int xi_conn_open(struct xi_conn *c, uint32_t ip, uint16_t port, int tls,
-		 char *err, size_t errn)
+/*
+ * TLS over c's connected socket; 1, or 0 with a message. A pin other than
+ * "" must match, or it is -1.
+ */
+static int tls_start(struct xi_conn *c, uint16_t port, const char *pin,
+		     char *err, size_t errn)
 {
-	struct sockaddr_in a;
 	int r;
 
-	memset(c, 0, sizeof(*c));
-	c->fd = -1;
-	if (!started()) {
-		snprintf(err, errn, "no network");
-		return 0;
-	}
-	c->fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-	address(&a, ip, port);
-	if (c->fd < 0 ||
-	    connect((int)c->fd, (struct sockaddr *)&a, sizeof(a))) {
-		snprintf(err, errn, "could not connect to port %u", port);
-		xi_conn_close(c);
-		return 0;
-	}
-	if (!tls)
-		return 1;
 	c->tls = 1;
 	mbedtls_ssl_init(&c->ssl);
 	mbedtls_ssl_config_init(&c->conf);
@@ -227,20 +215,45 @@ int xi_conn_open(struct xi_conn *c, uint32_t ip, uint16_t port, int tls,
 			xi_conn_close(c);
 			return 0;
 		}
-	if (g_pin[0] && !pin_matches(&c->ssl)) {
+	if (pin[0] && !pin_matches(&c->ssl, pin)) {
 		snprintf(
 			err, errn,
 			"This server's key is not the one the visit was given.");
 		xi_conn_close(c);
-		return 0;
+		return -1;
 	}
 	return 1;
+}
+
+int xi_conn_open(struct xi_conn *c, uint32_t ip, uint16_t port, int tls,
+		 char *err, size_t errn)
+{
+	struct sockaddr_in a;
+
+	memset(c, 0, sizeof(*c));
+	c->fd = -1;
+	if (!started()) {
+		snprintf(err, errn, "no network");
+		return 0;
+	}
+	c->fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	address(&a, ip, port);
+	if (c->fd < 0 ||
+	    connect((int)c->fd, (struct sockaddr *)&a, sizeof(a))) {
+		snprintf(err, errn, "could not connect to port %u", port);
+		xi_conn_close(c);
+		return 0;
+	}
+	if (!tls)
+		return 1;
+	return tls_start(c, port, g_pin, err, errn) == 1;
 }
 
 #if defined(__3DS__)
 /*
  * The 3DS's select() never reports a started connect as done, so this
- * asks connect() again until it says the socket is connected.
+ * asks connect() again until it says the socket is connected. Azahar on
+ * Windows answers a connect still under way with EINVAL, as Winsock does.
  */
 static int connected_within(int fd, const struct sockaddr_in *a, int wait_ms)
 {
@@ -251,7 +264,7 @@ static int connected_within(int fd, const struct sockaddr_in *a, int wait_ms)
 		    errno == EISCONN)
 			return 1;
 		if (errno != EINPROGRESS && errno != EALREADY &&
-		    errno != EWOULDBLOCK)
+		    errno != EWOULDBLOCK && errno != EINVAL)
 			return 0;
 		if (xi_ms() >= end)
 			return 0;
@@ -454,4 +467,54 @@ void xi_udp_close(intptr_t fd)
 {
 	if (fd >= 0)
 		sock_close((int)fd);
+}
+
+void *xi_tls_dial(const char *host, uint16_t port, const char *pin, int wait_ms,
+		  char *err, size_t errn)
+{
+	struct xi_conn *c = malloc(sizeof(*c));
+	uint32_t ip;
+	int r;
+
+	if (!c) {
+		snprintf(err, errn, "out of memory");
+		return NULL;
+	}
+	if (!xi_resolve(host, &ip)) {
+		snprintf(err, errn, "%s was not found", host);
+		free(c);
+		return NULL;
+	}
+	if (!xi_conn_try(c, ip, port, wait_ms)) {
+		snprintf(err, errn, "no connection to port %u, error %d", port,
+			 xi_sock_error());
+		free(c);
+		return NULL;
+	}
+	r = tls_start(c, port, pin ? pin : "", err, errn);
+	if (r != 1) {
+		if (r < 0)
+			snprintf(err, errn, "pin");
+		free(c);
+		return NULL;
+	}
+	return c;
+}
+
+int xi_tls_write(void *conn, const void *p, size_t n)
+{
+	return xi_conn_send(conn, p, n);
+}
+
+long xi_tls_read(void *conn, void *p, size_t n, int wait_ms)
+{
+	return xi_conn_recv(conn, p, n, wait_ms);
+}
+
+void xi_tls_hangup(void *conn)
+{
+	if (conn) {
+		xi_conn_close(conn);
+		free(conn);
+	}
 }

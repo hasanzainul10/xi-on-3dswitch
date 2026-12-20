@@ -3081,8 +3081,13 @@ static void rfx_forget(struct rfx_spell *r)
 	memset(r, 0, sizeof(*r));
 }
 
-/* the last rfx_load failed for want of memory, not of its file */
+/*
+ * The last rfx_load failed for want of memory, not of its file: RFX_HEAP
+ * or RFX_LINEAR, the pool that was short, with the bytes it asked for
+ */
+enum { RFX_HEAP = 1, RFX_LINEAR };
 static int g_rfx_short;
+static size_t g_rfx_short_bytes;
 
 /*
  * A compressed effect is read whole when the heap keeps RFX_WHOLE_FLOOR
@@ -3288,8 +3293,14 @@ static int rfx_load(struct rfx_spell *r, int number, const u8 *f, size_t size)
 			r->first = calloc(r->nframes + 1, sizeof(*r->first));
 			r->geo = geo_bytes ? linearAlloc(geo_bytes) : NULL;
 			r->bytes += (u32)geo_bytes;
-			if (!r->batch || !r->first || (geo_bytes && !r->geo)) {
-				g_rfx_short = 1;
+			if (!r->batch || !r->first) {
+				g_rfx_short = RFX_HEAP;
+				g_rfx_short_bytes = k * sizeof(*r->batch);
+				goto done;
+			}
+			if (geo_bytes && !r->geo) {
+				g_rfx_short = RFX_LINEAR;
+				g_rfx_short_bytes = geo_bytes;
 				goto done;
 			}
 		} else {
@@ -3314,10 +3325,14 @@ done:
  * takes the card a few hundred milliseconds; the main thread makes each
  * from its bytes (rfx_take()). A slot is the main thread's while free,
  * read, missing or short, and the reader's while wanted. Short is a file
- * the heap had no room for: asked for again after RFX_RETRY_MS.
+ * the heap had no room for. A file short of memory, read or made, is
+ * tried again every RFX_AGAIN_MS while its cast is not RFX_LATE_MS late,
+ * as the offline server's heap use comes and goes. Given up, its effect
+ * is asked for again after RFX_RETRY_MS.
  */
 enum { RFX_FREE, RFX_WANTED, RFX_READ, RFX_MISSING, RFX_SHORT };
 #define RFX_RETRY_MS 2000
+#define RFX_AGAIN_MS 200
 static u64 g_rfx_retry; /* no reads asked for before it */
 #define RFX_ASKS 8
 static struct {
@@ -3326,6 +3341,7 @@ static struct {
 	u8 *file;
 	size_t size;
 	int why, err; /* read_rfx's g_rfx_why and g_rfx_errno */
+	u64 first, again; /* the main thread's: its first try and next */
 } g_rfx_ask[RFX_ASKS];
 static LightEvent g_rfx_event;
 static Thread g_rfx_reader;
@@ -3492,8 +3508,16 @@ static struct rfx_spell *rfx_make(int number, const u8 *f, size_t size)
 		}
 		log_line("recorded effect %d: no room, others let go\n",
 			 number);
+		g_rfx_short = 0;
 		if (!rfx_load(old, number, f, size)) {
 			rfx_forget(old);
+			/*
+			 * The far cells go too, as for a character: freed
+			 * once the GPU is done with them, for rfx_take's
+			 * next try
+			 */
+			if (g_rfx_short == RFX_LINEAR)
+				cap_cells();
 			return NULL;
 		}
 	}
@@ -3547,6 +3571,35 @@ static void rfx_short(int number, size_t size, int why, int err)
 		 (unsigned long)(heap_largest() >> 10));
 }
 
+/* effect number's file read, but not made for want of g_rfx_short's pool */
+static void rfx_unmade(int number)
+{
+	if (!g_rfx_short)
+		return;
+	log_line("recorded effect %d: not made (%lu KB of %s), ", number,
+		 (unsigned long)(g_rfx_short_bytes >> 10),
+		 g_rfx_short == RFX_LINEAR ? "linear" : "heap");
+	log_line("%lu KB linear free, %lu KB heap free\n",
+		 (unsigned long)(linearSpaceFree() >> 10), heap_free_kb());
+}
+
+/*
+ * Ask slot i, short of memory now: 1 when it is tried again later, else
+ * 0 and it is given up
+ */
+static int rfx_again(int i, u64 now)
+{
+	if (!g_rfx_ask[i].first)
+		g_rfx_ask[i].first = now;
+	if (now - g_rfx_ask[i].first + RFX_AGAIN_MS < RFX_LATE_MS) {
+		g_rfx_ask[i].again = now + RFX_AGAIN_MS;
+		return 1;
+	}
+	g_rfx_ask[i].first = 0;
+	g_rfx_ask[i].again = 0;
+	return 0;
+}
+
 /*
  * Effect number when it is made, else NULL: then its file is asked for,
  * once, unless it has none
@@ -3575,6 +3628,8 @@ static struct rfx_spell *rfx_spell(int number)
 		if (!f)
 			return NULL;
 		r = rfx_make(number, f, size);
+		if (!r)
+			rfx_unmade(number);
 		free(f);
 		return r;
 	}
@@ -3661,14 +3716,34 @@ static void rfx_take(void)
 		if (state != RFX_READ && state != RFX_MISSING &&
 		    state != RFX_SHORT)
 			continue;
-		if (state == RFX_READ)
+		if (now < g_rfx_ask[i].again)
+			continue;
+		if (state == RFX_SHORT && g_rfx_ask[i].again) {
+			/* read again by the reader */
+			g_rfx_ask[i].again = 0;
+			__atomic_store_n(&g_rfx_ask[i].state, RFX_WANTED,
+					 __ATOMIC_RELEASE);
+			LightEvent_Signal(&g_rfx_event);
+			continue;
+		}
+		if (state == RFX_SHORT && g_rfx_ask[i].why == RFX_WHY_ROOM &&
+		    rfx_again(i, now))
+			continue;
+		if (state == RFX_READ) {
 			r = rfx_make(number, g_rfx_ask[i].file,
 				     g_rfx_ask[i].size);
-		else if (state == RFX_MISSING)
+			if (!r && g_rfx_short && rfx_again(i, now))
+				continue;
+			if (!r)
+				rfx_unmade(number);
+		} else if (state == RFX_MISSING) {
 			g_rfx_none[g_rfx_nones++ % RFX_NONE] = number;
-		else
+		} else {
 			rfx_short(number, g_rfx_ask[i].size, g_rfx_ask[i].why,
 				  g_rfx_ask[i].err);
+		}
+		g_rfx_ask[i].first = 0;
+		g_rfx_ask[i].again = 0;
 		free(g_rfx_ask[i].file);
 		g_rfx_ask[i].file = NULL;
 		__atomic_store_n(&g_rfx_ask[i].state, RFX_FREE,

@@ -198,6 +198,14 @@ class App:  # pylint: disable=too-many-instance-attributes
                                                     columnspan=2, sticky='w',
                                                     padx=10)
         row += 1
+        self.offline_fo = tk.BooleanVar(
+            value=self.saved.get('offline_fo', False))
+        ttk.Checkbutton(frm, text='Offline play with XI: Forever Offline '
+                        '(its own title; GPL-3, about 330 MB download)',
+                        variable=self.offline_fo).grid(row=row, column=1,
+                                                       columnspan=2,
+                                                       sticky='w', padx=10)
+        row += 1
         self.redo = tk.BooleanVar(value=False)
         ttk.Checkbutton(frm, text="Make all the game's data again",
                         variable=self.redo).grid(row=row, column=1,
@@ -422,7 +430,10 @@ class App:  # pylint: disable=too-many-instance-attributes
             cmd += ['--set', self.data_set.get().strip()]
         if self.offline.get():
             cmd.append('--offline')
-        elif not self.cia.get():
+        if self.offline_fo.get():
+            cmd.append('--offline-fo')
+        if not (self.offline.get() or self.offline_fo.get() or
+                self.cia.get()):
             cmd.append('--no-cia')
         if self.redo.get():
             cmd.append('--redo-data')

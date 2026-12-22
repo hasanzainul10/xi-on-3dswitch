@@ -7,7 +7,8 @@ the window's answers.
                               [--sd <SD card's root>] [--server <name>]
                               [--version <client version>]
                               [--loader <x.y.z>] [--zones <which>]
-                              [--no-cia] [--offline] [--redo-data] [--guides]
+                              [--no-cia] [--offline] [--offline-fo]
+                              [--redo-data] [--guides]
                               [--macros] [--wayfinder] [--set <name>]
                               [--theme <song.mp3>] [--ffmpeg <ffmpeg.exe>]
                               [--kit <Forever Offline folder>] [--json]
@@ -318,17 +319,41 @@ def download(url, dest):
 # libraries, linked into the CIA, and its folder for the card. Their
 # source is https://github.com/hasanzainul10/xi3ds-lsb.
 OFFLINE_URL = ('https://github.com/hasanzainul10/xi-on-3dswitch/'
-               'releases/download/3ds-v0.7/')
-OFFLINE_LIBS = 'xiserver-libs.zip'
-OFFLINE_CARD = 'xiserver-card.zip'
+               'releases/download/3ds-v0.8/')
 OFFLINE_SHA256 = {
-    OFFLINE_LIBS: (
+    'xiserver-libs.zip': (
         '9bb20c893330965adea65f59f6e1e2ab'
         '50d18c946953b8799943fa1f11f964dc'),
-    OFFLINE_CARD: (
+    'xiserver-card.zip': (
         'c0417e918c693a702c0ea3dfa6893747'
         '5330594b0d779a9554246a7063aa568a'),
+    'xiserver-fo-libs.zip': (
+        '5a2ff794940aea8fff772371a7bc767f'
+        '1893fb33804a9201556db4b06a39c177'),
+    'xiserver-fo-card.zip': (
+        'f8717c430967914e95b5fcba2f96b7a6'
+        '7e858d72c03e41ed8d79c1d4f02eecfb'),
 }
+
+
+class Server:  # pylint: disable=too-few-public-methods
+    """One offline server: its release files, where build_3ds.py links its
+    libraries from, its folder on the card and its CIA."""
+
+    def __init__(self, name, folder, cia_arg, cia):
+        self.libs = f'{name}-libs.zip'
+        self.card = f'{name}-card.zip'
+        self.lib_dir = OUT / ('xilocal' + name[len('xiserver'):])
+        self.folder = folder
+        self.cia_arg = cia_arg
+        self.cia = cia
+
+
+# The LandSandBoat server, and XI: Forever Offline's (squad and hardcore),
+# a title of its own that plays the xifo data set.
+LSB = Server('xiserver', 'xiserver', 'offline', 'xizone.cia')
+FO = Server('xiserver-fo', 'xiserver-fo', 'offline-fo',
+            'xizone_offline_fo.cia')
 
 
 def sha256(path):
@@ -350,13 +375,12 @@ def offline_file(name):
     return dest
 
 
-def offline_libs():
+def offline_libs(server):
     """The server's libraries, where build_3ds.py links them from."""
-    libs = offline_file(OFFLINE_LIBS)
-    into = OUT / 'xilocal'
-    shutil.rmtree(into, ignore_errors=True)
+    libs = offline_file(server.libs)
+    shutil.rmtree(server.lib_dir, ignore_errors=True)
     with zipfile.ZipFile(libs) as z:
-        z.extractall(into)
+        z.extractall(server.lib_dir)
 
 
 def save_format(text):
@@ -364,26 +388,28 @@ def save_format(text):
     return text.strip() if text else '1'
 
 
-def put_offline_card(root):
+def put_offline_card(root, server):
     """The server's folder on the card.
 
     The save on it is kept while its format is the new card's. A save of
     another format does not load in the new server, so it is moved aside
     and the card's empty save takes its place.
     """
-    card = offline_file(OFFLINE_CARD)
+    card = offline_file(server.card)
     into = root / '3ds'
-    mark = into / 'xiserver/card.sha256'
-    want = OFFLINE_SHA256[OFFLINE_CARD]
+    folder = into / server.folder
+    mark = folder / 'card.sha256'
+    want = OFFLINE_SHA256[server.card]
     if mark.exists() and mark.read_text(encoding='ascii').strip() == want:
-        note('the offline server is already on the card')
+        note(f'the offline server is already on the card ({server.folder})')
         return
     note('copying the offline server to the card (it takes a while)')
-    save_file = into / 'xiserver/xi.sqlite'
-    version = into / 'xiserver/save.version'
+    saved_name = f'{server.folder}/xi.sqlite'
+    save_file = into / saved_name
+    version = folder / 'save.version'
     with zipfile.ZipFile(card) as z:
         try:
-            new = z.read('xiserver/save.version').decode('ascii')
+            new = z.read(f'{server.folder}/save.version').decode('ascii')
         except KeyError:
             new = None
         old = version.read_text(encoding='ascii') if version.exists() \
@@ -395,16 +421,16 @@ def put_offline_card(root):
                 n += 1
             save_file.replace(aside)
             note('the offline save is of an older server: moved to '
-                 f'xiserver/{aside.name}, and a new one starts')
+                 f'{server.folder}/{aside.name}, and a new one starts')
         for entry in z.infolist():
-            if not (keep and entry.filename == 'xiserver/xi.sqlite'):
+            if not (keep and entry.filename == saved_name):
                 z.extract(entry, into)
     mark.write_text(want + '\n', encoding='ascii')
     if keep:
-        note('kept the offline save on the card (xiserver/xi.sqlite)')
+        note(f'kept the offline save on the card ({saved_name})')
 
 
-def bake_textmap(root):
+def bake_textmap(root, server):
     """Maps the offline server's text numbers onto this card's dialogue.
 
     The server's IDs.lua numbers lines of one game version. The 3DS can
@@ -412,20 +438,20 @@ def bake_textmap(root):
     than it has left once a zone is loaded. textmap_bake.exe comes with
     the server's libraries.
     """
-    tool = OUT / 'xilocal' / 'textmap_bake.exe'
-    server = root / '3ds/xiserver'
-    if not tool.exists() or not (server / 'xi.sqlite').exists():
+    tool = server.lib_dir / 'textmap_bake.exe'
+    folder = root / '3ds' / server.folder
+    if not tool.exists() or not (folder / 'xi.sqlite').exists():
         note('offline text numbers: left for the 3DS to map')
         return
     zones = OUT / 'offline' / 'zones.txt'
     zones.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(server / 'xi.sqlite') as db:
+    with sqlite3.connect(folder / 'xi.sqlite') as db:
         rows = db.execute('SELECT name, zoneid FROM zone_settings').fetchall()
     zones.write_text(''.join(f'{n} {z}\n' for n, z in rows),
                      encoding='ascii')
-    run([tool, server / 'scripts', zones, DATA / 'zones',
-         server / 'textmap.bin'])
-    note('offline text numbers mapped to this game version')
+    run([tool, folder / 'scripts', zones, DATA / 'zones',
+         folder / 'textmap.bin'])
+    note(f'offline text numbers mapped to this game version ({server.folder})')
 
 
 # ---- 1. this PC -----------------------------------------------------------
@@ -721,6 +747,16 @@ def profile_line(root, a, label=None):
     note(f'profiles.txt: {a.server} plays with set {a.set}')
 
 
+def empty_xifo_set(root):
+    """The FO title plays the xifo set. When the kit's game is the main
+    set's, the set differs in no file, but the card must still have it."""
+    listed = root / '3ds/xinet/sets/xifo/files.txt'
+    if not listed.exists():
+        listed.parent.mkdir(parents=True, exist_ok=True)
+        listed.write_text('', encoding='utf-8')
+        note('set xifo: the same files as the main set')
+
+
 def put_on_card(card, a):
     root = Path(card)
     pairs = []
@@ -735,6 +771,8 @@ def put_on_card(card, a):
     pairs.append((compress_dat(), root / '3ds/xinet/compress.dat'))
     if (OUT / 'xizone.cia').exists() and not a.no_cia:
         pairs.append((OUT / 'xizone.cia', root / 'cias/xizone.cia'))
+    if FO in a.servers:
+        pairs.append((OUT / FO.cia, root / 'cias' / FO.cia))
     for z in START_ZONES + sorted(int(p.stem[1:]) for p in
                                   (MAIN / 'zones').glob('z*.xz3')):
         pack = MAIN / 'zones' / f'z{z}.xz3'
@@ -745,9 +783,11 @@ def put_on_card(card, a):
         note('no zone pack yet: the viewer needs at least one to start')
     n = copy_tree(pairs)
     note(f'{n} files copied' if n else 'the card was up to date')
-    if a.offline:
-        put_offline_card(root)
-        bake_textmap(root)
+    for server in a.servers:
+        put_offline_card(root, server)
+        bake_textmap(root, server)
+    if FO in a.servers:
+        empty_xifo_set(root)
     if a.kit and a.server:
         profile_line(root, a, xifo_kit.SERVER_NAME)
     elif a.set and a.server:
@@ -774,11 +814,12 @@ def build_app(a):
     note('built build/3ds/xizone.3dsx')
     if a.no_cia:
         return
-    if a.offline:
-        offline_libs()
-        run([sys.executable, HERE / 'build_3ds.py', 'cia', 'offline'],
-            dkp_env())
-        note('built build/3ds/xizone.cia, with offline play')
+    if a.servers:
+        for server in a.servers:
+            offline_libs(server)
+            run([sys.executable, HERE / 'build_3ds.py', 'cia',
+                 server.cia_arg], dkp_env())
+            note(f'built build/3ds/{server.cia}, with offline play')
         return
     try:
         run([sys.executable, HERE / 'build_3ds.py', 'cia'], dkp_env())
@@ -1088,6 +1129,9 @@ def main():
                     help='offline play on a New 3DS, with no server: adds a '
                     'server to the .cia and the card (GPL-3, about 270 MB '
                     'to download)')
+    ap.add_argument('--offline-fo', action='store_true',
+                    help="XI: Forever Offline's server, as --offline, in "
+                    'a title of its own (GPL-3, about 330 MB to download)')
     ap.add_argument('--redo-data', action='store_true',
                     help='run every converter again')
     ap.add_argument('--guides', action='store_true',
@@ -1136,7 +1180,9 @@ def main():
         a.jobs = max(1, min(a.jobs, 64))
         a.dump_windows = min(a.dump_windows, a.jobs)
     log('=== setup_3ds.py ' + ' '.join(sys.argv[1:]))
-    if a.offline and a.no_cia:
+    a.servers = [s for s, on in ((LSB, a.offline), (FO, a.offline_fo))
+                 if on]
+    if a.servers and a.no_cia:
         raise Failure('Offline play needs the .cia: leave out --no-cia.')
 
     step(0)
@@ -1180,7 +1226,7 @@ def main():
     save({'game': game, 'sd': card, 'server': a.server, 'zones': a.zones,
           'set': a.set, 'version': a.version, 'loader': a.loader,
           'dump_windows': a.dump_windows, 'dump_hidden': a.dump_hidden,
-          'offline': a.offline})
+          'offline': a.offline, 'offline_fo': a.offline_fo})
 
     step(2)
     if ss.prepared(label, game):

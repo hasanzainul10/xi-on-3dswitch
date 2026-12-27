@@ -54,6 +54,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(HERE, 'replay'))
 import replay  # noqa: E402  pylint: disable=wrong-import-position
+import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 
 ALL_ZONES = [z for z in range(1, 300) if z != 286]  # 0 and 286 give none
 TOWNS = list(range(230, 254)) + [26, 50, 53, 118]
@@ -174,7 +175,8 @@ class Session:
             os.makedirs(data, exist_ok=True)
             opts = SimpleNamespace(control_port=a.control_port + k,
                                    client=a.client, game=a.game,
-                                   client_args=[])
+                                   client_args=[x for d in a.dats
+                                                for x in ('--dats', d)])
             self.client, self.ctl = replay.launch(
                 opts, data, os.path.join(self.dumps, 'client.log'),
                 ['--server', ip, '--user', 'dump', '--pass', 'dump'], env)
@@ -358,6 +360,9 @@ def dump(a, places):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n', maxsplit=1)[0])
     ap.add_argument('--game', required=True)
+    ap.add_argument('--dats', action='append', default=[], metavar='FOLDER',
+                    help="a server's own files, as host64's --dats (the "
+                    'first given wins)')
     ap.add_argument('--client', required=True, help='host64.exe')
     ap.add_argument('--huffman', required=True,
                     help='a folder with compress.dat')
@@ -376,6 +381,10 @@ def main():
     a = ap.parse_args()
     a.dumps = os.path.abspath(a.dumps)
     a.client = os.path.abspath(a.client)
+    a.dats = [os.path.abspath(d) for d in a.dats]
+    if a.dats:
+        # zone3ds finds the doors in the same files the client drew
+        os.environ[xifiles.DATS_ENV] = os.pathsep.join(a.dats)
     zones = parse_zones(a.zones, a.out)
     rooms = parse_rooms(a.zones, a.out)
     if not a.redo:

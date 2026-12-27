@@ -98,6 +98,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 import setup_switch as ss  # noqa: E402  pylint: disable=wrong-import-position
 import switch_toolchain  # noqa: E402  pylint: disable=wrong-import-position
+import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 import xifo_kit  # noqa: E402  pylint: disable=wrong-import-position
 
 # The msys2 folders devkitPro may be in, as build_switch.py looks for them.
@@ -295,6 +296,22 @@ def load_saved():
         return json.loads(SAVED.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         return {}
+
+
+def dats_mark(dats):
+    """A short mark of the overlay folders' files, which changes when any
+    of them does, so the data is made again."""
+    h = hashlib.sha1()
+    for folder in dats:
+        h.update(folder.encode('utf-8') + b'\0')
+        for root, dirs, files in os.walk(folder):
+            dirs.sort()
+            for name in sorted(files):
+                path = os.path.join(root, name)
+                st = os.stat(path)
+                h.update(f'{os.path.relpath(path, folder)}|{st.st_size}|'
+                         f'{st.st_mtime_ns}\0'.encode('utf-8'))
+    return h.hexdigest()[:12]
 
 
 def save(answers):
@@ -1062,8 +1079,9 @@ def zone_packs(game, a):
     else:
         note(f'{a.dump_windows} game windows open and move through the '
              'zones by themselves. Leave them be until this step ends.')
-    run([sys.executable, '-u', HERE / 'zonedump3ds.py', '--game', game,
-         '--client', client, '--huffman', compress_dat().parent,
+    run([sys.executable, '-u', HERE / 'zonedump3ds.py', '--game', game] +
+        [x for d in a.dats for x in ('--dats', d)] +
+        ['--client', client, '--huffman', compress_dat().parent,
          '--zones', a.zones, '--out', DATA / 'zones',
          '--windows', str(a.dump_windows)] +
         (['--hidden'] if a.dump_hidden else []), show=True)
@@ -1113,6 +1131,10 @@ def from_kit(a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     ap.add_argument('--game', help='the FINAL FANTASY XI folder')
+    ap.add_argument('--dats', action='append', metavar='FOLDER',
+                    help="a server's own files, laid out like the game "
+                    "folder, as host64's --dats: the first given wins "
+                    '(--dats "" for none)')
     ap.add_argument('--sd', help="the SD card's root folder")
     ap.add_argument('--server', help='the server the 3DS signs in to')
     ap.add_argument('--version', help='the client version the server wants '
@@ -1219,6 +1241,17 @@ def main():
     except ss.Failure as e:
         raise Failure(str(e)) from None
     note(f'{game}: game version {label}')
+    dats = a.dats if a.dats is not None else saved.get('dats', [])
+    a.dats = [os.path.normpath(d) for d in dats if d]
+    for d in a.dats:
+        if not os.path.isdir(d):
+            raise Failure(f'No folder at {d} (--dats).')
+        note(f"the server's own files: {d}")
+    # the converters' worker processes read it too
+    if a.dats:
+        os.environ[xifiles.DATS_ENV] = os.pathsep.join(a.dats)
+    else:
+        os.environ.pop(xifiles.DATS_ENV, None)
     card = a.sd or saved.get('sd')
     if not card:
         found = card_candidates()
@@ -1230,7 +1263,8 @@ def main():
                       'the PC).')
     a.server = a.server if a.server is not None else saved.get('server', '')
     save({'game': game, 'sd': card, 'server': a.server, 'zones': a.zones,
-          'set': a.set, 'version': a.version, 'loader': a.loader,
+          'set': a.set, 'dats': a.dats, 'version': a.version,
+          'loader': a.loader,
           'dump_windows': a.dump_windows, 'dump_hidden': a.dump_hidden,
           'offline': a.offline, 'offline_fo': a.offline_fo})
 
@@ -1247,7 +1281,8 @@ def main():
     step(4)
     note('The first time takes about an hour, most of it the models. After '
          'that only what changed is made again.')
-    convert_data(game, label, a)
+    convert_data(game, label + (f' +dats {dats_mark(a.dats)}' if a.dats
+                                else ''), a)
     make_theme(a)
 
     step(5)

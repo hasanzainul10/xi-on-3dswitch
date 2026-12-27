@@ -36,6 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import xidat  # noqa: E402  pylint: disable=wrong-import-position
+import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 import zone3ds  # noqa: E402  pylint: disable=wrong-import-position
 
 MENUS = 'ROM/119/51.DAT'
@@ -131,9 +132,9 @@ def font_widths(rows):
 
 
 def build(game, theme):
-    with open(os.path.join(game, MENUS), 'rb') as f:
+    with open(xifiles.find(game, MENUS), 'rb') as f:
         menus = f.read()
-    with open(os.path.join(game, THEMES.format(13 + theme)), 'rb') as f:
+    with open(xifiles.find(game, THEMES.format(13 + theme)), 'rb') as f:
         themes = f.read()
     dat = b''.join(sheets_of(menus) + sheets_of(themes))
     check(dat)
@@ -153,7 +154,7 @@ def build(game, theme):
                 images[name] = tex
     if widths is None:
         raise SystemExit('ui.pak: no font/moji in the menus')
-    with open(os.path.join(game, LOGO), 'rb') as f:
+    with open(xifiles.find(game, LOGO), 'rb') as f:
         d = f.read()
     for at, _, typ, _ in xidat.chunks(d):
         if typ == IMAGE:

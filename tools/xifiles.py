@@ -4,7 +4,8 @@
 
 The game numbers its DAT files. VTABLE.DAT says which ROM folder holds a
 file (ROM, ROM2 to ROM9, each with its own tables) and FTABLE.DAT where in
-it, as host/addons/res.c reads them.
+it, as host/addons/res.c reads them. CatsEyeXI's files add ROM10 and up,
+which host64's --cexi reads as far as ROM13 (host/cexi.c).
 
 A character is a race (1 Hume male to 8 Galka, as the entity's Race) and
 a Look: nine model numbers, face, head, body, hands, legs, feet, main,
@@ -29,6 +30,11 @@ on to them, and its list of pointers into the gear groups (at 0x1035d380
 in build 30251227_0, a pointer a race) gives each its own row, after the
 eight races' rows. Here they are bodies 9 to 11 (CHILDREN), so a body
 indexes the tables as a race does.
+
+A server's own files come as overlay folders laid out like the game
+folder, as host64's --dats reads them: a file in the first folder that
+has it wins over the game's. XI_DATS lists them, split by os.pathsep, so
+every converter and its worker processes read the same ones.
 """
 import os
 import struct
@@ -49,15 +55,34 @@ GEAR_SIG = struct.pack('<4I', 7112, 256, 63323, 48)
 # the race files of no race, Hume male to Galka (Tarutaru share theirs)
 RACE_SIG = struct.pack('<9H', 7072, 7072, 10248, 13424, 16600, 19776,
                        19776, 23176, 26352)
+DATS_ENV = 'XI_DATS'
+ROMS = 13
+
+
+def overlays():
+    """The overlay folders XI_DATS names, first first."""
+    return [d for d in os.environ.get(DATS_ENV, '').split(os.pathsep) if d]
+
+
+def find(game, rel, dats=None):
+    """The path of rel, a path inside the game folder: in the first
+    overlay that has it, else in the game. dats: the overlays, or None for
+    XI_DATS's."""
+    for folder in overlays() if dats is None else dats:
+        path = os.path.join(folder, rel)
+        if os.path.isfile(path):
+            return path
+    return os.path.join(game, rel)
 
 
 class Files:
     """The game's file numbers and where each file is."""
 
-    def __init__(self, game):
+    def __init__(self, game, dats=None):
         self.game = game
+        self.dats = overlays() if dats is None else list(dats)
         self.tables = {}
-        for rom in range(1, 10):
+        for rom in range(1, ROMS + 1):
             if rom == 1:
                 names = ('VTABLE.DAT', 'FTABLE.DAT')
             else:
@@ -65,9 +90,13 @@ class Files:
                          f'ROM{rom}/FTABLE{rom}.DAT')
             try:
                 self.tables[rom] = tuple(
-                    open(os.path.join(game, n), 'rb').read() for n in names)
+                    open(self.find(n), 'rb').read() for n in names)
             except OSError:
                 continue
+
+    def find(self, rel):
+        """The path of rel, a path inside the game folder."""
+        return find(self.game, rel, self.dats)
 
     def path(self, number):
         """The file's path, or None if no table has it."""
@@ -76,8 +105,8 @@ class Files:
                     2 * number + 2 <= len(f):
                 at = struct.unpack_from('<H', f, 2 * number)[0]
                 folder = 'ROM' if rom == 1 else f'ROM{rom}'
-                return os.path.join(self.game, folder, str(at >> 7),
-                                    f'{at & 0x7f}.DAT')
+                return self.find(os.path.join(folder, str(at >> 7),
+                                              f'{at & 0x7f}.DAT'))
         return None
 
 

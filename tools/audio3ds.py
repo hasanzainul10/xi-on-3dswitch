@@ -25,6 +25,8 @@ import os
 import shutil
 import struct
 
+import xifiles
+
 
 def number_of(path, magic, at):
     with open(path, 'rb') as f:
@@ -34,10 +36,21 @@ def number_of(path, magic, at):
     return struct.unpack_from('<I', head, at)[0]
 
 
-def copy_all(pattern, magic, at, out, suffix):
+def matches(game, pattern):
+    """The files pattern (inside the game folder) matches, each from the
+    first overlay that has it, else from the game."""
+    found = {}
+    for folder in xifiles.overlays() + [game]:
+        for path in glob.glob(os.path.join(folder, pattern)):
+            rel = os.path.relpath(path, folder)
+            found.setdefault(os.path.normcase(rel), (rel, path))
+    return [path for _, path in sorted(found.values())]
+
+
+def copy_all(paths, magic, at, out, suffix):
     os.makedirs(out, exist_ok=True)
     count = size = 0
-    for path in sorted(glob.glob(pattern)):
+    for path in paths:
         number = number_of(path, magic, at)
         if number is None:
             continue
@@ -59,12 +72,14 @@ def main():
                     help='the music alone')
     args = ap.parse_args()
     n, size = copy_all(
-        os.path.join(args.game, 'sound*', 'win', 'music', 'data', '*.bgw'),
+        matches(args.game, os.path.join('sound*', 'win', 'music', 'data',
+                                        '*.bgw')),
         b'BGMStream', 0x14, os.path.join(args.out, 'music'), '.bgw')
     print(f'{n} music files, {size / 1e6:.0f} MB')
     if not args.no_se:
         n, size = copy_all(
-            os.path.join(args.game, 'sound*', 'win', 'se', '*', '*.spw'),
+            matches(args.game, os.path.join('sound*', 'win', 'se', '*',
+                                            '*.spw')),
             b'SeWave', 0x10, os.path.join(args.out, 'se'), '.spw')
         print(f'{n} effects, {size / 1e6:.0f} MB')
 

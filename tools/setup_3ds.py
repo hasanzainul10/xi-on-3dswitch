@@ -112,6 +112,7 @@ MAIN = DATA = OUT / 'xinet'
 TOOLS = OUT / 'tools'
 LOG = OUT / 'setup.log'
 SAVED = OUT / 'setup.json'
+PROVIDERS = ('lsb', 'cexi', 'xifo', 'horizon')
 MADE = DATA / 'made.json'
 # Python modules, by the name pip installs them under. Pillow is for the
 # quest guides' crests and the macro library's icons, qrcode for the
@@ -1187,6 +1188,9 @@ def main():
     ap.add_argument('--kit', metavar='FOLDER',
                     help='an XI: Forever Offline kit, for its game, '
                     'server, version and song')
+    ap.add_argument('--provider', choices=PROVIDERS,
+                    help='who runs the server, as the window picked it '
+                    '(lsb, cexi, xifo or horizon); kept for next time')
     ap.add_argument('--json', action='store_true',
                     help='JSON events a line, for a launcher')
     a = ap.parse_args()
@@ -1274,6 +1278,8 @@ def main():
     save({'game': game, 'sd': card, 'server': a.server, 'zones': a.zones,
           'set': a.set, 'dats': a.dats, 'version': a.version,
           'loader': a.loader,
+          'provider': a.provider or saved.get('provider', 'lsb'),
+          'kit': a.kit or saved.get('kit', ''),
           'dump_windows': a.dump_windows, 'dump_hidden': a.dump_hidden,
           'offline': a.offline, 'offline_fo': a.offline_fo})
 

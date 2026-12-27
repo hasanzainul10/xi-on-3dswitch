@@ -1,12 +1,15 @@
 """A window for tools/setup_3ds.py.
 
-platforms/3ds/setup-3ds.bat opens it. It asks for the game folder, the
-SD card, the server and which zones to make, then runs setup_3ds.py
-with those answers. Its steps go to the bar and its lines to the log.
+platforms/3ds/setup-3ds.bat opens it. It goes through the steps of the
+launcher's account setup (launcher/ui/wizard.js): where it plays, the
+game's files, the server's own files, then the card and the options,
+and a summary to check before building. setup_3ds.py does the work.
+Its steps go to the bar and its lines to the log.
 
   py -3.12 tools/setup_3ds_gui.py
 """
 
+import json
 import os
 import queue
 import re
@@ -19,20 +22,67 @@ from tkinter import filedialog, messagebox, ttk
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import setup_3ds as s3  # noqa: E402  pylint: disable=wrong-import-position
-import setup_switch as ss  # noqa: E402  pylint: disable=wrong-import-position
+# pylint: disable=wrong-import-position
+import setup_3ds as s3  # noqa: E402
+import setup_switch as ss  # noqa: E402
+import xifo_kit  # noqa: E402
+# pylint: enable=wrong-import-position
 
 TITLE = 'XI on Anything: 3DS setup'
 STEP = re.compile(r'^\[(\d+)/(\d+)\] (.*)')
 BAR = re.compile(r'^\s*\[[#.]+\]\s+(\d+)%\s*(.*)')
 COPY = re.compile(r'^\s*(\d+)/(\d+) files copied')
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+GRAY = 'gray'
 ZONE_CHOICES = [
     ('missing', 'Every zone without a pack (about an hour the first time)'),
     ('towns', 'Towns only (a few minutes)'),
     ('none', 'None (use the packs already made)'),
     ('custom', 'These zones:'),
 ]
+PAGES = [('server', 'Server'), ('game', 'Game files'),
+         ('overlays', 'Overlays'), ('card', 'Card and options'),
+         ('summary', 'Summary')]
+# The servers the launcher knows (launcher/ui/main.js PRESETS), and ours.
+# 'files' names serverfiles3ds.py's server; 'set' is the data set kept
+# beside the main one when that exists.
+PRESETS = {
+    'lsb': {'name': 'Retail or a private server', 'server': '',
+            'version': '30251227_0', 'loader': '2.0.0', 'set': '',
+            'files': None,
+            'about': 'The game as it is. A private server gives its '
+                     'address, and its own DAT folder if it has one.'},
+    'cexi': {'name': 'CatsEyeXI', 'server': 'server.catseyexi.com',
+             'version': '30251227_0', 'loader': '2.0.0', 'set': 'cexi',
+             'files': 'cexi',
+             'about': 'Its own DATs come from its launcher\'s server '
+                      '(about 500 MB).'},
+    'xifo': {'name': 'XI: Forever Offline', 'server': '',
+             'version': xifo_kit.FALLBACK_VERSION,
+             'loader': xifo_kit.LOADER, 'set': 'xifo', 'files': 'xifo',
+             'about': 'The server on this PC. Its kit has the game it '
+                      'plays, Era-DATs included.'},
+    'horizon': {'name': 'HorizonXI', 'server': 'play.horizonxi.com',
+                'version': '30251227_0', 'loader': '2.0.0',
+                'set': 'horizon', 'files': 'horizon',
+                'about': 'Its DATs are in its own install '
+                         '(polplugins/DATs).'},
+}
+
+
+def kit_settings(kit):
+    """(game, client version) from an XI: Forever Offline kit, or None.
+    Only these two are read from its settings."""
+    try:
+        cfg, _, _ = xifo_kit.load_kit(kit)
+    except (OSError, ValueError):
+        return None
+    return cfg.get('ffxi_client_dir') or '', xifo_kit.client_version(cfg)
+
+
+def same_folder(a, b):
+    return bool(a and b) and (os.path.normcase(os.path.normpath(a)) ==
+                              os.path.normcase(os.path.normpath(b)))
 
 
 class App:  # pylint: disable=too-many-instance-attributes
@@ -44,77 +94,110 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.saved = s3.load_saved()
         self.busy = False
         self.server_auto = ''
+        self.pack_boxes = []
         root.title(TITLE)
-        root.minsize(680, 600)
-        pad = {'padx': 10, 'pady': 4}
+        root.minsize(760, 640)
 
         frm = ttk.Frame(root, padding=12)
         frm.pack(fill='both', expand=True)
         frm.columnconfigure(1, weight=1)
-        row = 0
+        frm.rowconfigure(0, weight=3)
 
-        ttk.Label(frm, text='Build XI on Anything for your New 3DS and put '
-                  'it on its SD card.', font=('', 11, 'bold')).grid(
-                      row=row, column=0, columnspan=3, sticky='w',
-                      pady=(0, 8))
-        row += 1
+        nav = ttk.Frame(frm)
+        nav.grid(row=0, column=0, rowspan=2, sticky='ns', padx=(0, 12))
+        self.page = tk.StringVar(value='server')
+        for n, (key, title) in enumerate(PAGES):
+            ttk.Radiobutton(nav, text=f'{n + 1}  {title}', value=key,
+                            variable=self.page, style='Toolbutton',
+                            command=self.show).pack(fill='x', pady=1)
 
-        ttk.Label(frm, text='This PC').grid(row=row, column=0, sticky='nw',
-                                             **pad)
-        self.pc = ttk.Label(frm, text='checking...', wraplength=460,
-                            justify='left')
-        self.pc.grid(row=row, column=1, sticky='w', **pad)
-        self.fix = ttk.Button(frm, text='Install', command=self.install)
-        self.fix.grid(row=row, column=2, sticky='e', **pad)
-        self.fix.grid_remove()
-        row += 1
+        body = ttk.Frame(frm)
+        body.grid(row=0, column=1, sticky='nsew')
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+        self.pages = {}
+        for key, _ in PAGES:
+            page = ttk.Frame(body)
+            page.grid(row=0, column=0, sticky='nsew')
+            page.columnconfigure(1, weight=1)
+            self.pages[key] = page
+        self.server_page(self.pages['server'])
+        self.game_page(self.pages['game'])
+        self.overlays_page(self.pages['overlays'])
+        self.card_page(self.pages['card'])
+        self.summary_page(self.pages['summary'])
 
-        ttk.Label(frm, text='Game folder').grid(row=row, column=0,
-                                                 sticky='w', **pad)
-        self.game = tk.StringVar(value=self.saved.get('game') or
-                                 ss.registry_game() or '')
-        ttk.Entry(frm, textvariable=self.game).grid(row=row, column=1,
-                                                    sticky='ew', **pad)
-        ttk.Button(frm, text='Browse...', command=self.pick_game).grid(
-            row=row, column=2, **pad)
-        row += 1
-        self.game_info = ttk.Label(
-            frm, text='the FINAL FANTASY XI folder, with FFXiMain.dll and '
-            'ROM in it', foreground='gray')
-        self.game_info.grid(row=row, column=1, columnspan=2, sticky='w',
-                            padx=10)
-        self.game.trace_add('write', lambda *_: self.root.after(
-            400, self.game_changed, self.game.get()))
-        row += 1
+        moves = ttk.Frame(frm)
+        moves.grid(row=1, column=1, sticky='e', pady=(8, 0))
+        self.back = ttk.Button(moves, text='Back',
+                               command=lambda: self.move(-1))
+        self.back.pack(side='left', padx=4)
+        self.go = ttk.Button(moves, text='Next', command=self.next)
+        self.go.pack(side='left', padx=4)
 
-        ttk.Label(frm, text='SD card').grid(row=row, column=0, sticky='w',
-                                             **pad)
-        self.card = tk.StringVar(value=self.saved.get('sd', ''))
-        self.cards = ttk.Combobox(frm, textvariable=self.card)
-        self.cards.grid(row=row, column=1, sticky='ew', **pad)
-        ttk.Button(frm, text='Browse...', command=self.pick_card).grid(
-            row=row, column=2, **pad)
-        row += 1
-        ttk.Label(frm, text='its top folder (e.g. E:\\); a card with '
-                  '"Nintendo 3DS" or "luma" on it is found by itself',
-                  foreground='gray').grid(row=row, column=1, columnspan=2,
-                                          sticky='w', padx=10)
-        row += 1
+        self.step = ttk.Label(frm, text='')
+        self.step.grid(row=2, column=0, columnspan=2, sticky='w',
+                       pady=(8, 0))
+        self.bar = ttk.Progressbar(frm, maximum=100)
+        self.bar.grid(row=3, column=0, columnspan=2, sticky='ew', pady=4)
+        logf = ttk.Frame(frm)
+        logf.grid(row=4, column=0, columnspan=2, sticky='nsew')
+        frm.rowconfigure(4, weight=1)
+        self.log = tk.Text(logf, height=8, wrap='word', state='disabled',
+                           font=('Consolas', 9) if os.name == 'nt' else None)
+        sb = ttk.Scrollbar(logf, command=self.log.yview)
+        self.log.configure(yscrollcommand=sb.set)
+        self.log.pack(side='left', fill='both', expand=True)
+        sb.pack(side='right', fill='y')
 
-        ttk.Label(frm, text='Server').grid(row=row, column=0, sticky='w',
+        self.root.after(100, self.pump)
+        self.find_cards()
+        self.check_pc()
+        self.provider_shown()
+        if self.game.get():
+            self.game_changed(self.game.get())
+        self.show()
+
+    # ---- the pages ------------------------------------------------------
+
+    @staticmethod
+    def heading(page, text, row=0):
+        ttk.Label(page, text=text, font=('', 11, 'bold')).grid(
+            row=row, column=0, columnspan=3, sticky='w', pady=(0, 8))
+
+    @staticmethod
+    def hint(page, text, row, column=1, span=2):
+        label = ttk.Label(page, text=text, foreground=GRAY, wraplength=480,
+                          justify='left')
+        label.grid(row=row, column=column, columnspan=span, sticky='w',
+                   padx=10)
+        return label
+
+    def server_page(self, page):
+        pad = {'padx': 10, 'pady': 4}
+        self.heading(page, 'Where it plays')
+        self.provider = tk.StringVar(value=self.saved.get('provider', 'lsb'))
+        row = 1
+        for key, p in PRESETS.items():
+            ttk.Radiobutton(page, text=p['name'], value=key,
+                            variable=self.provider,
+                            command=self.provider_picked).grid(
+                                row=row, column=0, columnspan=3,
+                                sticky='w', padx=10)
+            self.hint(page, p['about'], row + 1, column=0, span=3).grid(
+                padx=(32, 10), pady=(0, 4))
+            row += 2
+
+        ttk.Label(page, text='Server').grid(row=row, column=0, sticky='w',
                                             **pad)
         self.server = tk.StringVar(value=self.saved.get('server', ''))
-        ttk.Entry(frm, textvariable=self.server).grid(
+        ttk.Entry(page, textvariable=self.server).grid(
             row=row, column=1, columnspan=2, sticky='ew', **pad)
         row += 1
-        self.server_info = ttk.Label(
-            frm, text='its address, as your launcher uses it',
-            foreground='gray')
-        self.server_info.grid(row=row, column=1, columnspan=2, sticky='w',
-                              padx=10)
+        self.server_info = self.hint(page, 'its address, as your launcher '
+                                     'uses it', row)
         row += 1
-
-        vers = ttk.Frame(frm)
+        vers = ttk.Frame(page)
         vers.grid(row=row, column=1, columnspan=2, sticky='w', **pad)
         ttk.Label(vers, text='Client version').pack(side='left')
         self.version = tk.StringVar(value=self.saved.get('version') or
@@ -126,23 +209,140 @@ class App:  # pylint: disable=too-many-instance-attributes
         ttk.Entry(vers, textvariable=self.loader, width=8).pack(
             side='left', padx=4)
         row += 1
-
-        ttk.Label(frm, text='Data set').grid(row=row, column=0, sticky='w',
+        ttk.Label(page, text='Data set').grid(row=row, column=0, sticky='w',
                                               **pad)
         self.data_set = tk.StringVar(value=self.saved.get('set', ''))
-        ttk.Entry(frm, textvariable=self.data_set, width=16).grid(
+        ttk.Entry(page, textvariable=self.data_set, width=16).grid(
             row=row, column=1, sticky='w', **pad)
         row += 1
-        ttk.Label(frm, text='empty for the main set; a name (as xifo) keeps '
-                  "another game build's files beside it, for this server",
-                  foreground='gray').grid(row=row, column=1, columnspan=2,
-                                          sticky='w', padx=10)
+        self.hint(page, 'empty for the main set; a name keeps another '
+                  "game build's files beside it, for this server only",
+                  row)
         row += 1
 
-        ttk.Label(frm, text='Zone packs').grid(row=row, column=0,
+        self.kit_row = ttk.Frame(page)
+        self.kit_row.grid(row=row, column=0, columnspan=3, sticky='ew',
+                          pady=(8, 0))
+        self.kit_row.columnconfigure(1, weight=1)
+        ttk.Label(self.kit_row, text='Kit folder').grid(row=0, column=0,
+                                                        sticky='w', **pad)
+        self.kit = tk.StringVar(value=self.saved.get('kit') or
+                                xifo_kit.DEFAULT_KIT)
+        ttk.Entry(self.kit_row, textvariable=self.kit).grid(
+            row=0, column=1, sticky='ew', **pad)
+        ttk.Button(self.kit_row, text='Browse...',
+                   command=self.pick_kit).grid(row=0, column=2, **pad)
+        self.kit_info = self.hint(self.kit_row, "XI: Forever Offline's "
+                                  'folder: its game, server address and '
+                                  'version come from it', 1)
+        row += 1
+
+        ttk.Label(page, text='This PC').grid(row=row, column=0, sticky='nw',
+                                             pady=(12, 4), padx=10)
+        self.pc = ttk.Label(page, text='checking...', wraplength=420,
+                            justify='left')
+        self.pc.grid(row=row, column=1, sticky='w', pady=(12, 4), padx=10)
+        self.fix = ttk.Button(page, text='Install', command=self.install)
+        self.fix.grid(row=row, column=2, sticky='e', pady=(12, 4), padx=10)
+        self.fix.grid_remove()
+
+    def game_page(self, page):
+        pad = {'padx': 10, 'pady': 4}
+        self.heading(page, "The game's files")
+        ttk.Label(page, text='Game folder').grid(row=1, column=0,
+                                                 sticky='w', **pad)
+        self.game = tk.StringVar(value=self.saved.get('game') or
+                                 ss.registry_game() or '')
+        ttk.Entry(page, textvariable=self.game).grid(row=1, column=1,
+                                                     sticky='ew', **pad)
+        ttk.Button(page, text='Browse...', command=self.pick_game).grid(
+            row=1, column=2, **pad)
+        self.game_info = self.hint(page, 'the FINAL FANTASY XI folder, with '
+                                   'FFXiMain.dll and ROM in it', 2)
+        self.game.trace_add('write', lambda *_: self.root.after(
+            400, self.game_changed, self.game.get()))
+        self.kit_game = ttk.Button(page, text="Use the kit's game",
+                                   command=self.use_kit_game)
+        self.kit_game.grid(row=3, column=1, sticky='w', **pad)
+        self.hint(page, "The 3DS draws with this game's models, maps and "
+                  "menus. A server's own files go over it on the next "
+                  'page.', 4)
+
+    def overlays_page(self, page):
+        pad = {'padx': 10, 'pady': 4}
+        self.heading(page, "The server's own files (DAT overlays)")
+        self.hint(page, 'Some servers change the game\'s files. Theirs go '
+                  "over the game's, and the first folder in the list "
+                  'wins. Up to 8 folders of them.', 1, column=0, span=3)
+        self.srv = ttk.Frame(page)
+        self.srv.grid(row=2, column=0, columnspan=3, sticky='ew',
+                      pady=(8, 4))
+        self.srv.columnconfigure(1, weight=1)
+        self.srv_note = ttk.Label(self.srv, text='', wraplength=520,
+                                  justify='left')
+        self.srv_note.grid(row=0, column=0, columnspan=3, sticky='w', **pad)
+        self.get_list = ttk.Button(self.srv, text='', command=self.list_packs)
+        self.get_list.grid(row=1, column=0, sticky='w', **pad)
+        self.packs = ttk.Frame(self.srv)
+        self.packs.grid(row=2, column=0, columnspan=3, sticky='w', padx=10)
+        self.download = ttk.Button(self.srv, text='Download',
+                                   command=self.get_packs)
+        self.download.grid(row=3, column=0, sticky='w', **pad)
+        self.install_row = ttk.Frame(self.srv)
+        self.install_row.grid(row=4, column=0, columnspan=3, sticky='ew',
+                              pady=(8, 0))
+        self.install_row.columnconfigure(1, weight=1)
+        self.install_head = ttk.Label(self.install_row, text='')
+        self.install_head.grid(row=0, column=0, columnspan=3, sticky='w',
+                               **pad)
+        ttk.Label(self.install_row, text='Its folder').grid(
+            row=1, column=0, sticky='w', **pad)
+        self.installed_at = tk.StringVar()
+        ttk.Entry(self.install_row, textvariable=self.installed_at).grid(
+            row=1, column=1, sticky='ew', **pad)
+        ttk.Button(self.install_row, text='Browse...',
+                   command=self.pick_install).grid(row=1, column=2, **pad)
+        self.use_install = ttk.Button(self.install_row,
+                                      text='Use its files',
+                                      command=self.from_install)
+        self.use_install.grid(row=2, column=1, sticky='w', **pad)
+        self.hint(self.install_row, 'Its files are used where they are; '
+                  'nothing is copied or downloaded.', 3)
+
+        ttk.Label(page, text='Folders').grid(row=3, column=0, sticky='nw',
+                                             **pad)
+        self.dats = tk.Listbox(page, height=6, activestyle='none')
+        self.dats.grid(row=3, column=1, sticky='nsew', **pad)
+        for d in self.saved.get('dats', []):
+            self.dats.insert('end', d)
+        side = ttk.Frame(page)
+        side.grid(row=3, column=2, sticky='n', **pad)
+        ttk.Button(side, text='Add a folder...',
+                   command=self.add_dats).pack(fill='x')
+        ttk.Button(side, text='Move up', command=self.dats_up).pack(
+            fill='x', pady=4)
+        ttk.Button(side, text='Remove', command=self.dats_remove).pack(
+            fill='x')
+        self.hint(page, "Empty: the game's own files, which is fine for "
+                  'most servers.', 4)
+
+    def card_page(self, page):
+        pad = {'padx': 10, 'pady': 4}
+        self.heading(page, 'The SD card and what goes on it')
+        ttk.Label(page, text='SD card').grid(row=1, column=0, sticky='w',
+                                             **pad)
+        self.card = tk.StringVar(value=self.saved.get('sd', ''))
+        self.cards = ttk.Combobox(page, textvariable=self.card)
+        self.cards.grid(row=1, column=1, sticky='ew', **pad)
+        ttk.Button(page, text='Browse...', command=self.pick_card).grid(
+            row=1, column=2, **pad)
+        self.hint(page, 'its top folder (e.g. E:\\); a card with '
+                  '"Nintendo 3DS" or "luma" on it is found by itself', 2)
+
+        ttk.Label(page, text='Zone packs').grid(row=3, column=0,
                                                 sticky='nw', **pad)
-        zones = ttk.Frame(frm)
-        zones.grid(row=row, column=1, columnspan=2, sticky='w', **pad)
+        zones = ttk.Frame(page)
+        zones.grid(row=3, column=1, columnspan=2, sticky='w', **pad)
         saved_zones = self.saved.get('zones', 'missing')
         known = [c[0] for c in ZONE_CHOICES[:-1]]
         self.zone_kind = tk.StringVar(
@@ -158,111 +358,118 @@ class App:  # pylint: disable=too-many-instance-attributes
                 ttk.Entry(line, textvariable=self.zone_list, width=24).pack(
                     side='left', padx=4)
                 ttk.Label(line, text='e.g. 230-246,118',
-                          foreground='gray').pack(side='left')
-        row += 1
-        ttk.Label(frm, text='Zone packs are made by the PC client, which is '
-                  'built first. Copies of the game walk through the zones '
-                  'by themselves, several at once to go faster.',
-                  foreground='gray', wraplength=520,
-                  justify='left').grid(row=row, column=1, columnspan=2,
-                                       sticky='w', padx=10)
-        row += 1
-        line = ttk.Frame(frm)
-        line.grid(row=row, column=1, columnspan=2, sticky='w', padx=10)
+                          foreground=GRAY).pack(side='left')
+        line = ttk.Frame(page)
+        line.grid(row=4, column=1, columnspan=2, sticky='w', padx=10)
         self.windows = tk.IntVar(value=self.saved.get('dump_windows') or
                                  s3.dump_windows_default())
         ttk.Label(line, text='Copies of the game at once:').pack(side='left')
         ttk.Spinbox(line, from_=1, to=s3.DUMP_WINDOWS_MOST, width=3,
                     textvariable=self.windows).pack(side='left', padx=4)
         ttk.Label(line, text=f'(about {s3.DUMP_WINDOW_GB} GB of memory '
-                  'each)', foreground='gray').pack(side='left')
-        row += 1
+                  'each)', foreground=GRAY).pack(side='left')
         self.hidden = tk.BooleanVar(value=self.saved.get('dump_hidden', True))
-        ttk.Checkbutton(frm, text='Hide their windows (they work in the '
-                        'background)', variable=self.hidden).grid(
-                            row=row, column=1, columnspan=2, sticky='w',
-                            padx=10)
-        row += 1
-
         self.cia = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frm, text='Also make a .cia to install with FBI '
-                        '(a home menu icon and more memory)',
-                        variable=self.cia).grid(row=row, column=1,
-                                                columnspan=2, sticky='w',
-                                                padx=10)
-        row += 1
         self.offline = tk.BooleanVar(value=self.saved.get('offline', False))
-        ttk.Checkbutton(frm, text='Offline play with no server (New 3DS, '
-                        'needs the .cia; GPL-3, about 270 MB download)',
-                        variable=self.offline).grid(row=row, column=1,
-                                                    columnspan=2, sticky='w',
-                                                    padx=10)
-        row += 1
         self.offline_fo = tk.BooleanVar(
             value=self.saved.get('offline_fo', False))
-        ttk.Checkbutton(frm, text='Offline play with XI: Forever Offline '
-                        '(its own title; GPL-3, about 330 MB download)',
-                        variable=self.offline_fo).grid(row=row, column=1,
-                                                       columnspan=2,
-                                                       sticky='w', padx=10)
-        row += 1
         self.redo = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frm, text="Make all the game's data again",
-                        variable=self.redo).grid(row=row, column=1,
-                                                 columnspan=2, sticky='w',
-                                                 padx=10)
-        row += 1
         self.guides = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frm, text='Quest and mission guides with walkthroughs '
-                        '(from ffxi-chronicle, text from BG-wiki)',
-                        variable=self.guides).grid(
-                            row=row, column=1, columnspan=2, sticky='w',
-                            padx=10)
-        row += 1
         self.macros = tk.BooleanVar(value=False)
-        ttk.Checkbutton(frm, text='Fetch the macro library from '
-                        'slashmacros.com', variable=self.macros).grid(
-                            row=row, column=1, columnspan=2, sticky='w',
-                            padx=10)
-        row += 1
         self.wayfinder = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frm, text="The Wayfinder's routes, walking "
-                        "paths and Find (LandSandBoat's files, about 370 MB "
-                        'once)',
-                        variable=self.wayfinder).grid(
-                            row=row, column=1, columnspan=2, sticky='w',
-                            padx=10)
-        row += 1
+        ticks = [
+            (self.hidden, 'Hide their windows (they work in the '
+             'background)'),
+            (self.cia, 'Also make a .cia to install with FBI (a home menu '
+             'icon and more memory)'),
+            (self.offline, 'Offline play with no server (New 3DS, needs '
+             'the .cia; GPL-3, about 270 MB download)'),
+            (self.offline_fo, 'Offline play with XI: Forever Offline (its '
+             'own title; GPL-3, about 330 MB download)'),
+            (self.redo, "Make all the game's data again"),
+            (self.guides, 'Quest and mission guides with walkthroughs '
+             '(from ffxi-chronicle, text from BG-wiki)'),
+            (self.macros, 'Fetch the macro library from slashmacros.com'),
+            (self.wayfinder, "The Wayfinder's routes, walking paths and "
+             "Find (LandSandBoat's files, about 370 MB once)"),
+        ]
+        for n, (var, text) in enumerate(ticks):
+            ttk.Checkbutton(page, text=text, variable=var).grid(
+                row=5 + n, column=1, columnspan=2, sticky='w', padx=10,
+                pady=(8 if n == 1 else 0, 0))
 
-        self.go = ttk.Button(frm, text='Build and install',
-                             command=self.start)
-        self.go.grid(row=row, column=0, columnspan=3, sticky='ew',
-                     pady=(12, 4), padx=10, ipady=6)
-        row += 1
-        self.step = ttk.Label(frm, text='')
-        self.step.grid(row=row, column=0, columnspan=3, sticky='w', padx=10)
-        row += 1
-        self.bar = ttk.Progressbar(frm, maximum=100)
-        self.bar.grid(row=row, column=0, columnspan=3, sticky='ew', padx=10,
-                      pady=4)
-        row += 1
+    def summary_page(self, page):
+        self.heading(page, 'Check, then build')
+        self.rows = ttk.Frame(page)
+        self.rows.grid(row=1, column=0, columnspan=3, sticky='ew')
+        self.rows.columnconfigure(1, weight=1)
+        self.hint(page, 'The first build takes a while. After a game '
+                  'update, open this again and build: it does only what '
+                  'changed.', 2, column=0, span=3).grid(pady=(12, 0))
 
-        logf = ttk.Frame(frm)
-        logf.grid(row=row, column=0, columnspan=3, sticky='nsew', padx=10,
-                  pady=(4, 0))
-        frm.rowconfigure(row, weight=1)
-        self.log = tk.Text(logf, height=10, wrap='word', state='disabled',
-                           font=('Consolas', 9) if os.name == 'nt' else None)
-        sb = ttk.Scrollbar(logf, command=self.log.yview)
-        self.log.configure(yscrollcommand=sb.set)
-        self.log.pack(side='left', fill='both', expand=True)
-        sb.pack(side='right', fill='y')
+    def summary(self):
+        for w in self.rows.winfo_children():
+            w.destroy()
+        p = self.provider.get()
+        server = self.server.get().strip() or '(none)'
+        if self.data_set.get().strip():
+            server += f', set {self.data_set.get().strip()}'
+        offline = [n for n, on in (('LSB', self.offline.get()),
+                                   ('Forever Offline', self.offline_fo.get()))
+                   if on]
+        rows = [
+            ('server', 'Plays on', PRESETS[p]['name']),
+            ('server', 'Server', f'{server} (client '
+             f'{self.version.get().strip()})'),
+            ('game', 'Game', self.game.get().strip() or '(none)'),
+            ('overlays', 'DAT overlays',
+             '\n'.join(self.dats.get(0, 'end')) or 'None'),
+            ('card', 'SD card', self.card.get().strip() or '(none)'),
+            ('card', 'Zone packs', self.zones()),
+            ('card', 'Offline play', ', '.join(offline) or 'No'),
+        ]
+        for n, (key, name, value) in enumerate(rows):
+            ttk.Label(self.rows, text=name, foreground=GRAY).grid(
+                row=n, column=0, sticky='nw', padx=10, pady=3)
+            ttk.Label(self.rows, text=value, wraplength=420,
+                      justify='left').grid(row=n, column=1, sticky='w',
+                                           padx=10, pady=3)
+            ttk.Button(self.rows, text='Change', style='Toolbutton',
+                       command=lambda k=key: self.goto(k)).grid(
+                           row=n, column=2, sticky='ne', padx=10)
 
-        self.root.after(100, self.pump)
-        self.find_cards()
-        self.check_pc()
-        if self.game.get():
-            self.game_changed(self.game.get())
+    # ---- moving between the pages ---------------------------------------
+
+    def keys(self):
+        return [k for k, _ in PAGES]
+
+    def goto(self, key):
+        self.page.set(key)
+        self.show()
+
+    def move(self, by):
+        keys = self.keys()
+        n = keys.index(self.page.get()) + by
+        self.goto(keys[max(0, min(n, len(keys) - 1))])
+
+    def next(self):
+        if self.page.get() == 'summary':
+            self.start()
+        else:
+            self.move(1)
+
+    def show(self):
+        key = self.page.get()
+        for k, page in self.pages.items():
+            if k == key:
+                page.tkraise()
+        if key == 'summary':
+            self.summary()
+        last = key == 'summary'
+        self.back.configure(state='disabled' if key == 'server' else
+                            'normal')
+        if not self.busy:
+            self.go.configure(text='Build and install' if last else 'Next')
 
     # ---- work in threads, the window updated from pump() ----------------
 
@@ -287,17 +494,127 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.log.see('end')
         self.log.configure(state='disabled')
 
-    def stream(self, cmd):
-        """cmd's output into the log; raises when it fails."""
+    def stream(self, cmd, each=None):
+        """cmd's output, a line at a time, to each (in the window's
+        thread) or the log; raises when it fails."""
         p = subprocess.Popen([str(c) for c in cmd], cwd=s3.ROOT,
                              stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, text=True,
                              errors='replace', creationflags=NO_WINDOW)
         for line in p.stdout:
-            self.post(self.line, line.rstrip('\n'))
+            self.post(each or self.line, line.rstrip('\n'))
         if p.wait():
             raise RuntimeError(f'stopped with code {p.returncode}')
+
+    # ---- where it plays -------------------------------------------------
+
+    def provider_picked(self):
+        """The preset's server, versions and set in the fields."""
+        key = self.provider.get()
+        p = PRESETS[key]
+        server, version = p['server'], p['version']
+        if key == 'xifo':
+            found = kit_settings(self.kit.get().strip())
+            if found:
+                version = found[1]
+                if found[0] and not self.game.get().strip():
+                    self.game.set(found[0])
+            try:
+                server = xifo_kit.lan_address()
+            except OSError:
+                server = '127.0.0.1'
+        self.server.set(server)
+        self.server_auto = server
+        self.version.set(version)
+        self.loader.set(p['loader'])
+        self.data_set.set(p['set'] if any(s3.MAIN.glob('*.pak')) else '')
+        self.dats.delete(0, 'end')
+        self.provider_shown()
+
+    def provider_shown(self):
+        """The parts of the pages that depend on the server."""
+        key = self.provider.get()
+        if key == 'xifo':
+            self.kit_row.grid()
+            self.kit_game.grid()
+        else:
+            self.kit_row.grid_remove()
+            self.kit_game.grid_remove()
+        for w in self.packs.winfo_children():
+            w.destroy()
+        self.pack_boxes = []
+        self.download.grid_remove()
+        self.installed_at.set(self.kit.get() if key == 'xifo' else '')
+        self.overlay_note()
+
+    def overlay_parts(self):
+        """The download and the install rows the server has. Forever
+        Offline playing the kit's game needs neither."""
+        key = self.provider.get()
+        files = PRESETS[key]['files']
+        needed = files and not (key == 'xifo' and self.plays_kit_game())
+        name = PRESETS[key]['name']
+        if needed and files in ('cexi', 'xifo'):
+            self.get_list.configure(text=f"Download {name}'s files: get "
+                                    'the list')
+            self.get_list.grid()
+        else:
+            self.get_list.grid_remove()
+            self.download.grid_remove()
+            for w in self.packs.winfo_children():
+                w.destroy()
+            self.pack_boxes = []
+        if needed:
+            self.install_head.configure(text={
+                'cexi': 'Or, already have CatsEyeXI? Its launcher\'s '
+                        'folder:',
+                'xifo': 'Or, already have the kit? Its folder (its '
+                        'Era-DATs):',
+                'horizon': 'Your HorizonXI install:',
+            }[key])
+            self.install_row.grid()
+        else:
+            self.install_row.grid_remove()
+
+    def overlay_note(self):
+        key = self.provider.get()
+        text = {
+            'lsb': 'A retail or private server needs none, unless it '
+                   'gives you a DAT folder of its own: add that below.',
+            'cexi': 'CatsEyeXI needs its DATs: download them, or use '
+                    'the ones its launcher has. Only what the 3DS can '
+                    'show is listed (no HD textures or maps).',
+            'xifo': 'Forever Offline plays the Era-DATs. A retail game '
+                    'needs them: download them, or use the kit\'s.',
+            'horizon': "HorizonXI's DATs are in its install. Give its "
+                       'folder.',
+        }[key]
+        if key == 'xifo' and self.plays_kit_game():
+            text = ("The kit's game has its Era-DATs and the kit's own "
+                    'changes already: no overlay is needed.')
+        self.srv_note.configure(text=text)
+        self.overlay_parts()
+
+    def plays_kit_game(self):
+        found = kit_settings(self.kit.get().strip())
+        return bool(found) and same_folder(found[0], self.game.get())
+
+    def pick_kit(self):
+        d = filedialog.askdirectory(title="XI: Forever Offline's folder",
+                                    initialdir=self.kit.get() or None,
+                                    mustexist=True)
+        if d:
+            self.kit.set(os.path.normpath(d))
+            self.provider_picked()
+
+    def use_kit_game(self):
+        found = kit_settings(self.kit.get().strip())
+        if not found or not found[0]:
+            messagebox.showerror(TITLE, 'No XI: Forever Offline kit with a '
+                                 'game in its settings at that folder.')
+            return
+        self.game.set(found[0])
 
     # ---- this PC --------------------------------------------------------
 
@@ -347,7 +664,7 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.fix.configure(state='normal')
         self.check_pc()
 
-    # ---- the game, the card ---------------------------------------------
+    # ---- the game -------------------------------------------------------
 
     def pick_game(self):
         d = filedialog.askdirectory(
@@ -358,6 +675,7 @@ class App:  # pylint: disable=too-many-instance-attributes
 
     def game_changed(self, folder):
         if folder == self.game.get():
+            self.overlay_note()
             self.background(self._identify, folder)
 
     def _identify(self, folder):
@@ -381,12 +699,155 @@ class App:  # pylint: disable=too-many-instance-attributes
             return
         self.game_info.configure(text=text,
                                  foreground='green' if ok else '#b91c1c')
-        if hints and self.server.get() in ('', self.server_auto):
+        if (hints and self.provider.get() == 'lsb' and
+                self.server.get() in ('', self.server_auto)):
             self.server_auto = hints[0][0]
             self.server.set(self.server_auto)
             self.server_info.configure(
                 text=f'found in your launcher: {hints[0][1]}',
                 foreground='green')
+
+    # ---- the server's own files -----------------------------------------
+
+    def files_cmd(self, what):
+        key = self.provider.get()
+        cmd = [sys.executable, '-u', HERE / 'serverfiles3ds.py', what,
+               PRESETS[key]['files'], '--json']
+        if self.game.get().strip():
+            cmd += ['--game', self.game.get().strip()]
+        if key == 'xifo' and self.kit.get().strip():
+            cmd += ['--kit', self.kit.get().strip()]
+        return cmd
+
+    def list_packs(self):
+        if self.busy:
+            return
+        self.write(f"getting {PRESETS[self.provider.get()]['name']}'s "
+                   'list of files...')
+        self.files_job(self.files_cmd('list'))
+
+    def get_packs(self):
+        if self.busy:
+            return
+        cmd = self.files_cmd('get')
+        for pid, var in self.pack_boxes:
+            if var.get():
+                cmd += ['--pack', pid]
+        self.files_job(cmd)
+
+    def pick_install(self):
+        d = filedialog.askdirectory(
+            title=f"{PRESETS[self.provider.get()]['name']}'s folder",
+            initialdir=self.installed_at.get() or None, mustexist=True)
+        if d:
+            self.installed_at.set(os.path.normpath(d))
+            self.from_install()
+
+    def from_install(self):
+        if self.busy or not self.installed_at.get().strip():
+            return
+        self.files_job(self.files_cmd('get') +
+                       ['--install', self.installed_at.get().strip()])
+
+    def files_job(self, cmd):
+        self.set_busy(True)
+        self.bar.configure(value=0)
+        self.background(self._files_job, cmd)
+
+    def _files_job(self, cmd):
+        try:
+            self.stream(cmd, self.files_event)
+        except Exception as e:  # pylint: disable=broad-except
+            self.post(self.write, f'stopped: {e}')
+        self.post(self.set_busy, False)
+
+    def files_event(self, text):
+        """A line of serverfiles3ds.py --json."""
+        try:
+            e = json.loads(text)
+        except ValueError:
+            self.write(text)
+            return
+        t = e.get('t')
+        if t == 'packs':
+            self.show_packs(e['packs'])
+        elif t == 'progress':
+            self.bar.configure(value=100 * e['done'] / max(e['total'], 1))
+            self.step.configure(text=f"{e.get('detail', '')}: "
+                                f"{e['done']} of {e['total']} files")
+        elif t == 'note':
+            self.write(e['text'])
+        elif t == 'error':
+            self.write(e['text'])
+            messagebox.showerror(TITLE, e['text'])
+        elif t == 'done':
+            self.bar.configure(value=100)
+            self.step.configure(text='Ready')
+            for d in reversed(e['dats']):
+                self.dats_first(d)
+            self.offer_game(e.get('game'))
+
+    def offer_game(self, game):
+        """The install's own game in the game field, when the player
+        wants it."""
+        here = self.game.get().strip()
+        if not game or same_folder(game, here):
+            return
+        if not ss.is_game(here) or messagebox.askyesno(
+                TITLE, f'That install has its own game:\n\n{game}\n\n'
+                'Build from it? (Now: ' + here + ')'):
+            self.game.set(game)
+
+    def show_packs(self, packs):
+        for w in self.packs.winfo_children():
+            w.destroy()
+        self.pack_boxes = []
+        for p in packs:
+            extra = [
+                'needed to play' if p['required'] else '',
+                f"{p['files']} files",
+                f"{max(1, round(p['size'] / 2**20))} MB" if p['size'] else '',
+                'downloaded' if p['installed'] else '']
+            var = tk.BooleanVar(value=p['required'] or p['default_on'] or
+                                p['installed'])
+            box = ttk.Checkbutton(self.packs, text=p['name'], variable=var)
+            box.grid(row=len(self.pack_boxes), column=0, sticky='w')
+            if p['required']:
+                box.state(['disabled'])
+            ttk.Label(self.packs, text=' · '.join(x for x in extra if x),
+                      foreground=GRAY).grid(row=len(self.pack_boxes),
+                                            column=1, sticky='w', padx=8)
+            self.pack_boxes.append((p['id'], var))
+        self.download.grid()
+
+    def dats_first(self, folder):
+        have = list(self.dats.get(0, 'end'))
+        have = [folder] + [d for d in have if not same_folder(d, folder)]
+        self.dats.delete(0, 'end')
+        for d in have:
+            self.dats.insert('end', d)
+
+    def add_dats(self):
+        d = filedialog.askdirectory(title='A folder of DATs, laid out like '
+                                    'the game folder', mustexist=True)
+        if d and not any(same_folder(d, x) for x in self.dats.get(0, 'end')):
+            self.dats.insert('end', os.path.normpath(d))
+
+    def dats_up(self):
+        sel = self.dats.curselection()
+        if not sel or sel[0] == 0:
+            return
+        n = sel[0]
+        d = self.dats.get(n)
+        self.dats.delete(n)
+        self.dats.insert(n - 1, d)
+        self.dats.selection_set(n - 1)
+
+    def dats_remove(self):
+        for n in reversed(self.dats.curselection()):
+            self.dats.delete(n)
+
+    # ---- the card -------------------------------------------------------
 
     def find_cards(self):
         found = s3.card_candidates()
@@ -409,52 +870,78 @@ class App:  # pylint: disable=too-many-instance-attributes
             return self.zone_list.get().strip() or 'none'
         return kind
 
-    def start(self):
-        if self.busy:
-            return
+    def problem(self):
+        """(page, what stops the build), or None."""
+        key = self.provider.get()
         game, card = self.game.get().strip(), self.card.get().strip()
         if not ss.is_game(game):
-            messagebox.showerror(TITLE, 'Pick the FINAL FANTASY XI folder '
-                                 'first (the one with FFXiMain.dll and ROM).')
-            return
+            return 'game', ('Pick the FINAL FANTASY XI folder first (the '
+                            'one with FFXiMain.dll and ROM).')
+        need = PRESETS[key]['files'] and not (key == 'xifo' and
+                                              self.plays_kit_game())
+        if need and not self.dats.size():
+            return 'overlays', (f"{PRESETS[key]['name']} needs its own "
+                                'files: get them on this page first.')
         if not card or not Path(card).is_dir():
-            messagebox.showerror(TITLE, "Pick the SD card's folder first "
-                                 '(put the card in the PC).')
-            return
-        cmd = [sys.executable, '-u', HERE / 'setup_3ds.py', '--game', game,
-               '--sd', card, '--server', self.server.get().strip(),
+            return 'card', ("Pick the SD card's folder first (put the card "
+                            'in the PC).')
+        return None
+
+    def command(self):
+        key = self.provider.get()
+        cmd = [sys.executable, '-u', HERE / 'setup_3ds.py',
+               '--provider', key, '--game', self.game.get().strip(),
+               '--sd', self.card.get().strip(),
+               '--server', self.server.get().strip(),
                '--version', self.version.get().strip(),
                '--loader', self.loader.get().strip(),
-               '--zones', self.zones()]
-        if self.data_set.get().strip():
-            cmd += ['--set', self.data_set.get().strip()]
-        if self.offline.get():
-            cmd.append('--offline')
-        if self.offline_fo.get():
-            cmd.append('--offline-fo')
+               '--zones', self.zones(),
+               '--set', self.data_set.get().strip()]
+        dats = list(self.dats.get(0, 'end'))
+        for d in dats or ['']:
+            cmd += ['--dats', d]
+        if key == 'xifo' and self.kit.get().strip():
+            cmd += ['--kit', self.kit.get().strip()]
+        for var, flag in ((self.offline, '--offline'),
+                          (self.offline_fo, '--offline-fo'),
+                          (self.redo, '--redo-data'),
+                          (self.guides, '--guides'),
+                          (self.macros, '--macros'),
+                          (self.wayfinder, '--wayfinder'),
+                          (self.hidden, '--dump-hidden')):
+            if var.get():
+                cmd.append(flag)
         if not (self.offline.get() or self.offline_fo.get() or
                 self.cia.get()):
             cmd.append('--no-cia')
-        if self.redo.get():
-            cmd.append('--redo-data')
-        if self.guides.get():
-            cmd.append('--guides')
-        if self.macros.get():
-            cmd.append('--macros')
-        if self.wayfinder.get():
-            cmd.append('--wayfinder')
         try:
             windows = max(1, int(self.windows.get()))
         except (tk.TclError, ValueError):
             windows = 1
-        cmd += ['--dump-windows', str(windows)]
-        if self.hidden.get():
-            cmd.append('--dump-hidden')
-        self.busy = True
-        self.go.configure(state='disabled',
-                          text='Working... (the first time takes a while)')
+        return cmd + ['--dump-windows', str(windows)]
+
+    def start(self):
+        if self.busy:
+            return
+        found = self.problem()
+        if found:
+            self.goto(found[0])
+            messagebox.showerror(TITLE, found[1])
+            return
+        self.set_busy(True, 'Working... (the first time takes a while)')
         self.bar.configure(value=0)
-        self.background(self._run, cmd)
+        self.background(self._run, self.command())
+
+    def set_busy(self, busy, text=None):
+        self.busy = busy
+        state = 'disabled' if busy else 'normal'
+        for w in (self.get_list, self.download, self.use_install):
+            w.configure(state=state)
+        self.go.configure(state=state)
+        if text:
+            self.go.configure(text=text)
+        elif not busy:
+            self.show()
 
     def _run(self, cmd):
         try:
@@ -481,8 +968,7 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.write(text)
 
     def finished(self, error):
-        self.busy = False
-        self.go.configure(state='normal', text='Build and install')
+        self.set_busy(False)
         if error:
             self.step.configure(text='Stopped: see the log below '
                                 '(and build/3ds/setup.log)')

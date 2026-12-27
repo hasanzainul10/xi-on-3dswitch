@@ -2,14 +2,16 @@
 
   py -3.12 tools/serverfiles3ds.py list <server> [--game G] [--kit K]
   py -3.12 tools/serverfiles3ds.py get <server> [--pack ID ...]
-      [--game G] [--kit K] [--install DIR] [--out FOLDER] [--json]
+      [--game G] [--kit K] [--out FOLDER] [--json]
+  py -3.12 tools/serverfiles3ds.py get <server> --install DIR [--json]
 
 This works as the launcher's serverfiles.rs does, for the servers whose
 files need no token:
 
 - cexi: CatsEyeXI's launcher manifest (launcher.catseyexi.com). Its DATs
-  are needed to play there. Its interface, maps, HD textures and music
-  are extra packs.
+  are needed to play there. Its interface and music are extra packs.
+  Its HD textures and HD maps are left out: the 3DS's screen has no use
+  for them.
 - xifo: Phoenix's Era-DATs, which XI: Forever Offline puts into the game.
   The commit is the one the kit pins for the game's build
   (client-patches/era_packs.json), read from --kit when given. The FO
@@ -17,7 +19,11 @@ files need no token:
   item stacks). Only the kit has those changes: with the kit, the builder
   uses its game folder instead (setup_3ds.py --kit).
 - horizon: nothing to fetch. HorizonXI's install keeps its overlays in
-  polplugins/DATs, and --install finds them.
+  polplugins/DATs.
+
+--install takes the files from an install the player has instead:
+CatsEyeXI's or HorizonXI's (polplugins/DATs, without the HD folders), or
+XI: Forever Offline's kit (its Era-DATs folder). Nothing is copied.
 
 The packs go into <out>/<server>/<pack>, a folder of overlays: the game
 prefers them in name order, as XIPivot and the launcher do. Each file is
@@ -26,7 +32,8 @@ launcher's own record, so a second run fetches only what changed. Files a
 pack no longer has are removed. A pack that is not asked for any more is
 removed too, when this tool made it.
 
-The last line of get is the folder to give setup_3ds.py as --dats.
+get prints the folders to give setup_3ds.py as --dats, a line each, and
+with --install the game folder it found beside them, if any.
 """
 import argparse
 import concurrent.futures
@@ -52,15 +59,16 @@ AGENT = 'xi-on-anything'
 
 CEXI = 'https://launcher.catseyexi.com'
 # (pack, name, needed to play, picked unless left out, build, prefix):
-# the server's DATs are in the Ashita build. The 3DS takes the small maps.
+# the server's DATs are in the Ashita build.
 CEXI_PARTS = (
     ('catseyexi', 'CatsEyeXI DATs', True, True, 'ashita',
      'polplugins/DATs/catseyexi/'),
-    ('ffxi-hd', 'HD textures', False, False, 'hd', ''),
-    ('ffxi-maps', 'HD maps', False, True, 'maps', '1024x1024/'),
     ('cexi-ui', 'CatsEyeXI interface', False, False, 'cexi-ui', ''),
     ('ffxi-lofi', 'Lo-fi music', False, False, 'lofi', ''),
 )
+
+# An install's overlays the 3DS has no use for: they are only bigger.
+NOT_3DS = ('ffxi-hd', 'ffxi-maps')
 
 ERA_REPO = 'phoenixffxi/Era-DATs'
 # The kit's pins when no kit is given, newest first: (the first game
@@ -239,16 +247,15 @@ def xifo_packs(a):
     return [p]
 
 
-# ---- HorizonXI ------------------------------------------------------------
+# ---- an install the player has -------------------------------------------
 
-def horizon_dats(install):
-    """The overlays folder of a HorizonXI install: DATs (or pivot) under
-    polplugins, found from any folder of it, as the launcher looks."""
-    if not install:
-        raise Failure('Give the HorizonXI install with --install.')
+def polplugins_dats(install):
+    """The polplugins/DATs (or pivot) folder of a CatsEyeXI or HorizonXI
+    install, found from any folder of it, as the launcher looks."""
     here = os.path.abspath(install)
     for _ in range(4):
-        for root in (here, os.path.join(here, 'HorizonXI')):
+        for root in (here, os.path.join(here, 'HorizonXI'),
+                     os.path.join(here, 'Ashita')):
             for name in ('DATs', 'pivot'):
                 d = os.path.join(root, 'polplugins', name)
                 if os.path.isdir(d):
@@ -261,6 +268,53 @@ def horizon_dats(install):
                 if d.lower() in ('dats', 'pivot'):
                     return os.path.join(top, d)
     raise Failure(f'No polplugins/DATs folder in {install}.')
+
+
+def install_dats(server, install):
+    """The overlays of an install, for the 3DS."""
+    if not install or not os.path.isdir(install):
+        raise Failure('Give the install\'s folder with --install.')
+    if server == 'xifo':
+        for d in (install, os.path.join(install, 'Era-DATs')):
+            if is_overlay(d):
+                return [d]
+        raise Failure(f'No Era-DATs in {install}.')
+    found = [d for d in overlays(polplugins_dats(install))
+             if os.path.basename(d).lower() not in NOT_3DS]
+    if not found:
+        raise Failure(f'No overlays in {install}.')
+    return found
+
+
+def is_game(folder):
+    return (os.path.isfile(os.path.join(folder, 'FFXiMain.dll')) and
+            os.path.isdir(os.path.join(folder, 'ROM')))
+
+
+def install_game(server, install):
+    """The game an install plays, or None: XI: Forever Offline's from its
+    settings, the others' near their DATs."""
+    if server == 'xifo':
+        try:
+            with open(os.path.join(install, 'config.json'),
+                      encoding='utf-8') as f:
+                game = json.load(f).get('ffxi_client_dir') or ''
+        except (OSError, ValueError, AttributeError):
+            return None
+        return game if game and is_game(game) else None
+    here = os.path.abspath(install)
+    for _ in range(4):
+        if os.path.dirname(here) == here:
+            break
+        for top, dirs, _ in os.walk(here):
+            if is_game(top):
+                return top
+            if top[len(here):].count(os.sep) >= 3:
+                dirs[:] = []
+            dirs[:] = sorted(d for d in dirs if not d.startswith('.') and
+                             d.lower() not in ('polplugins', 'rom'))
+        here = os.path.dirname(here)
+    return None
 
 
 # ---- folders of overlays --------------------------------------------------
@@ -397,13 +451,12 @@ def packs_of(a):
 
 
 def do_list(a):
-    if a.server == 'horizon':
-        d = horizon_dats(a.install)
+    if a.install or a.server == 'horizon':
         found = [{'id': os.path.basename(o), 'name': os.path.basename(o),
                   'required': True, 'default_on': True, 'installed': True,
-                  'path': o} for o in overlays(d)]
+                  'path': o} for o in install_dats(a.server, a.install)]
         if JSON_OUT:
-            emit(t='packs', server=a.server, folder=d, packs=found)
+            emit(t='packs', server=a.server, folder=a.install, packs=found)
         else:
             for p in found:
                 print(f"{p['id']}: {p['path']}")
@@ -429,11 +482,11 @@ def do_list(a):
 
 
 def do_get(a):
-    if a.server == 'horizon':
-        d = horizon_dats(a.install)
-        if not overlays(d):
-            raise Failure(f'No overlays in {d}.')
-        done(d)
+    if a.install or a.server == 'horizon':
+        found = install_dats(a.server, a.install)
+        for d in found:
+            note(f'{d}: used where it is')
+        done(found, install_game(a.server, a.install))
         return
     root = os.path.join(a.out, a.server)
     packs = packs_of(a)
@@ -447,19 +500,23 @@ def do_get(a):
         n, size = fetch(p, os.path.join(root, p.id))
         note(f'{p.name}: {n} fetched ({size / 2**20:.0f} MB), the rest '
              'already there')
-    for p in packs:
-        folder = os.path.join(root, p.id)
-        if p not in picked and os.path.isfile(os.path.join(folder, RECORD)):
+    keep = {p.id for p in picked}
+    for name in sorted(os.listdir(root)):
+        folder = os.path.join(root, name)
+        if name not in keep and os.path.isfile(os.path.join(folder, RECORD)):
             shutil.rmtree(folder, ignore_errors=True)
-            note(f'{p.name}: removed')
-    done(root)
+            note(f'{name}: removed')
+    done([root])
 
 
-def done(folder):
+def done(dats, game=None):
     if JSON_OUT:
-        emit(t='done', dats=folder)
-    else:
-        print(folder)
+        emit(t='done', dats=dats, game=game)
+        return
+    for d in dats:
+        print(d)
+    if game:
+        print(f'its game: {game}')
 
 
 def main():
@@ -475,12 +532,16 @@ def main():
                     'Era-DATs of its version')
     ap.add_argument('--kit', help="XI: Forever Offline's folder, for its "
                     'pins')
-    ap.add_argument('--install', help="HorizonXI's install")
+    ap.add_argument('--install', help='an install of the server\'s own '
+                    "(CatsEyeXI's, HorizonXI's or XI: Forever Offline's "
+                    'kit) to take its files from instead')
     ap.add_argument('--out', default=OUT)
     ap.add_argument('--json', action='store_true',
                     help='JSON events a line, for the builder window')
     a = ap.parse_args()
     JSON_OUT = a.json
+    if a.install:
+        a.install = os.path.normpath(a.install)
     try:
         (do_list if a.what == 'list' else do_get)(a)
     except Failure as e:

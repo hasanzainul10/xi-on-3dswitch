@@ -52,8 +52,8 @@ ABOUT = {
             'cannot sign in to.'),
     'cexi': ('CatsEyeXI', "Its own DATs come from its launcher's server "
              '(about 500 MB), or from its install.'),
-    'xifo': ('XI: Forever Offline', 'The server on this PC. Its kit has '
-             'the game it plays, Era-DATs included.'),
+    'xifo': ('XI: Forever Offline', 'The server on this PC. The 3DS '
+             "data comes from the kit's own game, which the kit changes."),
     'horizon': ('HorizonXI', 'Its DATs are in its own install '
                 '(polplugins/DATs).'),
 }
@@ -244,17 +244,16 @@ class App:  # pylint: disable=too-many-instance-attributes
                                                  sticky='w', **pad)
         self.game = tk.StringVar(value=self.saved.get('game') or
                                  ss.registry_game() or '')
-        ttk.Entry(page, textvariable=self.game).grid(row=1, column=1,
-                                                     sticky='ew', **pad)
-        ttk.Button(page, text='Browse...', command=self.pick_game).grid(
-            row=1, column=2, **pad)
+        self.game_entry = ttk.Entry(page, textvariable=self.game)
+        self.game_entry.grid(row=1, column=1, sticky='ew', **pad)
+        self.game_browse = ttk.Button(page, text='Browse...',
+                                      command=self.pick_game)
+        self.game_browse.grid(row=1, column=2, **pad)
         self.game_info = self.hint(page, 'the FINAL FANTASY XI folder, with '
                                    'FFXiMain.dll and ROM in it', 2)
         self.game.trace_add('write', lambda *_: self.root.after(
             400, self.game_changed, self.game.get()))
-        self.kit_game = ttk.Button(page, text="Use the kit's game",
-                                   command=self.use_kit_game)
-        self.kit_game.grid(row=3, column=1, sticky='w', **pad)
+        self.other_game = ''
         self.hint(page, "The 3DS draws with this game's models, maps and "
                   "menus. A server's own files go over it on the next "
                   'page.', 4)
@@ -300,8 +299,8 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.hint(self.install_row, 'Its files are used where they are; '
                   'nothing is copied or downloaded.', 3)
 
-        ttk.Label(page, text='Folders').grid(row=3, column=0, sticky='nw',
-                                             **pad)
+        folders = ttk.Label(page, text='Folders')
+        folders.grid(row=3, column=0, sticky='nw', **pad)
         self.dats = tk.Listbox(page, height=6, activestyle='none')
         self.dats.grid(row=3, column=1, sticky='nsew', **pad)
         for d in self.saved.get('dats', []):
@@ -314,8 +313,9 @@ class App:  # pylint: disable=too-many-instance-attributes
             fill='x', pady=4)
         ttk.Button(side, text='Remove', command=self.dats_remove).pack(
             fill='x')
-        self.hint(page, "Empty: the game's own files, which is fine for "
-                  'most servers.', 4)
+        self.dats_parts = [folders, self.dats, side, self.hint(
+            page, "Empty: the game's own files, which is fine for most "
+            'servers.', 4)]
 
     def card_page(self, page):
         pad = {'padx': 10, 'pady': 4}
@@ -509,8 +509,6 @@ class App:  # pylint: disable=too-many-instance-attributes
             found = kit_settings(self.kit.get().strip())
             if found:
                 version = found[1]
-                if found[0] and not self.game.get().strip():
-                    self.game.set(found[0])
             try:
                 server = xifo_kit.lan_address()
             except OSError:
@@ -526,27 +524,44 @@ class App:  # pylint: disable=too-many-instance-attributes
     def provider_shown(self):
         """The parts of the pages that depend on the server."""
         key = self.provider.get()
-        if key == 'xifo':
-            self.kit_row.grid()
-            self.kit_game.grid()
-        else:
-            self.kit_row.grid_remove()
-            self.kit_game.grid_remove()
+        state = ['disabled'] if key == 'xifo' else ['!disabled']
+        self.game_entry.state(state)
+        self.game_browse.state(state)
+        shown, hidden = [self.kit_row], self.dats_parts
+        if key != 'xifo':
+            shown, hidden = hidden, shown
+        for w in shown:
+            w.grid()
+        for w in hidden:
+            w.grid_remove()
+        self.follow_kit()
         for w in self.packs.winfo_children():
             w.destroy()
         self.pack_boxes = []
         self.download.grid_remove()
-        self.installed_at.set(self.kit.get() if key == 'xifo' else '')
+        self.installed_at.set('')
         self.overlay_note()
 
+    def follow_kit(self):
+        """Forever Offline's game is the kit's. Another server gets back
+        the game it had before."""
+        found = kit_settings(self.kit.get().strip())
+        kit_game = found[0] if found else ''
+        here = self.game.get().strip()
+        if self.provider.get() == 'xifo':
+            if not same_folder(here, kit_game):
+                self.other_game = self.other_game or here
+                self.game.set(kit_game)
+        elif self.other_game and same_folder(here, kit_game):
+            self.game.set(self.other_game)
+            self.other_game = ''
+
     def overlay_parts(self):
-        """The download and the install rows the server has. Forever
-        Offline playing the kit's game needs neither."""
+        """The download and the install rows the server has."""
         key = self.provider.get()
         files = PRESETS[key]['files']
-        needed = files and not (key == 'xifo' and self.plays_kit_game())
         name = PRESETS[key]['name']
-        if needed and files in ('cexi', 'xifo'):
+        if files == 'cexi':
             self.get_list.configure(text=f"Download {name}'s files: get "
                                     'the list')
             self.get_list.grid()
@@ -556,12 +571,10 @@ class App:  # pylint: disable=too-many-instance-attributes
             for w in self.packs.winfo_children():
                 w.destroy()
             self.pack_boxes = []
-        if needed:
+        if files:
             self.install_head.configure(text={
                 'cexi': 'Or, already have CatsEyeXI? Its launcher\'s '
                         'folder:',
-                'xifo': 'Or, already have the kit? Its folder (its '
-                        'Era-DATs):',
                 'horizon': 'Your HorizonXI install:',
             }[key])
             self.install_row.grid()
@@ -576,20 +589,14 @@ class App:  # pylint: disable=too-many-instance-attributes
             'cexi': 'CatsEyeXI needs its DATs: download them, or use '
                     'the ones its launcher has. Only what the 3DS can '
                     'show is listed (no HD textures or maps).',
-            'xifo': 'Forever Offline plays the Era-DATs. A retail game '
-                    'needs them: download them, or use the kit\'s.',
+            'xifo': "Forever Offline's data comes from the kit's own "
+                    'game alone. The kit has put the Era-DATs and its own '
+                    'changes into it, so no overlay is used.',
             'horizon': "HorizonXI's DATs are in its install. Give its "
                        'folder.',
         }[key]
-        if key == 'xifo' and self.plays_kit_game():
-            text = ("The kit's game has its Era-DATs and the kit's own "
-                    'changes already: no overlay is needed.')
         self.srv_note.configure(text=text)
         self.overlay_parts()
-
-    def plays_kit_game(self):
-        found = kit_settings(self.kit.get().strip())
-        return bool(found) and same_folder(found[0], self.game.get())
 
     def pick_kit(self):
         d = filedialog.askdirectory(title="XI: Forever Offline's folder",
@@ -598,14 +605,6 @@ class App:  # pylint: disable=too-many-instance-attributes
         if d:
             self.kit.set(os.path.normpath(d))
             self.provider_picked()
-
-    def use_kit_game(self):
-        found = kit_settings(self.kit.get().strip())
-        if not found or not found[0]:
-            messagebox.showerror(TITLE, 'No XI: Forever Offline kit with a '
-                                 'game in its settings at that folder.')
-            return
-        self.game.set(found[0])
 
     # ---- this PC --------------------------------------------------------
 
@@ -688,8 +687,14 @@ class App:  # pylint: disable=too-many-instance-attributes
     def identified(self, folder, ok, text, hints):
         if folder != self.game.get():
             return
-        self.game_info.configure(text=text,
-                                 foreground='green' if ok else '#b91c1c')
+        found = kit_settings(self.kit.get().strip())
+        if (ok and found and self.provider.get() != 'xifo' and
+                same_folder(folder, found[0])):
+            text += ("; XI: Forever Offline's kit has changed this game, "
+                     'and its changes would show for this server too')
+            ok = None
+        self.game_info.configure(text=text, foreground={
+            True: 'green', False: '#b91c1c', None: '#b45309'}[ok])
         if (hints and self.provider.get() == 'lsb' and
                 self.server.get() in ('', self.server_auto)):
             self.server_auto = hints[0][0]
@@ -702,13 +707,8 @@ class App:  # pylint: disable=too-many-instance-attributes
 
     def files_cmd(self, what):
         key = self.provider.get()
-        cmd = [sys.executable, '-u', HERE / 'serverfiles3ds.py', what,
-               PRESETS[key]['files'], '--json']
-        if self.game.get().strip():
-            cmd += ['--game', self.game.get().strip()]
-        if key == 'xifo' and self.kit.get().strip():
-            cmd += ['--kit', self.kit.get().strip()]
-        return cmd
+        return [sys.executable, '-u', HERE / 'serverfiles3ds.py', what,
+                PRESETS[key]['files'], '--json']
 
     def list_packs(self):
         if self.busy:
@@ -865,12 +865,14 @@ class App:  # pylint: disable=too-many-instance-attributes
         """(page, what stops the build), or None."""
         key = self.provider.get()
         game, card = self.game.get().strip(), self.card.get().strip()
+        if key == 'xifo' and not ss.is_game(game):
+            return 'server', ("The kit's game folder has no FINAL FANTASY "
+                              'XI in it: check the kit folder, or fix '
+                              'ffxi_client_dir in its launcher.')
         if not ss.is_game(game):
             return 'game', ('Pick the FINAL FANTASY XI folder first (the '
                             'one with FFXiMain.dll and ROM).')
-        need = PRESETS[key]['files'] and not (key == 'xifo' and
-                                              self.plays_kit_game())
-        if need and not self.dats.size():
+        if PRESETS[key]['files'] and not self.dats.size():
             return 'overlays', (f"{PRESETS[key]['name']} needs its own "
                                 'files: get them on this page first.')
         if not card or not Path(card).is_dir():
@@ -881,18 +883,19 @@ class App:  # pylint: disable=too-many-instance-attributes
     def command(self):
         key = self.provider.get()
         cmd = [sys.executable, '-u', HERE / 'setup_3ds.py',
-               '--provider', key, '--game', self.game.get().strip(),
+               '--provider', key,
                '--sd', self.card.get().strip(),
                '--server', self.server.get().strip(),
                '--version', self.version.get().strip(),
                '--loader', self.loader.get().strip(),
                '--zones', self.zones(),
                '--set', self.data_set.get().strip()]
-        dats = list(self.dats.get(0, 'end'))
-        for d in dats or ['']:
-            cmd += ['--dats', d]
-        if key == 'xifo' and self.kit.get().strip():
+        if key == 'xifo':
             cmd += ['--kit', self.kit.get().strip()]
+        else:
+            cmd += ['--game', self.game.get().strip()]
+            for d in list(self.dats.get(0, 'end')) or ['']:
+                cmd += ['--dats', d]
         for var, flag in ((self.offline, '--offline'),
                           (self.offline_fo, '--offline-fo'),
                           (self.redo, '--redo-data'),

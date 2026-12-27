@@ -1,8 +1,8 @@
 """A private server's own game files, for the 3DS builder.
 
-  py -3.12 tools/serverfiles3ds.py list <server> [--game G] [--kit K]
+  py -3.12 tools/serverfiles3ds.py list <server>
   py -3.12 tools/serverfiles3ds.py get <server> [--pack ID ...]
-      [--game G] [--kit K] [--out FOLDER] [--json]
+      [--out FOLDER] [--json]
   py -3.12 tools/serverfiles3ds.py get <server> --install DIR [--json]
 
 This works as the launcher's serverfiles.rs does, for the servers whose
@@ -12,18 +12,17 @@ files need no token:
   are needed to play there. Its interface and music are extra packs.
   Its HD textures and HD maps are left out: the 3DS's screen has no use
   for them.
-- xifo: Phoenix's Era-DATs, which XI: Forever Offline puts into the game.
-  The commit is the one the kit pins for the game's build
-  (client-patches/era_packs.json), read from --kit when given. The FO
-  launcher changes some of these files again (NPC numbers, key items,
-  item stacks). Only the kit has those changes: with the kit, the builder
-  uses its game folder instead (setup_3ds.py --kit).
 - horizon: nothing to fetch. HorizonXI's install keeps its overlays in
   polplugins/DATs.
 
+XI: Forever Offline is not here. Its kit puts the Era-DATs into the game
+folder and then changes many files again (its own items, menus, NPC
+numbers, item stacks), at every Play. Only the kit's game has all of
+that, so setup_3ds.py makes Forever Offline's set from it (--kit).
+
 --install takes the files from an install the player has instead:
-CatsEyeXI's or HorizonXI's (polplugins/DATs, without the HD folders), or
-XI: Forever Offline's kit (its Era-DATs folder). Nothing is copied.
+CatsEyeXI's or HorizonXI's (polplugins/DATs, without the HD folders).
+Nothing is copied.
 
 The packs go into <out>/<server>/<pack>, a folder of overlays: the game
 prefers them in name order, as XIPivot and the launcher do. Each file is
@@ -42,17 +41,15 @@ import hashlib
 import json
 import os
 import shutil
-import struct
 import sys
 import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'build', '3ds', 'overlays')
-SERVERS = ('cexi', 'xifo', 'horizon')
+SERVERS = ('cexi', 'horizon')
 WORKERS = 8
 RECORD = '.xioa-files.json'
 AGENT = 'xi-on-anything'
@@ -69,13 +66,6 @@ CEXI_PARTS = (
 
 # An install's overlays the 3DS has no use for: they are only bigger.
 NOT_3DS = ('ffxi-hd', 'ffxi-maps')
-
-ERA_REPO = 'phoenixffxi/Era-DATs'
-# The kit's pins when no kit is given, newest first: (the first game
-# build it is for, the commit).
-ERA_PINS = (((2026, 10, 26), '6241024e4cd21e51885f1073d8110725f7644ca2'),
-            ((0, 0, 0), '0c7677c0b81e1e08f198bada513dfa608121cea6'))
-ERA_MANIFEST = os.path.join('client-patches', 'era_packs.json')
 
 JSON_OUT = False
 
@@ -178,75 +168,6 @@ def cexi_packs(_):
     return packs
 
 
-# ---- XI: Forever Offline --------------------------------------------------
-
-def game_build(game):
-    """(year, month, day) FFXiMain.dll was built, from its PE time stamp,
-    as the kit reads it; None when unknown."""
-    try:
-        with open(os.path.join(game, 'FFXiMain.dll'), 'rb') as f:
-            head = f.read(4096)
-        pe = struct.unpack_from('<I', head, 0x3C)[0]
-        if head[pe:pe + 4] != b'PE\0\0':
-            return None
-        when = datetime.fromtimestamp(
-            struct.unpack_from('<I', head, pe + 8)[0], timezone.utc)
-        return (when.year, when.month, when.day)
-    except (OSError, ValueError, OverflowError, struct.error):
-        return None
-
-
-def era_commit(game, kit):
-    """The Era-DATs commit for the game, and the game version it names."""
-    pins = ERA_PINS
-    if kit:
-        try:
-            with open(os.path.join(kit, ERA_MANIFEST), encoding='utf-8') as f:
-                m = json.load(f)
-            pins = ((tuple(m['new']['from_build']), m['new']['commit']),
-                    ((0, 0, 0), m['old']['commit']))
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            raise Failure(f'No era list in the kit at {kit} ({e}).') from None
-    build = game_build(game) if game else None
-    for first, commit in pins:
-        if build is None or build >= first:
-            return commit, build
-    return pins[-1][1], build
-
-
-def blob_sha(data):
-    """git's hash of a file, as GitHub's tree lists it."""
-    return hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
-
-
-def xifo_packs(a):
-    commit, build = era_commit(a.game, a.kit)
-    when = '%d-%02d-%02d' % build if build else 'unknown'
-    note(f'Era-DATs at {commit[:10]} (game built {when})')
-    cache = os.path.join(a.out, 'xifo', f'.era-tree-{commit}.json')
-    try:
-        with open(cache, encoding='utf-8') as f:
-            tree = json.load(f)
-    except (OSError, ValueError):
-        tree = json.loads(get(f'https://api.github.com/repos/{ERA_REPO}/'
-                              f'git/trees/{commit}?recursive=1'))
-        if tree.get('truncated'):
-            raise Failure("GitHub's list of the Era-DATs is cut short.")
-        os.makedirs(os.path.dirname(cache), exist_ok=True)
-        with open(cache, 'w', encoding='utf-8') as f:
-            json.dump(tree, f)
-    p = Pack('era-dats', "Phoenix's Era-DATs", True, True)
-    for e in tree['tree']:
-        rel = e['path']
-        if e['type'] == 'blob' and safe(rel) and dat_file(rel):
-            url = (f'https://raw.githubusercontent.com/{ERA_REPO}/{commit}/'
-                   f'{url_path(rel)}')
-            p.files.append((url, rel, e['size'], ('blob', e['sha'])))
-    if not p.files:
-        raise Failure('The Era-DATs list has no game files in it.')
-    return [p]
-
-
 # ---- an install the player has -------------------------------------------
 
 def polplugins_dats(install):
@@ -270,15 +191,10 @@ def polplugins_dats(install):
     raise Failure(f'No polplugins/DATs folder in {install}.')
 
 
-def install_dats(server, install):
+def install_dats(install):
     """The overlays of an install, for the 3DS."""
     if not install or not os.path.isdir(install):
         raise Failure('Give the install\'s folder with --install.')
-    if server == 'xifo':
-        for d in (install, os.path.join(install, 'Era-DATs')):
-            if is_overlay(d):
-                return [d]
-        raise Failure(f'No Era-DATs in {install}.')
     found = [d for d in overlays(polplugins_dats(install))
              if os.path.basename(d).lower() not in NOT_3DS]
     if not found:
@@ -291,17 +207,8 @@ def is_game(folder):
             os.path.isdir(os.path.join(folder, 'ROM')))
 
 
-def install_game(server, install):
-    """The game an install plays, or None: XI: Forever Offline's from its
-    settings, the others' near their DATs."""
-    if server == 'xifo':
-        try:
-            with open(os.path.join(install, 'config.json'),
-                      encoding='utf-8') as f:
-                game = json.load(f).get('ffxi_client_dir') or ''
-        except (OSError, ValueError, AttributeError):
-            return None
-        return game if game and is_game(game) else None
+def install_game(install):
+    """The game near an install's DATs, or None."""
     here = os.path.abspath(install)
     for _ in range(4):
         if os.path.dirname(here) == here:
@@ -345,10 +252,7 @@ def overlays(folder):
 # ---- fetching -------------------------------------------------------------
 
 def matches(check, data):
-    kind, digest = check
-    if kind == 'sha1':
-        return hashlib.sha1(data).hexdigest().startswith(digest)
-    return blob_sha(data) == digest
+    return hashlib.sha1(data).hexdigest().startswith(check[1])
 
 
 def fetch_one(url, dest, size, check):
@@ -446,15 +350,15 @@ def show(pack, n, total, size):
 
 # ---- the whole ------------------------------------------------------------
 
-def packs_of(a):
-    return {'cexi': cexi_packs, 'xifo': xifo_packs}[a.server](a)
+def packs_of(_):
+    return cexi_packs(None)
 
 
 def do_list(a):
     if a.install or a.server == 'horizon':
         found = [{'id': os.path.basename(o), 'name': os.path.basename(o),
                   'required': True, 'default_on': True, 'installed': True,
-                  'path': o} for o in install_dats(a.server, a.install)]
+                  'path': o} for o in install_dats(a.install)]
         if JSON_OUT:
             emit(t='packs', server=a.server, folder=a.install, packs=found)
         else:
@@ -483,10 +387,10 @@ def do_list(a):
 
 def do_get(a):
     if a.install or a.server == 'horizon':
-        found = install_dats(a.server, a.install)
+        found = install_dats(a.install)
         for d in found:
             note(f'{d}: used where it is')
-        done(found, install_game(a.server, a.install))
+        done(found, install_game(a.install))
         return
     root = os.path.join(a.out, a.server)
     packs = packs_of(a)
@@ -528,13 +432,9 @@ def main():
     ap.add_argument('--pack', action='append',
                     help='a pack to fetch (default: the ones picked unless '
                     'left out); the needed ones always come')
-    ap.add_argument('--game', help='the FINAL FANTASY XI folder, for the '
-                    'Era-DATs of its version')
-    ap.add_argument('--kit', help="XI: Forever Offline's folder, for its "
-                    'pins')
     ap.add_argument('--install', help='an install of the server\'s own '
-                    "(CatsEyeXI's, HorizonXI's or XI: Forever Offline's "
-                    'kit) to take its files from instead')
+                    "(CatsEyeXI's or HorizonXI's) to take "
+                    'its files from instead')
     ap.add_argument('--out', default=OUT)
     ap.add_argument('--json', action='store_true',
                     help='JSON events a line, for the builder window')

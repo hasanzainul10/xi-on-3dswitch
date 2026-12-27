@@ -52,9 +52,9 @@ sends it over Wi-Fi.
 
 --kit fills in what an XI: Forever Offline kit already knows: its game
 folder, its server's client version, this PC's LAN address, and its
-title song (left out when this PC has no ffmpeg). When the main set
-was made from another game build, this game's data goes in set xifo.
-The card's profiles.txt gets a profile for the kit's server.
+title song (left out when this PC has no ffmpeg). When a main set
+exists, the kit's game's data goes in set xifo. The card's
+profiles.txt gets a profile for the kit's server.
 
 --provider names who runs the server, as the launcher's presets do:
 lsb (a private server), cexi (CatsEyeXI), xifo (XI: Forever
@@ -62,9 +62,10 @@ Offline, through --kit, the saved kit or its usual folder) or horizon
 (HorizonXI). It fills in the server, the versions and, when a main set
 exists, a set of the server's own. With no --dats it uses the folders
 saved for that server, or fetches the server's own files with
-tools/serverfiles3ds.py: CatsEyeXI's DATs, or the Era-DATs for a game
-that is not the kit's. HorizonXI's are in its install: give them with
---dats.
+tools/serverfiles3ds.py (CatsEyeXI's). HorizonXI's are in its install:
+give them with --dats. Forever Offline's set is made from the kit's
+game alone, which the kit has changed in place, and is made again when
+the kit changes that game.
 
 --json prints one JSON object a line instead of text, for a launcher:
   {"t": "step", "n": 2, "of": 7, "name": ...}
@@ -1102,16 +1103,6 @@ def zone_packs(game, a):
 
 # ---- the whole ------------------------------------------------------------
 
-def main_game_label():
-    """The game build the main set was made from, or None."""
-    try:
-        made = json.loads((MAIN / 'made.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return None
-    labels = [v.get('game') for v in made.values() if isinstance(v, dict)]
-    return labels[0] if labels else None
-
-
 # Who runs the server (--provider), as the launcher's presets: what it
 # fills in, the data set kept beside a main set, and serverfiles3ds.py's
 # name for its own files. Forever Offline's come from its kit.
@@ -1121,7 +1112,7 @@ PROVIDERS = {
     'cexi': {'server': 'server.catseyexi.com', 'version': '30251227_0',
              'loader': '2.0.0', 'set': 'cexi', 'files': 'cexi'},
     'xifo': {'server': None, 'version': xifo_kit.FALLBACK_VERSION,
-             'loader': xifo_kit.LOADER, 'set': 'xifo', 'files': 'xifo'},
+             'loader': xifo_kit.LOADER, 'set': 'xifo', 'files': None},
     'horizon': {'server': 'play.horizonxi.com', 'version': '30251227_0',
                 'loader': '2.0.0', 'set': 'horizon', 'files': 'horizon'},
 }
@@ -1145,20 +1136,12 @@ def from_provider(a, saved):
         a.set = p['set']
 
 
-def kit_game(kit):
-    try:
-        cfg, _, _ = xifo_kit.load_kit(kit)
-    except (OSError, ValueError):
-        return None
-    return cfg.get('ffxi_client_dir') or None
-
-
 def same_folder(one, two):
     return bool(one and two) and (os.path.normcase(os.path.normpath(one)) ==
                                   os.path.normcase(os.path.normpath(two)))
 
 
-def provider_dats(a, game, saved):
+def provider_dats(a, saved):
     """The server's own files when --dats gave none: the ones saved for
     the same server, else fetched by serverfiles3ds.py."""
     if saved.get('provider') == a.provider and saved.get('dats'):
@@ -1169,14 +1152,8 @@ def provider_dats(a, game, saved):
     if files == 'horizon':
         raise Failure("HorizonXI's own files are in its install: give its "
                       'polplugins/DATs folder with --dats.')
-    if files == 'xifo' and same_folder(kit_game(a.kit), game):
-        note("the kit's game has the Era-DATs already")
-        return []
     note(f"fetching {files}'s own files")
-    cmd = [sys.executable, '-u', HERE / 'serverfiles3ds.py', 'get', files,
-           '--game', game]
-    if a.kit:
-        cmd += ['--kit', a.kit]
+    cmd = [sys.executable, '-u', HERE / 'serverfiles3ds.py', 'get', files]
     run(cmd, show=True)
     return [os.path.join(serverfiles3ds.OUT, files)]
 
@@ -1188,7 +1165,20 @@ def from_kit(a):
     except (OSError, ValueError) as e:
         raise Failure(f'No XI: Forever Offline kit at {a.kit} ({e}).') \
             from None
-    a.game = a.game or cfg.get('ffxi_client_dir')
+    game = cfg.get('ffxi_client_dir')
+    if not game or not ss.is_game(game):
+        raise Failure(f"The kit's game folder ({game or 'none'}) has no "
+                      'FINAL FANTASY XI in it: fix ffxi_client_dir in its '
+                      'launcher.')
+    if a.game and not same_folder(a.game, game):
+        raise Failure("XI: Forever Offline's data comes from the kit's own "
+                      f'game ({game}), which the kit changes: leave out '
+                      '--game.')
+    if any(a.dats or []):
+        raise Failure("XI: Forever Offline's data comes from the kit's own "
+                      'game alone: leave out --dats.')
+    a.game = game
+    a.dats = []
     a.version = a.version or xifo_kit.client_version(cfg)
     a.loader = a.loader or xifo_kit.LOADER
     if not a.theme:
@@ -1199,14 +1189,8 @@ def from_kit(a):
             a.server = xifo_kit.lan_address()
         except OSError:
             a.server = '127.0.0.1'
-    if a.set or not a.game or not ss.is_game(a.game):
-        return
-    try:
-        label = ss.identify(a.game)
-    except ss.Failure:
-        return
-    main_label = main_game_label()
-    if main_label and main_label.split(' ')[0] != label:
+    # the kit's changes stay out of the main set the other servers use
+    if not a.set and any(MAIN.glob('*.pak')):
         a.set = 'xifo'
 
 
@@ -1334,7 +1318,7 @@ def main():
     if a.dats is not None:
         dats = a.dats
     elif a.provider:
-        dats = provider_dats(a, game, saved)
+        dats = provider_dats(a, saved)
     else:
         dats = saved.get('dats', [])
     a.dats = [os.path.normpath(d) for d in dats if d]
@@ -1385,8 +1369,10 @@ def main():
     step(4)
     note('The first time takes about an hour, most of it the models. After '
          'that only what changed is made again.')
-    convert_data(game, label + (f' +dats {dats_mark(a.overlays)}'
-                                if a.overlays else ''), a)
+    made = label + (f' +dats {dats_mark(a.overlays)}' if a.overlays else '')
+    if a.kit:
+        made += f' +kit {dats_mark([game])}'
+    convert_data(game, made, a)
     make_theme(a)
 
     step(5)

@@ -98,6 +98,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 import setup_switch as ss  # noqa: E402  pylint: disable=wrong-import-position
 import switch_toolchain  # noqa: E402  pylint: disable=wrong-import-position
+import serverfiles3ds  # noqa: E402  pylint: disable=wrong-import-position
 import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 import xifo_kit  # noqa: E402  pylint: disable=wrong-import-position
 
@@ -1080,7 +1081,7 @@ def zone_packs(game, a):
         note(f'{a.dump_windows} game windows open and move through the '
              'zones by themselves. Leave them be until this step ends.')
     run([sys.executable, '-u', HERE / 'zonedump3ds.py', '--game', game] +
-        [x for d in a.dats for x in ('--dats', d)] +
+        [x for d in a.overlays for x in ('--dats', d)] +
         ['--client', client, '--huffman', compress_dat().parent,
          '--zones', a.zones, '--out', DATA / 'zones',
          '--windows', str(a.dump_windows)] +
@@ -1133,8 +1134,9 @@ def main():
     ap.add_argument('--game', help='the FINAL FANTASY XI folder')
     ap.add_argument('--dats', action='append', metavar='FOLDER',
                     help="a server's own files, laid out like the game "
-                    "folder, as host64's --dats: the first given wins "
-                    '(--dats "" for none)')
+                    "folder, or a folder of them (serverfiles3ds.py's), as "
+                    "host64's --dats: the first wins (--dats \"\" for "
+                    'none)')
     ap.add_argument('--sd', help="the SD card's root folder")
     ap.add_argument('--server', help='the server the 3DS signs in to')
     ap.add_argument('--version', help='the client version the server wants '
@@ -1243,13 +1245,20 @@ def main():
     note(f'{game}: game version {label}')
     dats = a.dats if a.dats is not None else saved.get('dats', [])
     a.dats = [os.path.normpath(d) for d in dats if d]
+    a.overlays = []
     for d in a.dats:
-        if not os.path.isdir(d):
-            raise Failure(f'No folder at {d} (--dats).')
+        found = serverfiles3ds.overlays(d)
+        if not found:
+            raise Failure(f'No game files in {d} (--dats).')
+        a.overlays += found
+    if len(a.overlays) > 8:
+        raise Failure('host64 takes 8 folders of game files at most '
+                      f'(--dats gives {len(a.overlays)}).')
+    for d in a.overlays:
         note(f"the server's own files: {d}")
     # the converters' worker processes read it too
-    if a.dats:
-        os.environ[xifiles.DATS_ENV] = os.pathsep.join(a.dats)
+    if a.overlays:
+        os.environ[xifiles.DATS_ENV] = os.pathsep.join(a.overlays)
     else:
         os.environ.pop(xifiles.DATS_ENV, None)
     card = a.sd or saved.get('sd')
@@ -1281,8 +1290,8 @@ def main():
     step(4)
     note('The first time takes about an hour, most of it the models. After '
          'that only what changed is made again.')
-    convert_data(game, label + (f' +dats {dats_mark(a.dats)}' if a.dats
-                                else ''), a)
+    convert_data(game, label + (f' +dats {dats_mark(a.overlays)}'
+                                if a.overlays else ''), a)
     make_theme(a)
 
     step(5)

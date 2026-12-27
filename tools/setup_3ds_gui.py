@@ -43,31 +43,22 @@ ZONE_CHOICES = [
 PAGES = [('server', 'Server'), ('game', 'Game files'),
          ('overlays', 'Overlays'), ('card', 'Card and options'),
          ('summary', 'Summary')]
-# The servers the launcher knows (launcher/ui/main.js PRESETS), and ours.
-# 'files' names serverfiles3ds.py's server; 'set' is the data set kept
-# beside the main one when that exists.
-PRESETS = {
-    'lsb': {'name': 'Retail or a private server', 'server': '',
-            'version': '30251227_0', 'loader': '2.0.0', 'set': '',
-            'files': None,
-            'about': 'The game as it is. A private server gives its '
-                     'address, and its own DAT folder if it has one.'},
-    'cexi': {'name': 'CatsEyeXI', 'server': 'server.catseyexi.com',
-             'version': '30251227_0', 'loader': '2.0.0', 'set': 'cexi',
-             'files': 'cexi',
-             'about': 'Its own DATs come from its launcher\'s server '
-                      '(about 500 MB).'},
-    'xifo': {'name': 'XI: Forever Offline', 'server': '',
-             'version': xifo_kit.FALLBACK_VERSION,
-             'loader': xifo_kit.LOADER, 'set': 'xifo', 'files': 'xifo',
-             'about': 'The server on this PC. Its kit has the game it '
-                      'plays, Era-DATs included.'},
-    'horizon': {'name': 'HorizonXI', 'server': 'play.horizonxi.com',
-                'version': '30251227_0', 'loader': '2.0.0',
-                'set': 'horizon', 'files': 'horizon',
-                'about': 'Its DATs are in its own install '
-                         '(polplugins/DATs).'},
+# The servers the launcher knows (launcher/ui/main.js PRESETS), and ours,
+# with setup_3ds.py's defaults for each.
+ABOUT = {
+    'lsb': ('A private server',
+            'A LandSandBoat server: give its address, and its own DAT '
+            'folder if it has one. Retail needs PlayOnline, which the 3DS '
+            'cannot sign in to.'),
+    'cexi': ('CatsEyeXI', "Its own DATs come from its launcher's server "
+             '(about 500 MB), or from its install.'),
+    'xifo': ('XI: Forever Offline', 'The server on this PC. Its kit has '
+             'the game it plays, Era-DATs included.'),
+    'horizon': ('HorizonXI', 'Its DATs are in its own install '
+                '(polplugins/DATs).'),
 }
+PRESETS = {k: dict(s3.PROVIDERS[k], name=ABOUT[k][0], about=ABOUT[k][1])
+           for k in s3.PROVIDERS}
 
 
 def kit_settings(kit):

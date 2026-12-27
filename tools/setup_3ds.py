@@ -12,6 +12,8 @@ the window's answers.
                               [--macros] [--wayfinder] [--set <name>]
                               [--theme <song.mp3>] [--ffmpeg <ffmpeg.exe>]
                               [--kit <Forever Offline folder>] [--json]
+                              [--provider lsb|cexi|xifo|horizon]
+                              [--dats <folder>]...
                               [--jobs <N>]
                               [--check]
 
@@ -53,6 +55,16 @@ folder, its server's client version, this PC's LAN address, and its
 title song (left out when this PC has no ffmpeg). When the main set
 was made from another game build, this game's data goes in set xifo.
 The card's profiles.txt gets a profile for the kit's server.
+
+--provider names who runs the server, as the launcher's presets do:
+lsb (a private server), cexi (CatsEyeXI), xifo (XI: Forever
+Offline, through --kit, the saved kit or its usual folder) or horizon
+(HorizonXI). It fills in the server, the versions and, when a main set
+exists, a set of the server's own. With no --dats it uses the folders
+saved for that server, or fetches the server's own files with
+tools/serverfiles3ds.py: CatsEyeXI's DATs, or the Era-DATs for a game
+that is not the kit's. HorizonXI's are in its install: give them with
+--dats.
 
 --json prints one JSON object a line instead of text, for a launcher:
   {"t": "step", "n": 2, "of": 7, "name": ...}
@@ -112,7 +124,6 @@ MAIN = DATA = OUT / 'xinet'
 TOOLS = OUT / 'tools'
 LOG = OUT / 'setup.log'
 SAVED = OUT / 'setup.json'
-PROVIDERS = ('lsb', 'cexi', 'xifo', 'horizon')
 MADE = DATA / 'made.json'
 # Python modules, by the name pip installs them under. Pillow is for the
 # quest guides' crests and the macro library's icons, qrcode for the
@@ -1101,6 +1112,75 @@ def main_game_label():
     return labels[0] if labels else None
 
 
+# Who runs the server (--provider), as the launcher's presets: what it
+# fills in, the data set kept beside a main set, and serverfiles3ds.py's
+# name for its own files. Forever Offline's come from its kit.
+PROVIDERS = {
+    'lsb': {'server': '', 'version': '30251227_0', 'loader': '2.0.0',
+            'set': '', 'files': None},
+    'cexi': {'server': 'server.catseyexi.com', 'version': '30251227_0',
+             'loader': '2.0.0', 'set': 'cexi', 'files': 'cexi'},
+    'xifo': {'server': None, 'version': xifo_kit.FALLBACK_VERSION,
+             'loader': xifo_kit.LOADER, 'set': 'xifo', 'files': 'xifo'},
+    'horizon': {'server': 'play.horizonxi.com', 'version': '30251227_0',
+                'loader': '2.0.0', 'set': 'horizon', 'files': 'horizon'},
+}
+
+
+def from_provider(a, saved):
+    """Fills in what a left out from a.provider's defaults."""
+    if a.provider == 'xifo':
+        kit = a.kit or saved.get('kit') or xifo_kit.DEFAULT_KIT
+        if not os.path.isfile(os.path.join(kit, 'config.json')):
+            raise Failure('XI: Forever Offline needs its kit: give its '
+                          'folder with --kit.')
+        a.kit = kit
+        return
+    p = PROVIDERS[a.provider]
+    if a.server is None:
+        a.server = p['server']
+    a.version = a.version or p['version']
+    a.loader = a.loader or p['loader']
+    if a.set is None and any(MAIN.glob('*.pak')):
+        a.set = p['set']
+
+
+def kit_game(kit):
+    try:
+        cfg, _, _ = xifo_kit.load_kit(kit)
+    except (OSError, ValueError):
+        return None
+    return cfg.get('ffxi_client_dir') or None
+
+
+def same_folder(one, two):
+    return bool(one and two) and (os.path.normcase(os.path.normpath(one)) ==
+                                  os.path.normcase(os.path.normpath(two)))
+
+
+def provider_dats(a, game, saved):
+    """The server's own files when --dats gave none: the ones saved for
+    the same server, else fetched by serverfiles3ds.py."""
+    if saved.get('provider') == a.provider and saved.get('dats'):
+        return saved['dats']
+    files = PROVIDERS[a.provider]['files']
+    if files is None:
+        return []
+    if files == 'horizon':
+        raise Failure("HorizonXI's own files are in its install: give its "
+                      'polplugins/DATs folder with --dats.')
+    if files == 'xifo' and same_folder(kit_game(a.kit), game):
+        note("the kit's game has the Era-DATs already")
+        return []
+    note(f"fetching {files}'s own files")
+    cmd = [sys.executable, '-u', HERE / 'serverfiles3ds.py', 'get', files,
+           '--game', game]
+    if a.kit:
+        cmd += ['--kit', a.kit]
+    run(cmd, show=True)
+    return [os.path.join(serverfiles3ds.OUT, files)]
+
+
 def from_kit(a):
     """Fills in what a left out from the kit at a.kit."""
     try:
@@ -1172,7 +1252,7 @@ def main():
     ap.add_argument('--wayfinder', action='store_true',
                     help="the Wayfinder's routes and Find's places, from "
                     "LandSandBoat's files")
-    ap.add_argument('--set', default='', metavar='NAME',
+    ap.add_argument('--set', metavar='NAME',
                     help="another game build's data, kept beside the main "
                     'set and named in the profile for --server')
     ap.add_argument('--theme', metavar='SONG',
@@ -1188,23 +1268,27 @@ def main():
     ap.add_argument('--kit', metavar='FOLDER',
                     help='an XI: Forever Offline kit, for its game, '
                     'server, version and song')
-    ap.add_argument('--provider', choices=PROVIDERS,
-                    help='who runs the server, as the window picked it '
-                    '(lsb, cexi, xifo or horizon); kept for next time')
+    ap.add_argument('--provider', choices=list(PROVIDERS),
+                    help="who runs the server: fills in its address, "
+                    'versions and set, and fetches its own files when '
+                    '--dats gives none; kept for next time')
     ap.add_argument('--json', action='store_true',
                     help='JSON events a line, for a launcher')
     a = ap.parse_args()
     global DATA, MADE, JSON_OUT  # pylint: disable=global-statement
     JSON_OUT = a.json
+    saved = load_saved()
+    if a.provider:
+        from_provider(a, saved)
     if a.kit:
         from_kit(a)
+    a.set = a.set or ''
     if a.set:
         if not re.fullmatch(r'[a-z0-9_-]{1,15}', a.set):
             raise Failure('A set\'s name is up to 15 small letters, '
                           'digits, "-" or "_".')
         DATA = OUT / 'sets' / a.set / 'xinet'
         MADE = DATA / 'made.json'
-    saved = load_saved()
     a.zones = (a.zones or saved.get('zones') or 'missing').strip()
     a.version = a.version or saved.get('version') or '30251227_0'
     a.loader = a.loader or saved.get('loader') or '2.0.0'
@@ -1247,7 +1331,12 @@ def main():
     except ss.Failure as e:
         raise Failure(str(e)) from None
     note(f'{game}: game version {label}')
-    dats = a.dats if a.dats is not None else saved.get('dats', [])
+    if a.dats is not None:
+        dats = a.dats
+    elif a.provider:
+        dats = provider_dats(a, game, saved)
+    else:
+        dats = saved.get('dats', [])
     a.dats = [os.path.normpath(d) for d in dats if d]
     a.overlays = []
     for d in a.dats:

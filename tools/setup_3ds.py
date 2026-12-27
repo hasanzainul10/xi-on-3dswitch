@@ -420,6 +420,12 @@ def put_offline_card(root, server):
             while (aside := save_file.with_name(f'xi.sqlite.old{n}')).exists():
                 n += 1
             save_file.replace(aside)
+            # SQLite would replay an old journal into the new empty save,
+            # so each one goes with its save, under the name it opens by.
+            for tail in ('-wal', '-shm'):
+                journal = save_file.with_name(save_file.name + tail)
+                if journal.exists():
+                    journal.replace(aside.with_name(aside.name + tail))
             note('the offline save is of an older server: moved to '
                  f'{server.folder}/{aside.name}, and a new one starts')
         for entry in z.infolist():

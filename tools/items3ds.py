@@ -172,8 +172,9 @@ def items(files):
     found, gear, descs, one, many = {}, {}, {}, {}, {}
     for item, where in records(files):
         name = name_of(item)
-        # an unused number's name is a dot
-        if not name or name == '.':
+        # an unused number's name is a dot, and CatsEyeXI's unused
+        # custom ones have a control character in theirs
+        if not name or name == '.' or min(name) < ' ':
             continue
         key = struct.unpack_from('<I', item, 0)[0] & 0xffff
         found[key] = name

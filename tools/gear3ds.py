@@ -780,7 +780,11 @@ def _one(job):
         skel = skeleton_of(read(files.path(client.race_files[race])))
         ident = list(char3ds.IDENT)
         _WORK['rest'][race] = xidat.pose(skel, [], 0, ident, 'motion*rest')
-    blob = piece(read(src), _WORK['rest'][race])
+    try:
+        blob = piece(read(src), _WORK['rest'][race])
+    except struct.error:
+        # a server's own file whose draw list runs past its end
+        return number, 'cut short', 0
     if blob is None:
         return number, 'no mesh', 0
     os.makedirs(os.path.dirname(path), exist_ok=True)

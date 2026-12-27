@@ -15,6 +15,9 @@ in generated/FFXiMain.unpacked.dll, so a new build needs no addresses:
 
 - The gear groups (host/cexi.c): for each race and slot, six groups of
   {first file, models}. A model number is counted off group by group.
+  When an overlay's VTABLE.DAT reaches past the expanded gear files
+  (CatsEyeXI's), the last group of each race's head to sub holds the
+  rest of 4096 models, as host64's --cexi gives them.
 - The race files, one 16-bit file number a race. That file holds the
   skeleton and the motions every character of the race plays. The next
   four hold more motion layers: idl1 and the like in the next two, idl2
@@ -56,12 +59,26 @@ GEAR_SIG = struct.pack('<4I', 7112, 256, 63323, 48)
 RACE_SIG = struct.pack('<9H', 7072, 7072, 10248, 13424, 16600, 19776,
                        19776, 23176, 26352)
 DATS_ENV = 'XI_DATS'
+# the expanded gear files: race 0's face first, then 4096 a race and slot
+GEAR_FIRST, GEAR_MOST = 128240, 4096
 ROMS = 13
 
 
 def overlays():
     """The overlay folders XI_DATS names, first first."""
     return [d for d in os.environ.get(DATS_ENV, '').split(os.pathsep) if d]
+
+
+def expanded(dats=None):
+    """Whether an overlay's file table reaches past the expanded gear
+    files. dats: the overlays, or None for XI_DATS's."""
+    files = GEAR_FIRST + RACES * len(SLOTS) * GEAR_MOST
+    for folder in overlays() if dats is None else dats:
+        path = os.path.join(folder, 'VTABLE.DAT')
+        # a byte a file
+        if os.path.isfile(path) and os.path.getsize(path) >= files:
+            return True
+    return False
 
 
 def find(game, rel, dats=None):
@@ -130,10 +147,28 @@ class Client:
                        for g in range(GROUPS)]
                       for slot in range(len(SLOTS))]
                      for row in range(BODIES)]
+        if expanded():
+            self.widen()
         at = one(data, RACE_SIG, 'race files')
         files = struct.unpack_from(f'<{max(CHILDREN) + 1}H', data, at)
         self.race_files = files[:RACES + 1] + tuple(files[r]
                                                      for r in CHILDREN)
+
+    def widen(self):
+        """The expanded gear groups, as host/cexi.c's setup_gear makes
+        them, or the groups as they are if any differs from retail's."""
+        want = {}
+        for race in range(RACES):
+            for slot in range(SLOTS.index('head'), SLOTS.index('sub') + 1):
+                groups = self.gear[race][slot]
+                retail = 608 if slot < SLOTS.index('main') else 1196
+                if sum(c for _, c in groups[:-1]) != retail or \
+                        groups[-1][1] != 64:
+                    return
+                first = GEAR_FIRST + (race * len(SLOTS) + slot) * GEAR_MOST
+                want[race, slot] = (first + retail, GEAR_MOST - retail)
+        for (race, slot), last in want.items():
+            self.gear[race][slot][-1] = last
 
     def gear_file(self, race, slot, model):
         """The file of a race's model in a slot (race from 1), or None."""

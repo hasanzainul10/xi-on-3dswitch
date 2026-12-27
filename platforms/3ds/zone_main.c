@@ -13313,6 +13313,8 @@ enum {
 	MAIN_XQR, /* the invite, as a QR code */
 	MAIN_XGSETS, /* a mate's Gambits: its Rule Sets */
 	MAIN_XGRULES, /* one Rule Set's rules, in their order */
+	MAIN_XGEDIT, /* one rule: its target, conditions and action */
+	MAIN_XGPICK, /* a list to pick one of the rule's parts from */
 	MAIN_XTEXT, /* one topic's lines */
 	/* Chronicle's pages last: they are told apart by >= MAIN_CHR_HOME */
 	MAIN_CHR_HOME, /* Chronicle's: a tab's areas, what is under way */
@@ -18322,29 +18324,38 @@ static u64 g_help_until;
 static char g_help_title[32];
 static int g_xt_back = MAIN_XHELP; /* where B goes from the text page */
 
+/*
+ * The mate and squad pages' rows. The _H rows are grey headings that the
+ * cursor steps over.
+ */
 enum {
 	XM_CALL,
 	XM_GAMBITS,
+	XM_H_FIGHT,
 	XM_PROLE,
 	XM_RANGE,
 	XM_AA,
 	XM_REST,
+	XM_H_JOB,
 	XM_JOB,
 	XM_SUB,
+	XM_H_GEAR,
 	XM_GEAR,
 	XM_EQUIP,
 	XM_UNEQUIP,
 	XM_LOCK,
 	XM_ROWS
 };
+/* after the mates */
 enum {
+	XS_H_ORDERS,
 	XS_CALL,
 	XS_DISMISS,
 	XS_GIVE,
-	XS_AUTO,
+	XS_H_SETTINGS,
 	XS_FOLLOW,
 	XS_ENGAGE,
-	XS_REFRESH,
+	XS_AUTO,
 	XS_ROWS
 };
 /* the fight settings' words, as the !squad commands take them */
@@ -18360,7 +18371,14 @@ static const char *const g_proles[] = { "By job", "Tank",   "Melee",
  * sent from it: -1 until then. Rest in fights is off or 10% to 90% MP.
  */
 static int g_xm_range = -1, g_xm_aa = -1, g_xm_rest = -1;
-static int g_xs_follow = -1, g_xs_engage = -1;
+static int g_xs_follow = -1, g_xs_engage = -1, g_xs_auto = -1;
+/*
+ * A value changed with Left/Right goes out once the presses stop for
+ * XV_SETTLE_MS: its page and row, or 0 for none
+ */
+#define XV_SETTLE_MS 800
+static int g_xv_page, g_xv_row;
+static u64 g_xv_at;
 #define XQ_LINES 8
 #define XQ_GAP_MS 1000
 static char g_xq[XQ_LINES][128];
@@ -18421,6 +18439,9 @@ static void xq_ask(const char *title, int back, const char *fmt, ...)
 }
 
 static void gs_save_tick(void);
+static void pk_fill(void);
+static void xifo_off_heading(void);
+static void xv_flush(void);
 
 /* each frame: the next command, when the last went a moment ago */
 static void xifo_tick(void)
@@ -18428,6 +18449,8 @@ static void xifo_tick(void)
 	const char *line;
 	int ask;
 
+	if (g_xv_page && osGetTime() - g_xv_at >= XV_SETTLE_MS)
+		xv_flush();
 	gs_save_tick();
 	if (g_xq_first == g_xq_end || osGetTime() - g_xq_sent < XQ_GAP_MS)
 		return;
@@ -18526,8 +18549,10 @@ static int help_line(const struct xi_chat *c)
  * requests (gambits_squad.lua). Each answer comes as a line in our own
  * name, GSQ|<request>|<kind>|..., and only answers to our own requests
  * are read. A rule is one line of comma fields, "on,TARGET,COND,ARG,
- * COND2,ARG2,kind,NAME,...". The 3DS only turns rules on and off and
- * changes their order, so it sends each rule back as it came.
+ * COND2,ARG2,kind,NAME,...". The 3DS writes rules in this short form,
+ * from lists the server gives for the mate (its catalog). A rule in a
+ * longer form keeps its other fields, and the 3DS only moves it and
+ * turns it on and off.
  */
 #define GS_SETS 48
 #define GS_RULES 48
@@ -18548,6 +18573,7 @@ static char g_gr_job[4], g_gr_flags[8], g_gr_rev[16], g_gr_name[25];
 static char g_gs_said[64];
 /* the requests whose answers are awaited, by their numbers */
 static int g_gsq_seq, g_gsq_mates, g_gsq_list, g_gsq_get, g_gsq_role;
+static int g_gsq_cat, g_gsq_wsl;
 static char g_gs_save[GS_CHUNKS * GS_CHUNK + 1];
 static int g_gs_token, g_gs_sent, g_gs_parts;
 
@@ -18585,6 +18611,89 @@ static void gs_ask_set(int num)
 	g_gsq_get = gsq_next();
 	xq_send("!gsq get %d %d", g_gsq_get, num);
 	snprintf(g_gs_said, sizeof(g_gs_said), "Reading the set...");
+}
+
+/*
+ * The catalog of the open mate, entries as the server sends them: a kind
+ * letter, then "NAME" or "NAME:..." (a condition's argument, an ability's
+ * level). Kind w is its weapon skills, from another request.
+ */
+#define GC_BYTES 8192
+#define GC_ITEMS 640
+static char g_gc[GC_BYTES];
+static u16 g_gc_at[GC_ITEMS];
+static char g_gc_kind[GC_ITEMS];
+static int g_ngc, g_gc_used, g_gc_slot = -1, g_gc_ws = -1;
+
+static void gs_ask_catalog(void)
+{
+	if (g_gc_slot == g_pmate.slot)
+		return;
+	g_ngc = g_gc_used = 0;
+	g_gc_slot = g_pmate.slot;
+	g_gc_ws = -1;
+	g_gsq_cat = ++g_gsq_seq;
+	xq_send("!gsq catm %d %d j", g_gsq_cat, g_pmate.slot);
+}
+
+/* the weapon skills a mate can use depend on what it holds when out */
+static void gs_ask_ws(void)
+{
+	if (g_gc_ws == g_pmate.slot || !g_pmate.out)
+		return;
+	g_gc_ws = g_pmate.slot;
+	g_gsq_wsl = ++g_gsq_seq;
+	xq_send("!gsq wsl %d %d", g_gsq_wsl, g_pmate.slot);
+}
+
+static void gc_add(char kind, const char *entry)
+{
+	size_t len = strlen(entry) + 1;
+
+	if (g_ngc >= GC_ITEMS || g_gc_used + len > sizeof(g_gc) || !entry[0])
+		return;
+	g_gc_kind[g_ngc] = kind;
+	g_gc_at[g_ngc++] = (u16)g_gc_used;
+	memcpy(g_gc + g_gc_used, entry, len);
+	g_gc_used += (int)len;
+}
+
+static const char *gc_entry(int k)
+{
+	return g_gc + g_gc_at[k];
+}
+
+/*
+ * A line of entries split by ','. A weapon skill comes as "<id>:<name>",
+ * and the rule takes the name.
+ */
+static void gc_line(char kind, char *list)
+{
+	char *p = list, *next;
+
+	for (; p; p = next) {
+		next = strchr(p, ',');
+		if (next)
+			*next++ = 0;
+		if (kind == 'w' && strchr(p, ':'))
+			p = strchr(p, ':') + 1;
+		gc_add(kind, p);
+	}
+}
+
+/* the catalog entry of kind for name, or NULL */
+static const char *gc_find(char kind, const char *name)
+{
+	size_t len = strlen(name);
+
+	for (int k = 0; k < g_ngc; ++k) {
+		const char *e = gc_entry(k);
+
+		if (g_gc_kind[k] == kind && !strncmp(e, name, len) &&
+		    (e[len] == ':' || !e[len]))
+			return e;
+	}
+	return NULL;
 }
 
 static const char *gs_set_name(int num)
@@ -18693,10 +18802,17 @@ static void gsq_line(const char *text)
 		gs_saved(f, n);
 	} else if (!strcmp(f[1], "err") && n >= 4 &&
 		   (id == g_gsq_mates || id == g_gsq_list || id == g_gsq_get ||
-		    id == g_gsq_role || id == g_gs_token)) {
+		    id == g_gsq_role || id == g_gs_token || id == g_gsq_cat ||
+		    id == g_gsq_wsl)) {
 		if (id == g_gs_token)
 			g_gs_parts = 0;
+		if (id == g_gsq_cat)
+			g_gc_slot = -1;
 		snprintf(g_gs_said, sizeof(g_gs_said), "%s", f[3]);
+	} else if (id == g_gsq_cat && !strcmp(f[1], "cat") && n >= 5) {
+		gc_line(f[3][0], f[4]);
+	} else if (id == g_gsq_wsl && !strcmp(f[1], "wsl") && n >= 3) {
+		gc_line('w', f[2]);
 	} else if (id == g_gsq_mates && !strcmp(f[1], "mate")) {
 		gs_mate_line(f, n);
 	} else if (id == g_gsq_list && !strcmp(f[1], "set")) {
@@ -18716,7 +18832,16 @@ static void gsq_line(const char *text)
 		g_pmate.prole = atoi(f[6]);
 	} else if (id == g_gsq_get && !strcmp(f[1], "end")) {
 		g_gs_said[0] = 0;
+	} else if (id == g_gsq_wsl && !strcmp(f[1], "end") && n >= 4 &&
+		   !atoi(f[3])) {
+		/* ask again next time: a level up may bring the first one */
+		g_gc_ws = -1;
+		snprintf(g_gs_said, sizeof(g_gs_said),
+			 "%s has no weapon skills yet.", g_pmate.name);
 	}
+	/* an open list of the catalog's entries takes what came */
+	if (g_main == MAIN_XGPICK && (id == g_gsq_cat || id == g_gsq_wsl))
+		pk_fill();
 	if (xifo_page(g_main))
 		show_main();
 }
@@ -18784,8 +18909,11 @@ static int panel_line(const char *text)
 		g_camp_rest = atoi(f[2]);
 	else if (!strcmp(f[0], "auto") && n >= 2)
 		g_auto_equip = atoi(f[1]);
+	if (!strcmp(f[0], "auto"))
+		g_xs_auto = -1;
 	if (g_main == MAIN_XMATE)
 		xmate_again();
+	xifo_off_heading();
 	if (xifo_page(g_main))
 		show_main();
 	return 1;
@@ -19058,33 +19186,51 @@ static void xtext_row(int k, struct row *r)
 	snprintf(r->left, sizeof(r->left), "%s", g_xt[k]);
 }
 
+/* a grey heading of the mate and squad pages, which the cursor skips */
+#define XH_COLOUR 0x8CB4E8FFu
+
+static int xifo_heading(int k)
+{
+	if (g_main == MAIN_XSQUAD)
+		return k - g_npm == XS_H_ORDERS || k - g_npm == XS_H_SETTINGS;
+	if (g_main == MAIN_XMATE)
+		return k == XM_H_FIGHT || k == XM_H_JOB || k == XM_H_GEAR;
+	return 0;
+}
+
+/* "< value >": Left/Right change it */
+static void xv_value(struct row *r, const char *value)
+{
+	snprintf(r->right, sizeof(r->right), "< %.24s >", value);
+}
+
 static void xsquad_row(int k, struct row *r)
 {
-	static const char *const more[] = { "Call all",	    "Dismiss all",
-					    "Give an item", "Auto-equip",
-					    "Follow",	    "Join fights",
-					    "Refresh" };
+	static const char *const more[] = {
+		"Orders",	  "  Call all",	    "  Dismiss all",
+		"  Give an item", "Squad settings", "  Follow",
+		"  Join fights",  "  Auto-equip",
+	};
 	const struct mate *m = &g_pm[k];
+	int auto_on = g_xs_auto < 0 ? g_auto_equip : g_xs_auto;
 
 	if (k >= g_npm) {
 		snprintf(r->left, sizeof(r->left), "%s", more[k - g_npm]);
+		r->colour = xifo_heading(k) ? XH_COLOUR : UI_WHITE;
 		if (k - g_npm == XS_AUTO)
-			snprintf(r->right, sizeof(r->right), "%s",
-				 g_auto_equip ? "On" : "Off");
+			xv_value(r, auto_on ? "On" : "Off");
 		else if (k - g_npm == XS_FOLLOW)
-			snprintf(r->right, sizeof(r->right), "%s",
-				 g_xs_follow < 0 ? "-" :
-						   g_xs_follows[g_xs_follow]);
+			xv_value(r, g_xs_follow < 0 ?
+					    "-" :
+					    g_xs_follows[g_xs_follow]);
 		else if (k - g_npm == XS_ENGAGE)
-			snprintf(r->right, sizeof(r->right), "%s",
-				 g_xs_engage < 0 ? "-" :
-				 g_xs_engage	 ? "When you engage" :
-						   "After your swing");
-		r->colour = UI_GREY;
+			xv_value(r, g_xs_engage < 0 ? "-" :
+				    g_xs_engage	    ? "When you engage" :
+						      "After your swing");
 		return;
 	}
-	snprintf(r->left, sizeof(r->left), "%s%s", m->name,
-		 m->out ? "  (out)" : "");
+	r->job = (u8)(m->mjob + 1);
+	snprintf(r->left, sizeof(r->left), "%s", m->name);
 	if (m->sub)
 		snprintf(r->right, sizeof(r->right), "%s%d/%s%d",
 			 job_name((u8)m->mjob), m->level, job_name((u8)m->sub),
@@ -19092,7 +19238,7 @@ static void xsquad_row(int k, struct row *r)
 	else
 		snprintf(r->right, sizeof(r->right), "%s%d",
 			 job_name((u8)m->mjob), m->level);
-	r->colour = m->out ? UI_WHITE : UI_GREY;
+	r->colour = m->out ? UI_GOLD : UI_GREY;
 }
 
 static void xmate_row(int k, struct row *r)
@@ -19100,20 +19246,26 @@ static void xmate_row(int k, struct row *r)
 	static const char *const what[] = {
 		"",
 		"Gambits",
-		"Party role",
-		"Distance",
-		"Auto-attack",
-		"Rest in fights",
-		"Main job",
-		"Support job",
-		"Gear worn",
-		"Equip an item",
-		"Take all gear off",
-		"Gear lock",
+		"Fight",
+		"  Party role",
+		"  Distance",
+		"  Auto-attack",
+		"  Rest in fights",
+		"Job",
+		"  Main job",
+		"  Support job",
+		"Gear",
+		"  Gear worn",
+		"  Equip an item",
+		"  Take all gear off",
+		"  Gear lock",
 	};
 	const struct mate *m = &g_pmate;
+	char rest[24];
 
 	snprintf(r->left, sizeof(r->left), "%s", what[k]);
+	if (xifo_heading(k))
+		r->colour = XH_COLOUR;
 	switch (k) {
 	case XM_CALL:
 		snprintf(r->left, sizeof(r->left), "%s",
@@ -19121,44 +19273,34 @@ static void xmate_row(int k, struct row *r)
 		r->colour = UI_GOLD;
 		break;
 	case XM_GAMBITS:
-		snprintf(r->right, sizeof(r->right), "%s",
+		snprintf(r->right, sizeof(r->right), "%s >",
 			 m->set > 0 ? gs_set_name(m->set) : "Job rules");
 		r->colour = UI_GOLD;
 		break;
 	case XM_PROLE:
-		snprintf(r->right, sizeof(r->right), "%s",
+		xv_value(r,
 			 m->prole >= 0 && m->prole < (int)ARRAY_SIZE(g_proles) ?
 				 g_proles[m->prole] :
 				 "Several");
 		break;
 	case XM_RANGE:
-		snprintf(r->right, sizeof(r->right), "%s",
-			 g_xm_range < 0 ? "-" : g_xm_ranges[g_xm_range]);
+		xv_value(r, g_xm_range < 0 ? "-" : g_xm_ranges[g_xm_range]);
 		break;
 	case XM_AA:
-		snprintf(r->right, sizeof(r->right), "%s",
-			 g_xm_aa < 0 ? "-" : g_xm_aas[g_xm_aa]);
+		xv_value(r, g_xm_aa < 0 ? "-" : g_xm_aas[g_xm_aa]);
 		break;
 	case XM_REST:
-		if (g_xm_rest < 0)
-			snprintf(r->right, sizeof(r->right), "-");
-		else if (g_xm_rest == 0)
-			snprintf(r->right, sizeof(r->right), "Off");
-		else
-			snprintf(r->right, sizeof(r->right), "MP below %d%%",
-				 g_xm_rest * 10);
+		snprintf(rest, sizeof(rest), "MP below %d%%", g_xm_rest * 10);
+		xv_value(r, g_xm_rest < 0 ? "-" : g_xm_rest ? rest : "Off");
 		break;
 	case XM_JOB:
-		snprintf(r->right, sizeof(r->right), "%s",
-			 job_name((u8)m->mjob));
+		xv_value(r, job_name((u8)m->mjob));
 		break;
 	case XM_SUB:
-		snprintf(r->right, sizeof(r->right), "%s",
-			 m->sjob ? job_name((u8)m->sjob) : "None");
+		xv_value(r, m->sjob ? job_name((u8)m->sjob) : "None");
 		break;
 	case XM_LOCK:
-		snprintf(r->right, sizeof(r->right), "%s",
-			 g_xm_lock ? "Lock all" : "Unlock all");
+		xv_value(r, g_xm_lock ? "Lock all" : "Unlock all");
 		break;
 	default:
 		break;
@@ -19327,10 +19469,10 @@ static void gs_rule_text(const char *rule, struct row *r)
 	snprintf(r->right, sizeof(r->right), "%s%s", kind, what);
 }
 
-/* row 0 is the job's own rules, then the sets made for this job */
+/* row 0 is the job's own rules, then the sets made for this job, then new */
 static int xgsets_rows(void)
 {
-	return 1 + g_ngs + (g_gs_said[0] ? 1 : 0);
+	return 2 + g_ngs + (g_gs_said[0] ? 1 : 0);
 }
 
 static void xgsets_row(int k, struct row *r)
@@ -19338,6 +19480,11 @@ static void xgsets_row(int k, struct row *r)
 	const struct gs_set *s = &g_gs[k - 1];
 	int on = k ? g_pmate.set == s->num : g_pmate.set <= 0;
 
+	if (k == g_ngs + 1) {
+		snprintf(r->left, sizeof(r->left), "+ New gambit set");
+		r->colour = UI_GOLD;
+		return;
+	}
 	if (k > g_ngs) {
 		snprintf(r->left, sizeof(r->left), "%s", g_gs_said);
 		r->colour = UI_GREY;
@@ -19358,40 +19505,43 @@ static void xgsets_row(int k, struct row *r)
 	r->colour = on ? UI_GOLD : UI_WHITE;
 }
 
-/* the rules, then: use this set, save it */
-enum { XG_USE, XG_SAVE, XG_ROWS };
+/* the rules, then: add one, use this set, save it */
+#define GS_MAX 32 /* the rules a set may hold (squad_editor.lua MAX_RULES) */
+#define RULE_ON 0x3C9A50FFu
+#define RULE_OFF 0x404050FFu
+enum { XG_ADD, XG_USE, XG_SAVE, XG_ROWS };
 
 static int xgrules_rows(void)
 {
 	return g_ngr + XG_ROWS + (g_gs_said[0] ? 1 : 0);
 }
 
+/* a rule's row: its number lit green when it is on, as in FFXII */
 static void xgrules_row(int k, struct row *r)
 {
 	if (k < g_ngr) {
-		char *at = r->left;
-		size_t size = sizeof(r->left);
-		int n = snprintf(at, size, "%d ", k + 1);
-
-		if (g_gr[k][0] == '?') {
-			snprintf(at + n, size - (size_t)n,
+		snprintf(r->tag, sizeof(r->tag), "%d", (k + 1) % 100);
+		r->tag_colour = g_gr[k][0] == '1' ? RULE_ON : RULE_OFF;
+		if (g_gr[k][0] == '?')
+			snprintf(r->left, sizeof(r->left),
 				 "(a rule only the PC shows)");
-		} else {
-			struct row rule = { 0 };
-
-			gs_rule_text(g_gr[k], &rule);
-			snprintf(at + n, size - (size_t)n, "%.56s", rule.left);
-			snprintf(r->right, sizeof(r->right), "%s", rule.right);
-		}
+		else
+			gs_rule_text(g_gr[k], r);
 		r->colour = k == g_gr_held    ? UI_GOLD :
 			    g_gr[k][0] == '1' ? UI_WHITE :
 						UI_GREY;
 		return;
 	}
 	switch (k - g_ngr) {
+	case XG_ADD:
+		snprintf(r->left, sizeof(r->left), "+ Add a gambit");
+		if (g_ngr >= GS_MAX)
+			snprintf(r->right, sizeof(r->right), "full");
+		r->colour = UI_GOLD;
+		break;
 	case XG_USE:
 		snprintf(r->left, sizeof(r->left), "Use for %s", g_pmate.name);
-		if (g_pmate.set == g_gr_num)
+		if (g_gr_num && g_pmate.set == g_gr_num)
 			snprintf(r->right, sizeof(r->right), "in use");
 		r->colour = UI_GOLD;
 		break;
@@ -19413,6 +19563,342 @@ static void xgrules_row(int k, struct row *r)
 	}
 }
 
+/*
+ * The rule open in the editor, field by field, and the fields after its
+ * action as they came (",RETRY,LEVEL,ID"). A rule with more fields than
+ * the short form has is only shown.
+ */
+enum { GF_ON, GF_TARGET, GF_C1, GF_A1, GF_C2, GF_A2, GF_KIND, GF_NAME, GF_N };
+enum { GE_TARGET, GE_IF, GE_AND, GE_DO, GE_WHAT, GE_DONE, GE_DELETE, GE_ROWS };
+static char g_ge[GF_N][40];
+static char g_ge_rest[GS_RULE];
+static int g_ge_index, g_ge_long;
+static int g_ge_chain; /* a new rule: each pick opens the next list */
+/* the actions offered; s, f, j and w name what they use */
+static const char *const g_ge_kinds[][2] = {
+	{ "s", "Spell" },	  { "f", "Best of a family" },
+	{ "j", "Ability" },	  { "w", "Weapon skill" },
+	{ "r", "Ranged attack" }, { "n", "Best nuke" },
+	{ "b", "Magic burst" },
+};
+/* squad_editor.lua COMMON_EFFECTS, and the warrior's own */
+static const char *const g_ge_effects[] = {
+	"PROTECT", "SHELL",	 "REGEN",     "HASTE",	 "STONESKIN",
+	"BLINK",   "COPY_IMAGE", "AQUAVEIL",  "REFRESH", "RERAISE",
+	"POISON",  "PARALYSIS",	 "BLINDNESS", "SILENCE", "PETRIFICATION",
+	"DISEASE", "PLAGUE",	 "CURSE_I",   "SLEEP_I", "SLOW",
+	"WEIGHT",  "BIND",	 "BIO",	      "DIA",	 "DOOM",
+	"BERSERK", "AGGRESSOR",	 "DEFENDER",  "WARCRY",	 "PHALANX",
+};
+
+static int ge_named(const char *kind)
+{
+	return kind[0] && strchr("sfjw", kind[0]);
+}
+
+static void ge_open(int index)
+{
+	char text[GS_RULE], *p = text, *next;
+	int n = 0, fields = GF_N;
+
+	memset(g_ge, 0, sizeof(g_ge));
+	g_ge_rest[0] = 0;
+	g_ge_index = index;
+	g_ge_long = 0;
+	if (index >= g_ngr) {
+		snprintf(g_ge[GF_ON], sizeof(g_ge[0]), "1");
+		snprintf(g_ge[GF_TARGET], sizeof(g_ge[0]), "SELF");
+		snprintf(g_ge[GF_C1], sizeof(g_ge[0]), "ALWAYS");
+		snprintf(g_ge_rest, sizeof(g_ge_rest), ",");
+		return;
+	}
+	snprintf(text, sizeof(text), "%s", g_gr[index]);
+	for (; p && n < GF_N; ++n, p = next) {
+		next = strchr(p, ',');
+		if (next)
+			*next++ = 0;
+		if (strlen(p) >= sizeof(g_ge[0]))
+			g_ge_long = 1;
+		snprintf(g_ge[n], sizeof(g_ge[0]), "%s", p);
+	}
+	if (p)
+		snprintf(g_ge_rest, sizeof(g_ge_rest), ",%s", p);
+	for (const char *c = g_ge_rest; *c; ++c)
+		fields += *c == ',';
+	if (n < GF_N || fields > 11)
+		g_ge_long = 1;
+}
+
+static void ge_rule(char *out, size_t size)
+{
+	snprintf(out, size, "%s,%s,%s,%s,%s,%s,%s,%s%s", g_ge[GF_ON],
+		 g_ge[GF_TARGET], g_ge[GF_C1], g_ge[GF_A1], g_ge[GF_C2],
+		 g_ge[GF_A2], g_ge[GF_KIND], g_ge[GF_NAME], g_ge_rest);
+}
+
+/*
+ * How a condition takes its value, from the catalog: n none, r a number
+ * from lo to hi, e a status effect, j an ability
+ */
+static char ge_arg_kind(const char *cond, int *lo, int *hi)
+{
+	const char *e = gc_find('c', cond);
+
+	if (e)
+		e = strchr(e, ':');
+	*lo = 0;
+	*hi = strncmp(cond, "TP_", 3) ? 100 : 3000;
+	if (!cond[0])
+		return 'n';
+	if (e) {
+		if (e[1] == 'r')
+			sscanf(e, ":r:%d:%d", lo, hi);
+		return e[1];
+	}
+	if (!strcmp(cond, "STATUS") || !strcmp(cond, "NOT_STATUS"))
+		return 'e';
+	if (!strncmp(cond, "JA_", 3))
+		return 'j';
+	for (size_t k = 0; k < ARRAY_SIZE(g_gs_conds); ++k)
+		if (!strcmp(g_gs_conds[k][0], cond))
+			return g_gs_conds[k][2] ? 'r' : 'n';
+	return '?';
+}
+
+static void ge_target_text(char *out, size_t size, const char *target)
+{
+	for (size_t k = 0; k < ARRAY_SIZE(g_gs_targets); ++k)
+		if (!strcmp(g_gs_targets[k][0], target)) {
+			snprintf(out, size, "%s", g_gs_targets[k][1]);
+			return;
+		}
+	gs_pretty(out, size, target);
+}
+
+static void ge_cond_text(char *out, size_t size, const char *cond,
+			 const char *arg)
+{
+	char c[40];
+
+	if (!cond[0] || !strcmp(cond, "-")) {
+		snprintf(out, size, "-");
+		return;
+	}
+	snprintf(c, sizeof(c), "%s", cond);
+	gs_cond_text(out, size, c, arg);
+}
+
+static const char *ge_kind_text(const char *kind)
+{
+	for (size_t k = 0; k < ARRAY_SIZE(g_ge_kinds); ++k)
+		if (!strcmp(g_ge_kinds[k][0], kind))
+			return g_ge_kinds[k][1];
+	return kind[0] ? kind : "-";
+}
+
+static int xgedit_rows(void)
+{
+	return GE_ROWS + (g_gs_said[0] ? 1 : 0);
+}
+
+static void xgedit_row(int k, struct row *r)
+{
+	static const char *const what[] = { "Target",
+					    "If",
+					    "And",
+					    "Do",
+					    "What",
+					    "Done",
+					    "Delete this gambit" };
+	char t[48];
+	int lo, hi, c = k == GE_IF ? GF_C1 : GF_C2;
+
+	if (k >= GE_ROWS) {
+		snprintf(r->left, sizeof(r->left), "%s", g_gs_said);
+		r->colour = UI_GREY;
+		return;
+	}
+	snprintf(r->left, sizeof(r->left), "%s", what[k]);
+	switch (k) {
+	case GE_TARGET:
+		ge_target_text(t, sizeof(t), g_ge[GF_TARGET]);
+		xv_value(r, t);
+		break;
+	case GE_IF:
+	case GE_AND:
+		ge_cond_text(t, sizeof(t), g_ge[c], g_ge[c + 1]);
+		if (ge_arg_kind(g_ge[c], &lo, &hi) == 'r')
+			xv_value(r, t);
+		else
+			snprintf(r->right, sizeof(r->right), "%.28s", t);
+		break;
+	case GE_DO:
+		xv_value(r, ge_kind_text(g_ge[GF_KIND]));
+		break;
+	case GE_WHAT:
+		if (ge_named(g_ge[GF_KIND]) && g_ge[GF_NAME][0])
+			gs_pretty(r->right, sizeof(r->right), g_ge[GF_NAME]);
+		else
+			snprintf(r->right, sizeof(r->right), "-");
+		if (!ge_named(g_ge[GF_KIND]))
+			r->colour = UI_GREY;
+		break;
+	case GE_DONE:
+		r->colour = UI_GOLD;
+		break;
+	default:
+		break;
+	}
+	if (g_ge_long && k != GE_DELETE)
+		r->colour = UI_GREY;
+}
+
+/*
+ * The list a part of the rule is picked from: catalog entries, or this
+ * file's own words where the catalog has none
+ */
+#define PK_MAX 320
+enum { PK_TARGET, PK_IF, PK_AND, PK_ARG1, PK_ARG2, PK_DO, PK_WHAT };
+static const char *g_pk[PK_MAX];
+static u8 g_pk_dim[PK_MAX]; /* a spell it may not have learned */
+static int g_npk, g_pk_field;
+
+static void pk_add(const char *item, int dim)
+{
+	if (g_npk >= PK_MAX)
+		return;
+	g_pk_dim[g_npk] = (u8)dim;
+	g_pk[g_npk++] = item;
+}
+
+static void pk_catalog(char kind, int dim)
+{
+	for (int k = 0; k < g_ngc; ++k)
+		if (g_gc_kind[k] == kind)
+			pk_add(gc_entry(k), dim);
+}
+
+static int gs_cond_named(const char *entry)
+{
+	size_t len = strcspn(entry, ":");
+
+	for (size_t k = 0; k < ARRAY_SIZE(g_gs_conds); ++k)
+		if (strlen(g_gs_conds[k][0]) == len &&
+		    !strncmp(g_gs_conds[k][0], entry, len))
+			return 1;
+	return 0;
+}
+
+static void pk_fill(void)
+{
+	const char *kind = g_ge[GF_KIND], *e;
+	int lo, hi, c = g_pk_field == PK_ARG1 ? GF_C1 : GF_C2;
+
+	g_npk = 0;
+	switch (g_pk_field) {
+	case PK_TARGET:
+		pk_catalog('t', 0);
+		for (size_t k = 0; !g_npk && k < 11; ++k)
+			pk_add(g_gs_targets[k][0], 0);
+		break;
+	case PK_AND:
+		pk_add("-", 0);
+		/* fall through */
+	case PK_IF:
+		/* the conditions this file has words for first */
+		for (size_t k = 0; k < ARRAY_SIZE(g_gs_conds); ++k) {
+			e = gc_find('c', g_gs_conds[k][0]);
+			if (e || !g_ngc)
+				pk_add(e ? e : g_gs_conds[k][0], 0);
+		}
+		for (int k = 0; k < g_ngc; ++k)
+			if (g_gc_kind[k] == 'c' && !gs_cond_named(gc_entry(k)))
+				pk_add(gc_entry(k), 0);
+		break;
+	case PK_ARG1:
+	case PK_ARG2:
+		if (ge_arg_kind(g_ge[c], &lo, &hi) == 'j')
+			pk_catalog('j', 0);
+		else
+			for (size_t k = 0; k < ARRAY_SIZE(g_ge_effects); ++k)
+				pk_add(g_ge_effects[k], 0);
+		break;
+	case PK_DO:
+		for (size_t k = 0; k < ARRAY_SIZE(g_ge_kinds); ++k)
+			pk_add(g_ge_kinds[k][0], 0);
+		break;
+	default:
+		if (kind[0] == 'w')
+			pk_add("BEST", 0);
+		pk_catalog(kind[0], 0);
+		if (kind[0] == 's')
+			pk_catalog('u', 1);
+		break;
+	}
+}
+
+static const char *pk_title(void)
+{
+	static const char *const title[] = { "Target", "If",	"And",
+					     "Value",  "Value", "Do" };
+	int lo, hi, c = g_pk_field == PK_ARG1 ? GF_C1 : GF_C2;
+
+	if (g_pk_field == PK_ARG1 || g_pk_field == PK_ARG2)
+		return ge_arg_kind(g_ge[c], &lo, &hi) == 'j' ? "Ability" :
+							       "Status effect";
+	if (g_pk_field != PK_WHAT)
+		return title[g_pk_field];
+	return ge_kind_text(g_ge[GF_KIND]);
+}
+
+/* the list, then what the server last said about it */
+static int xgpick_rows(void)
+{
+	return g_npk + (g_gs_said[0] ? 1 : 0);
+}
+
+static void xgpick_row(int k, struct row *r)
+{
+	const char *e, *colon;
+	char name[40], ak;
+
+	if (k >= g_npk) {
+		snprintf(r->left, sizeof(r->left), "%s", g_gs_said);
+		r->colour = UI_GREY;
+		return;
+	}
+	e = g_pk[k];
+	colon = strchr(e, ':');
+	ak = colon ? colon[1] : 'n';
+	snprintf(name, sizeof(name), "%.*s", (int)strcspn(e, ":"), e);
+	switch (g_pk_field) {
+	case PK_TARGET:
+		ge_target_text(r->left, sizeof(r->left), name);
+		break;
+	case PK_IF:
+	case PK_AND:
+		if (!strcmp(name, "-"))
+			snprintf(r->left, sizeof(r->left), "(none)");
+		else
+			ge_cond_text(r->left, sizeof(r->left), name,
+				     ak == 'r' ? "n" :
+				     ak == 'n' ? "" :
+						 "...");
+		break;
+	case PK_DO:
+		snprintf(r->left, sizeof(r->left), "%s", ge_kind_text(name));
+		break;
+	default:
+		gs_pretty(r->left, sizeof(r->left), name);
+		if (colon && isdigit((u8)colon[1]))
+			snprintf(r->right, sizeof(r->right), "Lv%d%s",
+				 atoi(colon + 1),
+				 colon[strlen(colon) - 1] == 's' ? " sub" : "");
+		break;
+	}
+	r->colour = g_pk_dim[k] ? UI_GREY : UI_WHITE;
+}
+
 static int xifo_rows(void)
 {
 	switch (g_main) {
@@ -19432,31 +19918,55 @@ static int xifo_rows(void)
 		return xgsets_rows();
 	case MAIN_XGRULES:
 		return xgrules_rows();
+	case MAIN_XGEDIT:
+		return xgedit_rows();
+	case MAIN_XGPICK:
+		return xgpick_rows();
 	default:
 		return g_nxt;
 	}
 }
 
+static const char *xmate_keys(void)
+{
+	if (g_gs_said[0])
+		return g_gs_said;
+	switch (g_main_at) {
+	case XM_PROLE:
+	case XM_RANGE:
+	case XM_AA:
+	case XM_REST:
+		return "Left/Right: change  B: back";
+	case XM_JOB:
+	case XM_SUB:
+	case XM_LOCK:
+		return "Left/Right: change  A: send  B: back";
+	case XM_GAMBITS:
+		return "A: open  B: back";
+	default:
+		return "A: choose  B: back";
+	}
+}
+
 static void page_xifo(void)
 {
-	char corner[16];
+	char corner[16], title[32];
 	int out = 0;
 
 	if (g_main == MAIN_XSQUAD) {
 		for (int k = 0; k < g_npm; ++k)
 			out += g_pm[k].out;
-		snprintf(corner, sizeof(corner), "%d out", out);
+		snprintf(corner, sizeof(corner), "%d of %d out", out, g_npm);
 		page_list("Squad", corner, g_npm + XS_ROWS, g_main_at,
 			  g_main_top, xsquad_row, "",
-			  "A: open  B: back  X: close");
+			  g_main_at - g_npm >= XS_FOLLOW ?
+				  "Left/Right: change  Y: refresh  B: back" :
+				  "A: open  Y: refresh  B: back");
 	} else if (g_main == MAIN_XMATE) {
-		page_list(g_pmate.name, "", XM_ROWS, g_main_at, g_main_top,
-			  xmate_row, "",
-			  g_gs_said[0] ?
-				  g_gs_said :
-			  g_main_at == XM_GAMBITS ?
-				  "A: open  B: back" :
-				  "Left/Right: change  A: send  B: back");
+		snprintf(corner, sizeof(corner), "%s%d",
+			 job_name((u8)g_pmate.mjob), g_pmate.level);
+		page_list(g_pmate.name, corner, XM_ROWS, g_main_at, g_main_top,
+			  xmate_row, "", xmate_keys());
 	} else if (g_main == MAIN_XGSETS) {
 		snprintf(corner, sizeof(corner), "%s",
 			 job_name((u8)g_pmate.mjob));
@@ -19471,7 +19981,22 @@ static void page_xifo(void)
 			  "Asking the server...",
 			  g_gr_held >= 0 ? "Up/Down: move  Y: put down" :
 			  g_gr_warned	 ? "Not saved: B again to leave" :
-					   "A: on/off  Y: move  B: back");
+			  g_main_at < g_ngr ?
+					"A: edit  Left/Right: off/on  Y: move" :
+					"A: choose  B: back");
+	} else if (g_main == MAIN_XGEDIT) {
+		snprintf(title, sizeof(title), "%s %d",
+			 g_ge_index < g_ngr ? "Gambit" : "New gambit",
+			 g_ge_index + 1);
+		page_list(title, g_gr_job, xgedit_rows(), g_main_at, g_main_top,
+			  xgedit_row, "",
+			  g_ge_long ? "Only the PC edits this rule  B: back" :
+				      "A: choose  Left/Right: change  B: back");
+	} else if (g_main == MAIN_XGPICK) {
+		snprintf(corner, sizeof(corner), "%d", g_npk);
+		page_list(pk_title(), corner, xgpick_rows(), g_main_at,
+			  g_main_top, xgpick_row, "Asking the server...",
+			  "A: pick  B: back");
 	} else if (g_main == MAIN_XCAMP) {
 		page_list("Camp", "", XC_ROWS, g_main_at, g_main_top, xcamp_row,
 			  "", "Left/Right: change  A: send  B: back");
@@ -19566,48 +20091,11 @@ static void xmate_again(void)
 			g_pmate.out = g_pm[k].out;
 }
 
-static void xmate_pad(u32 down)
+static void xmate_send(int row)
 {
 	struct mate *m = &g_pmate;
-	char item[40];
-	int step = down & KEY_DLEFT ? -1 : 1;
 
-	if (down & (KEY_DLEFT | KEY_DRIGHT)) {
-		if (g_main_at == XM_PROLE)
-			m->prole = m->prole < 0 || m->prole > 5 ?
-					   0 :
-					   (m->prole + step + 6) % 6;
-		else if (g_main_at == XM_RANGE)
-			g_xm_range = g_xm_range < 0 ?
-					     0 :
-					     (g_xm_range + step + 7) % 7;
-		else if (g_main_at == XM_AA)
-			g_xm_aa = g_xm_aa < 0 ? 0 : (g_xm_aa + step + 3) % 3;
-		else if (g_main_at == XM_REST)
-			g_xm_rest = g_xm_rest < 0 ?
-					    0 :
-					    (g_xm_rest + step + 10) % 10;
-		else if (g_main_at == XM_JOB)
-			m->mjob = (m->mjob - 1 + 18 + step) % 18 + 1;
-		else if (g_main_at == XM_SUB)
-			m->sjob = (m->sjob + 19 + step) % 19;
-		else if (g_main_at == XM_LOCK)
-			g_xm_lock = !g_xm_lock;
-		return;
-	}
-	if (!(down & KEY_A))
-		return;
-	switch (g_main_at) {
-	case XM_CALL:
-		xq_command("!squad %s %d", m->out ? "dismiss" : "call",
-			   m->slot);
-		break;
-	case XM_GAMBITS:
-		page_leave();
-		page_enter(MAIN_XGSETS);
-		g_main_at = g_main_top = 0;
-		gs_ask_list();
-		break;
+	switch (row) {
 	case XM_PROLE:
 		if (m->prole >= 0 && m->prole <= 5) {
 			g_gsq_role = gsq_next();
@@ -19636,11 +20124,127 @@ static void xmate_pad(u32 down)
 				g_xm_rest * 10);
 		break;
 	case XM_JOB:
+		g_gc_slot = -1;
 		xq_command("!squad job %d %s", m->slot, job_name((u8)m->mjob));
 		break;
 	case XM_SUB:
+		g_gc_slot = -1;
 		xq_command("!squad sub %d %s", m->slot,
 			   m->sjob ? job_name((u8)m->sjob) : "none");
+		break;
+	case XM_LOCK:
+		xq_ask(m->name, MAIN_XMATE, "!squad gearlock %d all %s",
+		       m->slot, g_xm_lock ? "on" : "off");
+		break;
+	default:
+		break;
+	}
+}
+
+static void xsquad_send(int row)
+{
+	switch (row) {
+	case XS_FOLLOW:
+		if (g_xs_follow >= 0)
+			xq_command("!squad follow %s",
+				   g_xs_follows[g_xs_follow]);
+		break;
+	case XS_ENGAGE:
+		if (g_xs_engage >= 0)
+			xq_command("!squad engage %s",
+				   g_xs_engages[g_xs_engage]);
+		break;
+	case XS_AUTO:
+		if (g_xs_auto >= 0)
+			xq_command("!squad autoequip %s",
+				   g_xs_auto ? "on" : "off");
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * A value changed with Left/Right goes to the server once the buttons
+ * rest, so stepping through a list sends one command, not one a step
+ */
+static void xv_flush(void)
+{
+	int page = g_xv_page;
+
+	g_xv_page = 0;
+	if (page == MAIN_XMATE)
+		xmate_send(g_xv_row);
+	else if (page == MAIN_XSQUAD)
+		xsquad_send(g_xv_row);
+}
+
+static void xv_later(int row)
+{
+	if (g_xv_page && (g_xv_page != g_main || g_xv_row != row))
+		xv_flush();
+	g_xv_page = g_main;
+	g_xv_row = row;
+	g_xv_at = osGetTime();
+}
+
+static void xmate_pad(u32 down)
+{
+	struct mate *m = &g_pmate;
+	char item[40];
+	int step = down & KEY_DLEFT ? -1 : 1;
+
+	if (down & (KEY_DLEFT | KEY_DRIGHT)) {
+		switch (g_main_at) {
+		case XM_PROLE:
+			m->prole = m->prole < 0 || m->prole > 5 ?
+					   0 :
+					   (m->prole + step + 6) % 6;
+			xv_later(g_main_at);
+			break;
+		case XM_RANGE:
+			g_xm_range = g_xm_range < 0 ?
+					     0 :
+					     (g_xm_range + step + 7) % 7;
+			xv_later(g_main_at);
+			break;
+		case XM_AA:
+			g_xm_aa = g_xm_aa < 0 ? 0 : (g_xm_aa + step + 3) % 3;
+			xv_later(g_main_at);
+			break;
+		case XM_REST:
+			g_xm_rest = g_xm_rest < 0 ?
+					    0 :
+					    (g_xm_rest + step + 10) % 10;
+			xv_later(g_main_at);
+			break;
+		/* a job change or the lock waits for A */
+		case XM_JOB:
+			m->mjob = (m->mjob - 1 + 18 + step) % 18 + 1;
+			break;
+		case XM_SUB:
+			m->sjob = (m->sjob + 19 + step) % 19;
+			break;
+		case XM_LOCK:
+			g_xm_lock = !g_xm_lock;
+			break;
+		default:
+			break;
+		}
+		return;
+	}
+	if (!(down & KEY_A))
+		return;
+	switch (g_main_at) {
+	case XM_CALL:
+		xq_command("!squad %s %d", m->out ? "dismiss" : "call",
+			   m->slot);
+		break;
+	case XM_GAMBITS:
+		page_leave();
+		page_enter(MAIN_XGSETS);
+		g_main_at = g_main_top = 0;
+		gs_ask_list();
 		break;
 	case XM_GEAR:
 		xq_ask(m->name, MAIN_XMATE, "!squad gear %d", m->slot);
@@ -19655,9 +20259,63 @@ static void xmate_pad(u32 down)
 		xq_ask(m->name, MAIN_XMATE, "!squad unequip %d all", m->slot);
 		break;
 	default:
-		xq_ask(m->name, MAIN_XMATE, "!squad gearlock %d all %s",
-		       m->slot, g_xm_lock ? "on" : "off");
+		if (g_xv_page == MAIN_XMATE && g_xv_row == g_main_at)
+			g_xv_page = 0;
+		xmate_send(g_main_at);
 		break;
+	}
+}
+
+static void xsquad_pad(u32 down)
+{
+	char item[40];
+	int row = g_main_at - g_npm;
+	int step = down & KEY_DLEFT ? -1 : 1;
+
+	if (down & KEY_Y) {
+		xv_flush();
+		xq_send("!squad panel");
+		return;
+	}
+	if (down & (KEY_DLEFT | KEY_DRIGHT | KEY_A) && row >= XS_FOLLOW) {
+		if (row == XS_FOLLOW)
+			g_xs_follow = g_xs_follow < 0 ?
+					      0 :
+					      (g_xs_follow + step + 3) % 3;
+		else if (row == XS_ENGAGE)
+			g_xs_engage = g_xs_engage < 1;
+		else
+			g_xs_auto = !(g_xs_auto < 0 ? g_auto_equip : g_xs_auto);
+		xv_later(row);
+		if (down & KEY_A)
+			xv_flush();
+		return;
+	}
+	if (!(down & KEY_A))
+		return;
+	if (g_main_at < g_npm) {
+		xv_flush();
+		g_pmate = g_pm[g_main_at];
+		g_pmate.set = 0;
+		g_pmate.prole = -1;
+		g_xm_range = g_xm_aa = g_xm_rest = -1;
+		page_leave();
+		page_enter(MAIN_XMATE);
+		g_main_at = g_main_top = 0;
+		/* its set, its role, and the sets' names */
+		gs_ask_mates();
+		gs_ask_roles();
+		gs_ask_list();
+	} else if (row == XS_CALL) {
+		xq_command("!squad call all");
+	} else if (row == XS_DISMISS) {
+		xq_command("!squad dismiss");
+	} else if (row == XS_GIVE) {
+		item[0] = 0;
+		if (type_text("An item from your bags", item, sizeof(item)) &&
+		    item[0])
+			xq_ask("Give an item", MAIN_XSQUAD, "!squad give %s",
+			       item);
 	}
 }
 
@@ -19673,10 +20331,35 @@ static void gs_use(int num)
 	gs_ask_mates();
 }
 
+/* a set of ours with no rules yet, for the open mate's job */
+static void gs_new(void)
+{
+	char name[25] = "";
+
+	if (!type_text("The new set's name", name, sizeof(name)) || !name[0])
+		return;
+	page_leave();
+	page_enter(MAIN_XGRULES);
+	g_main_at = g_main_top = 0;
+	g_ngr = g_gr_num = g_gr_warned = 0;
+	g_gr_dirty = 1;
+	g_gr_held = -1;
+	g_gs_said[0] = 0;
+	snprintf(g_gr_name, sizeof(g_gr_name), "%s", name);
+	snprintf(g_gr_rev, sizeof(g_gr_rev), "-");
+	snprintf(g_gr_flags, sizeof(g_gr_flags), "o");
+	snprintf(g_gr_job, sizeof(g_gr_job), "%s", job_name((u8)g_pmate.mjob));
+	gs_ask_catalog();
+}
+
 static void xgsets_pad(u32 down)
 {
 	const struct gs_set *s = &g_gs[g_main_at - 1];
 
+	if (g_main_at == g_ngs + 1 && down & KEY_A) {
+		gs_new();
+		return;
+	}
 	if (g_main_at > g_ngs)
 		return;
 	if (down & KEY_Y)
@@ -19691,6 +20374,7 @@ static void xgsets_pad(u32 down)
 	page_enter(MAIN_XGRULES);
 	g_main_at = g_main_top = 0;
 	gs_ask_set(s->num);
+	gs_ask_catalog();
 }
 
 /*
@@ -19719,25 +20403,30 @@ static void gs_save(void)
 			*p = '_';
 	if (!name[0])
 		return;
-	ok = mine ? gs_pack(g_gr_num, g_gr_rev, name) : gs_pack(0, "-", name);
+	ok = mine && g_gr_num ? gs_pack(g_gr_num, g_gr_rev, name) :
+				gs_pack(0, "-", name);
 	snprintf(g_gs_said, sizeof(g_gs_said), "%s",
 		 ok ? "Saving..." : "The set is too long to send.");
 }
 
+static void xgedit_open(int index, int chain);
+
 /* after list_move: a held rule goes one row up or down with the cursor */
 static void xgrules_pad(u32 down)
 {
+	char *rule = g_main_at < g_ngr ? g_gr[g_main_at] : NULL;
+
 	if (g_gr_held >= 0 && down & (KEY_DUP | KEY_DDOWN | KEY_L | KEY_R)) {
-		char rule[GS_RULE];
+		char held[GS_RULE];
 		int from = g_gr_held;
 		int to = from + (down & KEY_DUP	  ? -1 :
 				 down & KEY_DDOWN ? 1 :
 						    0);
 
 		if (to >= 0 && to < g_ngr && to != from) {
-			memcpy(rule, g_gr[from], sizeof(rule));
-			memcpy(g_gr[from], g_gr[to], sizeof(rule));
-			memcpy(g_gr[to], rule, sizeof(rule));
+			memcpy(held, g_gr[from], sizeof(held));
+			memcpy(g_gr[from], g_gr[to], sizeof(held));
+			memcpy(g_gr[to], held, sizeof(held));
 			g_gr_held = to;
 			g_gr_dirty = 1;
 		}
@@ -19750,22 +20439,327 @@ static void xgrules_pad(u32 down)
 		g_gr_held = g_gr_held >= 0 ? -1 : g_main_at;
 		return;
 	}
+	if (down & (KEY_DLEFT | KEY_DRIGHT) && g_main_at < g_ngr) {
+		if (rule[0] == '0' || rule[0] == '1') {
+			rule[0] = down & KEY_DLEFT ? '0' : '1';
+			g_gr_dirty = 1;
+		}
+		return;
+	}
 	if (!(down & KEY_A))
 		return;
 	g_gr_held = -1;
+	g_gs_said[0] = 0;
 	if (g_main_at < g_ngr) {
-		if (g_gr[g_main_at][0] == '1' || g_gr[g_main_at][0] == '0') {
-			g_gr[g_main_at][0] ^= '0' ^ '1';
-			g_gr_dirty = 1;
-		}
-	} else if (g_main_at - g_ngr == XG_USE) {
-		if (g_gr_dirty)
+		if (rule[0] == '?')
 			snprintf(g_gs_said, sizeof(g_gs_said),
-				 "Save the changes first.");
+				 "Only the PC can change this rule.");
+		else
+			xgedit_open(g_main_at, 0);
+	} else if (g_main_at - g_ngr == XG_ADD) {
+		if (g_ngr >= GS_MAX)
+			snprintf(g_gs_said, sizeof(g_gs_said),
+				 "A set holds %d gambits at most.", GS_MAX);
+		else
+			xgedit_open(g_ngr, 1);
+	} else if (g_main_at - g_ngr == XG_USE) {
+		if (g_gr_dirty || !g_gr_num)
+			snprintf(g_gs_said, sizeof(g_gs_said),
+				 "Save the set first.");
 		else
 			gs_use(g_gr_num);
 	} else if (g_main_at - g_ngr == XG_SAVE && g_gr_dirty) {
 		gs_save();
+	}
+}
+
+static void pk_open(int field);
+
+/* a new rule walks through the lists one after another */
+static void xgedit_open(int index, int chain)
+{
+	ge_open(index);
+	g_ge_chain = chain;
+	page_leave();
+	page_enter(MAIN_XGEDIT);
+	g_main_at = g_main_top = 0;
+	if (chain)
+		pk_open(PK_TARGET);
+}
+
+/* a number for condition c, typed; 0 when the keyboard was shut */
+static int ge_ask_number(int c)
+{
+	char text[12];
+	int lo, hi, v;
+
+	ge_arg_kind(g_ge[c], &lo, &hi);
+	snprintf(text, sizeof(text), "%s", g_ge[c + 1]);
+	snprintf(g_gs_said, sizeof(g_gs_said), "From %d to %d", lo, hi);
+	if (!type_text(g_gs_said, text, sizeof(text))) {
+		g_gs_said[0] = 0;
+		return 0;
+	}
+	g_gs_said[0] = 0;
+	if (!isdigit((u8)text[text[0] == '-']))
+		return 0;
+	v = atoi(text);
+	v = v < lo ? lo : v > hi ? hi : v;
+	snprintf(g_ge[c + 1], sizeof(g_ge[0]), "%d", v);
+	return 1;
+}
+
+/* the rule as it stands, checked, back into the set */
+static void ge_done(void)
+{
+	char rule[GS_RULE];
+	int lo, hi;
+	const char *bad = NULL;
+
+	for (int c = GF_C1; c <= GF_C2; c += 2) {
+		char ak = ge_arg_kind(g_ge[c], &lo, &hi);
+
+		if (c == GF_C2 && !g_ge[c][0])
+			continue;
+		if (!g_ge[c][0])
+			bad = "Pick a condition.";
+		else if (ak != 'n' && ak != '?' && !g_ge[c + 1][0])
+			bad = "The condition needs a value.";
+	}
+	if (!bad && !g_ge[GF_KIND][0])
+		bad = "Pick what to do.";
+	else if (!bad && ge_named(g_ge[GF_KIND]) && !g_ge[GF_NAME][0])
+		bad = "Pick what to use.";
+	else if (!bad && g_ge_index >= g_ngr && g_ngr >= GS_MAX)
+		bad = "The set is full.";
+	if (bad) {
+		snprintf(g_gs_said, sizeof(g_gs_said), "%s", bad);
+		return;
+	}
+	if (!ge_named(g_ge[GF_KIND]))
+		g_ge[GF_NAME][0] = 0;
+	ge_rule(rule, sizeof(rule));
+	snprintf(g_gr[g_ge_index], sizeof(g_gr[0]), "%s", rule);
+	if (g_ge_index >= g_ngr)
+		g_ngr = g_ge_index + 1;
+	g_gr_dirty = 1;
+	page_leave();
+	page_enter(MAIN_XGRULES);
+	g_main_at = g_ge_index;
+	list_move(0, xgrules_rows(), PAGE_ROWS, &g_main_at, &g_main_top);
+}
+
+static void ge_delete(void)
+{
+	if (g_ge_index < g_ngr) {
+		memmove(g_gr[g_ge_index], g_gr[g_ge_index + 1],
+			(size_t)(g_ngr - g_ge_index - 1) * sizeof(g_gr[0]));
+		--g_ngr;
+		g_gr_dirty = 1;
+	}
+	page_leave();
+	page_enter(MAIN_XGRULES);
+	g_main_at = g_ge_index < g_ngr ? g_ge_index : g_ngr;
+	list_move(0, xgrules_rows(), PAGE_ROWS, &g_main_at, &g_main_top);
+}
+
+static int ge_cycle(const char *const *list, size_t n, size_t stride,
+		    char *field, int step)
+{
+	size_t k = 0;
+
+	while (k < n && strcmp(list[k * stride], field))
+		++k;
+	k = k >= n ? 0 : (k + n + (size_t)step) % n;
+	snprintf(field, sizeof(g_ge[0]), "%s", list[k * stride]);
+	return 1;
+}
+
+static void xgedit_pad(u32 down)
+{
+	int step = down & KEY_DLEFT ? -1 : 1, lo, hi, v;
+	int c = g_main_at == GE_IF ? GF_C1 : GF_C2;
+
+	if (g_ge_long) {
+		if (down & KEY_A && g_main_at == GE_DELETE)
+			ge_delete();
+		return;
+	}
+	if (down & (KEY_DLEFT | KEY_DRIGHT)) {
+		g_gs_said[0] = 0;
+		switch (g_main_at) {
+		case GE_TARGET:
+			ge_cycle(&g_gs_targets[0][0], 11, 2, g_ge[GF_TARGET],
+				 step);
+			break;
+		case GE_DO:
+			ge_cycle(&g_ge_kinds[0][0], ARRAY_SIZE(g_ge_kinds), 2,
+				 g_ge[GF_KIND], step);
+			g_ge[GF_NAME][0] = 0;
+			break;
+		case GE_IF:
+		case GE_AND:
+			if (ge_arg_kind(g_ge[c], &lo, &hi) != 'r')
+				break;
+			v = atoi(g_ge[c + 1]);
+			v += step * (hi > 1000 ? 100 : hi > 200 ? 50 : 5);
+			v = v < lo ? lo : v > hi ? hi : v;
+			snprintf(g_ge[c + 1], sizeof(g_ge[0]), "%d", v);
+			break;
+		default:
+			break;
+		}
+		return;
+	}
+	if (!(down & KEY_A))
+		return;
+	g_gs_said[0] = 0;
+	switch (g_main_at) {
+	case GE_TARGET:
+		pk_open(PK_TARGET);
+		break;
+	case GE_IF:
+		pk_open(PK_IF);
+		break;
+	case GE_AND:
+		pk_open(PK_AND);
+		break;
+	case GE_DO:
+		pk_open(PK_DO);
+		break;
+	case GE_WHAT:
+		if (!ge_named(g_ge[GF_KIND])) {
+			snprintf(g_gs_said, sizeof(g_gs_said),
+				 "This action uses nothing named.");
+			break;
+		}
+		if (g_ge[GF_KIND][0] == 'w' && !g_pmate.out)
+			snprintf(g_gs_said, sizeof(g_gs_said),
+				 "Call %s to list its weapon skills.",
+				 g_pmate.name);
+		if (g_ge[GF_KIND][0] == 'w')
+			gs_ask_ws();
+		pk_open(PK_WHAT);
+		break;
+	case GE_DONE:
+		ge_done();
+		break;
+	case GE_DELETE:
+		ge_delete();
+		break;
+	default:
+		break;
+	}
+}
+
+/* the list for a part of the rule, on the part's value if it has one */
+static void pk_open(int field)
+{
+	static const int gf[] = { GF_TARGET, GF_C1,   GF_C2,  GF_A1,
+				  GF_A2,     GF_KIND, GF_NAME };
+	const char *now = g_ge[gf[field]];
+	size_t len;
+
+	g_pk_field = field;
+	pk_fill();
+	page_leave();
+	page_enter(MAIN_XGPICK);
+	g_main_at = g_main_top = 0;
+	if (field == PK_AND && !now[0])
+		return;
+	for (int k = 0; k < g_npk; ++k) {
+		len = strcspn(g_pk[k], ":");
+		if (strlen(now) == len && !strncmp(g_pk[k], now, len)) {
+			g_main_at = k;
+			break;
+		}
+	}
+	list_move(0, xgpick_rows(), PAGE_ROWS, &g_main_at, &g_main_top);
+}
+
+/* back to the editor, on row at */
+static void pk_back(int at)
+{
+	page_leave();
+	page_enter(MAIN_XGEDIT);
+	g_main_at = at;
+	list_move(0, xgedit_rows(), PAGE_ROWS, &g_main_at, &g_main_top);
+}
+
+/* a condition picked: its value next, typed or from a list */
+static void pk_cond(int c)
+{
+	int lo, hi;
+	char ak = ge_arg_kind(g_ge[c], &lo, &hi);
+
+	g_ge[c + 1][0] = 0;
+	if (ak == 'r') {
+		snprintf(g_ge[c + 1], sizeof(g_ge[0]), "%d", lo);
+		ge_ask_number(c);
+	} else if (ak == 'e' || ak == 'j') {
+		pk_open(c == GF_C1 ? PK_ARG1 : PK_ARG2);
+		return;
+	}
+	if (g_ge_chain && c == GF_C1)
+		pk_open(PK_DO);
+	else
+		pk_back(c == GF_C1 ? GE_IF : GE_AND);
+}
+
+static void pk_pick(void)
+{
+	char name[40];
+
+	if (g_main_at >= g_npk)
+		return;
+	snprintf(name, sizeof(name), "%.*s", (int)strcspn(g_pk[g_main_at], ":"),
+		 g_pk[g_main_at]);
+	switch (g_pk_field) {
+	case PK_TARGET:
+		snprintf(g_ge[GF_TARGET], sizeof(g_ge[0]), "%s", name);
+		if (g_ge_chain)
+			pk_open(PK_IF);
+		else
+			pk_back(GE_TARGET);
+		break;
+	case PK_IF:
+	case PK_AND:
+		if (!strcmp(name, "-")) {
+			g_ge[GF_C2][0] = g_ge[GF_A2][0] = 0;
+			pk_back(GE_AND);
+			break;
+		}
+		snprintf(g_ge[g_pk_field == PK_IF ? GF_C1 : GF_C2],
+			 sizeof(g_ge[0]), "%s", name);
+		pk_cond(g_pk_field == PK_IF ? GF_C1 : GF_C2);
+		break;
+	case PK_ARG1:
+	case PK_ARG2:
+		snprintf(g_ge[g_pk_field == PK_ARG1 ? GF_A1 : GF_A2],
+			 sizeof(g_ge[0]), "%s", name);
+		if (g_ge_chain && g_pk_field == PK_ARG1)
+			pk_open(PK_DO);
+		else
+			pk_back(g_pk_field == PK_ARG1 ? GE_IF : GE_AND);
+		break;
+	case PK_DO:
+		if (strcmp(g_ge[GF_KIND], name))
+			g_ge[GF_NAME][0] = 0;
+		snprintf(g_ge[GF_KIND], sizeof(g_ge[0]), "%s", name);
+		if (g_ge_chain && ge_named(name)) {
+			if (name[0] == 'w')
+				gs_ask_ws();
+			pk_open(PK_WHAT);
+		} else {
+			g_ge_chain = 0;
+			pk_back(ge_named(name) ? GE_WHAT : GE_DONE);
+		}
+		break;
+	default:
+		snprintf(g_ge[GF_NAME], sizeof(g_ge[0]), "%s", name);
+		g_ge_chain = 0;
+		pk_back(GE_DONE);
+		break;
 	}
 }
 
@@ -19787,14 +20781,26 @@ static void xifo_open(int page)
 	} else if (page != MAIN_XHELP) {
 		xq_send("!squad panel");
 	}
+	xifo_off_heading();
 }
 
-/* the Forever Offline pages' buttons */
+/* the mates' list may grow under the cursor and leave it on a heading */
+static void xifo_off_heading(void)
+{
+	if (xifo_page(g_main) && xifo_heading(g_main_at))
+		list_move(KEY_DDOWN, xifo_rows(), PAGE_ROWS, &g_main_at,
+			  &g_main_top);
+}
+
+/* the Forever Offline pages' buttons, after list_move */
 static void xifo_pad(u32 down)
 {
-	char item[40];
-
+	/* the cursor steps over headings, on in the way it went */
+	if (xifo_heading(g_main_at))
+		list_move(down & (KEY_DUP | KEY_L) ? KEY_DUP : KEY_DDOWN,
+			  xifo_rows(), PAGE_ROWS, &g_main_at, &g_main_top);
 	if (down & KEY_B) {
+		xv_flush();
 		/* changes not saved: a second B leaves them */
 		if (g_main == MAIN_XGRULES && g_gr_dirty && !g_gr_warned) {
 			g_gr_warned = 1;
@@ -19805,79 +20811,60 @@ static void xifo_pad(u32 down)
 		if (g_main == MAIN_XSQUAD || g_main == MAIN_XCAMP ||
 		    g_main == MAIN_XHELP || g_main == MAIN_XCOOP)
 			g_cmd_page = 1;
+		if (g_main == MAIN_XGPICK)
+			g_ge_chain = 0;
 		page_leave();
 		page_enter(g_main == MAIN_XMATE	  ? MAIN_XSQUAD :
 			   g_main == MAIN_XGSETS  ? MAIN_XMATE :
 			   g_main == MAIN_XGRULES ? MAIN_XGSETS :
+			   g_main == MAIN_XGEDIT  ? MAIN_XGRULES :
+			   g_main == MAIN_XGPICK  ? MAIN_XGEDIT :
 			   g_main == MAIN_XTEXT	  ? g_xt_back :
 			   g_main == MAIN_XQR	  ? MAIN_XCOOP :
 						    MAIN_TOP);
 		g_gs_said[0] = 0;
 		return;
 	}
-	if (g_main == MAIN_XGSETS) {
+	switch (g_main) {
+	case MAIN_XSQUAD:
+		xsquad_pad(down);
+		break;
+	case MAIN_XMATE:
+		xmate_pad(down);
+		break;
+	case MAIN_XGSETS:
 		xgsets_pad(down);
-		return;
-	}
-	if (g_main == MAIN_XGRULES) {
+		break;
+	case MAIN_XGRULES:
 		g_gr_warned = 0;
 		xgrules_pad(down);
-		return;
-	}
-	if (g_main == MAIN_XCOOP) {
+		break;
+	case MAIN_XGEDIT:
+		xgedit_pad(down);
+		break;
+	case MAIN_XGPICK:
+		if (down & KEY_A)
+			pk_pick();
+		break;
+	case MAIN_XCOOP:
 		xcoop_pad(down);
-		return;
-	}
-	if (g_main == MAIN_XMATE) {
-		xmate_pad(down);
-		return;
-	}
-	if (g_main == MAIN_XCAMP) {
+		break;
+	case MAIN_XCAMP:
 		xcamp_pad(down);
-		return;
-	}
-	if (g_main == MAIN_XQR && down & KEY_Y) {
-		g_co_text = !g_co_text;
-		show_main();
-		return;
-	}
-	if (!(down & KEY_A) || g_main == MAIN_XTEXT || g_main == MAIN_XQR)
-		return;
-	if (g_main == MAIN_XHELP) {
-		xq_ask(g_help_topic[g_main_at][1], MAIN_XHELP, "!help %s",
-		       g_help_topic[g_main_at][0]);
-	} else if (g_main_at < g_npm) {
-		g_pmate = g_pm[g_main_at];
-		g_pmate.set = 0;
-		g_pmate.prole = -1;
-		g_xm_range = g_xm_aa = g_xm_rest = -1;
-		page_leave();
-		page_enter(MAIN_XMATE);
-		g_main_at = g_main_top = 0;
-		/* its set, its role, and the sets' names */
-		gs_ask_mates();
-		gs_ask_roles();
-		gs_ask_list();
-	} else if (g_main_at - g_npm == XS_FOLLOW) {
-		g_xs_follow = (g_xs_follow + 1) % 3;
-		xq_send("!squad follow %s", g_xs_follows[g_xs_follow]);
-	} else if (g_main_at - g_npm == XS_ENGAGE) {
-		g_xs_engage = g_xs_engage < 1;
-		xq_send("!squad engage %s", g_xs_engages[g_xs_engage]);
-	} else if (g_main_at - g_npm == XS_CALL) {
-		xq_command("!squad call all");
-	} else if (g_main_at - g_npm == XS_DISMISS) {
-		xq_command("!squad dismiss");
-	} else if (g_main_at - g_npm == XS_GIVE) {
-		item[0] = 0;
-		if (type_text("An item from your bags", item, sizeof(item)) &&
-		    item[0])
-			xq_ask("Give an item", MAIN_XSQUAD, "!squad give %s",
-			       item);
-	} else if (g_main_at - g_npm == XS_AUTO) {
-		xq_command("!squad autoequip %s", g_auto_equip ? "off" : "on");
-	} else {
-		xq_send("!squad panel");
+		break;
+	case MAIN_XQR:
+		if (down & KEY_Y) {
+			g_co_text = !g_co_text;
+			show_main();
+		}
+		break;
+	case MAIN_XHELP:
+		if (down & KEY_A)
+			xq_ask(g_help_topic[g_main_at][1], MAIN_XHELP,
+			       "!help %s", g_help_topic[g_main_at][0]);
+		break;
+	default:
+		break;
 	}
 }
 
@@ -27813,9 +28800,12 @@ static void ui_touch(int px, int py)
 				g_main == MAIN_PICK	? g_npick :
 				g_main == MAIN_PARTY	? party_rows() :
 				hotbar_page(g_main)	? hotbar_rows() :
+				xifo_page(g_main)	? xifo_rows() :
 				g_main >= MAIN_CHR_HOME ? chr_page_rows() :
 							  log_page_rows(),
 				g_main_top);
+		if (xifo_page(g_main) && xifo_heading(k))
+			k = -1;
 		if (k >= 0 && k == g_main_at) {
 			main_pad(KEY_A);
 		} else if (k >= 0) {

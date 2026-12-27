@@ -172,6 +172,7 @@ AccessControlInfo:
   ServiceAccessControl:
    - APT:U
    - ac:u
+   - am:u
    - cfg:u
    - csnd:SND
    - dsp::DSP

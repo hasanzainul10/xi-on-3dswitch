@@ -205,7 +205,16 @@ FO = {'lib': 'xilocal-fo', 'name': 'xizone_offline_fo',
                 '-DLOCAL_SET="xifo"',
                 '-DLOCAL_HEAP_MB=69u', '-DLOCAL_LINEAR_MB=25u',
                 '-DGEO_RESERVE_MB=4u', '-DKIND_FLOOR_MB=6u'],
-      'title': 'XI on Anything FO', 'id': '0xF3DB2'}
+      'title': 'XI on Anything FO', 'id': '0xF3DB2',
+      'other': ['-DOTHER_SERVER="local"', '-DOTHER_ID=0xF3DB1u',
+                '-DOTHER_PLAY="Play LSB offline"',
+                '-DOTHER_APP="XI on Anything"']}
+
+# the other offline title, which each offline build can start: its offline
+# profile's server name, its title and the names it is shown by
+LSB_OTHER = ['-DOTHER_SERVER="local-fo"', '-DOTHER_ID=0xF3DB2u',
+             '-DOTHER_PLAY="Play Forever Offline"',
+             '-DOTHER_APP="XI on Anything FO"']
 
 
 def zone(pack=None, chars=None, char=None, offline=False):
@@ -221,7 +230,9 @@ def zone(pack=None, chars=None, char=None, offline=False):
     lib, inc = net_tls()
     flags = ARCH + ['-O2', '-g', '-Wall'] + OWN + (
         FO['flags'] if offline == 'fo' else [])
-    main_flags = flags + (['-DXI_LOCAL_SERVER'] if offline else [])
+    main_flags = flags + (['-DXI_LOCAL_SERVER'] +
+                          (FO['other'] if offline == 'fo' else LSB_OTHER)
+                          if offline else [])
     net_flags = flags + inc + [f.replace('"', '') for f in TLS_3DS]
     quirc_flags = ARCH + ['-O2', '-g'] + OWN
     commit, id_src = build_id()
@@ -295,7 +306,8 @@ def zone(pack=None, chars=None, char=None, offline=False):
     smdh = os.path.join(OUT, name + '.smdh')
     run([os.path.join(TOOLS, 'smdhtool'), '--create',
          FO['title'] if offline == 'fo' else 'XI on Anything',
-         'Build ' + commit, 'xi-on-anything', ICON, smdh])
+         'Build ' + commit, 'xi-on-anything',
+         ICON_FO if offline == 'fo' else ICON, smdh])
     out = os.path.join(OUT, name + '.3dsx')
     run([os.path.join(TOOLS, '3dsxtool'), elf, out, '--smdh=' + smdh,
          '--romfs=' + romfs])
@@ -304,6 +316,8 @@ def zone(pack=None, chars=None, char=None, offline=False):
 
 
 ICON = os.path.join(ROOT, 'platforms', '3ds', 'icon.png')
+# XI: Forever Offline's own icon, from its launcher, for the FO title
+ICON_FO = os.path.join(ROOT, 'platforms', '3ds', 'icon_fo.png')
 BANNER = os.path.join(ROOT, 'platforms', '3ds', 'banner.png')
 TOOL_DIR = os.path.join(OUT, 'tools')
 MAKEROM = ('https://github.com/3DSGuy/Project_CTR/releases/download/'
@@ -365,7 +379,7 @@ def cia(offline=False):
     run([bannertool, 'makesmdh', '-s',
          FO['title'] if fo else 'XI on Anything',
          '-l', 'FINAL FANTASY XI for the New 3DS. Build ' + commit,
-         '-p', 'xi-on-anything', '-i', ICON, '-o', icn])
+         '-p', 'xi-on-anything', '-i', ICON_FO if fo else ICON, '-o', icn])
     out = os.path.join(OUT, FO['name'] + '.cia' if fo else 'xizone.cia')
     run([makerom, '-f', 'cia', '-o', out, '-target', 't', '-elf', elf,
          '-rsf', rsf, '-DAPP_UNIQUE_ID=' + (FO['id'] if fo else '0xF3DB1'),

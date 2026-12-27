@@ -31316,6 +31316,88 @@ static void server_row(int k, struct row *r)
 
 static void title_go(int page, int at);
 
+/*
+ * The other offline title (the LSB one in the Forever Offline build, and
+ * the other way round). Both read the same profiles, so each lists the
+ * other's offline profile. A on it closes this app and starts the other
+ * one through the system's chainloader, which hands it JUMP_ARG. The
+ * other app then plays offline at once. Without that profile, a row of
+ * its own does the same. A .3dsx cannot do this: the Homebrew Launcher
+ * has no title to jump from.
+ */
+#ifdef OTHER_SERVER
+#define OTHER_TITLE (0x0004000000000000ull | ((u64)(OTHER_ID) << 8))
+#define JUMP_ARG "xi-offline"
+static int g_other; /* the other title is installed */
+
+static int other_installed(void)
+{
+	AM_TitleEntry e;
+	u64 id = OTHER_TITLE;
+	int ok;
+
+	if (envIsHomebrew() || R_FAILED(amInit()))
+		return 0;
+	ok = R_SUCCEEDED(AM_GetTitleInfo(MEDIATYPE_SD, 1, &id, &e));
+	amExit();
+	return ok;
+}
+
+static int other_profile(int k)
+{
+	return k < g_nprofiles && !strcmp(g_profiles[k].server, OTHER_SERVER);
+}
+
+static int other_row(void)
+{
+	for (int k = 0; k < g_nprofiles; ++k)
+		if (other_profile(k))
+			return 0;
+	return g_other;
+}
+
+/* whether the other app started this one to play offline */
+static int jumped_here(void)
+{
+	char arg[sizeof(JUMP_ARG)] = "";
+	u8 hmac[0x20];
+	u64 from = 0;
+	bool got = false;
+
+	if (envIsHomebrew() ||
+	    R_FAILED(APT_ReceiveDeliverArg(arg, sizeof(arg), hmac, &from,
+					   &got)) ||
+	    !got)
+		return 0;
+	log_line("started by %016llx\n", (unsigned long long)from);
+	return !memcmp(arg, JUMP_ARG, sizeof(JUMP_ARG));
+}
+
+/* 1 when this app is to close so that the other one starts */
+static int other_jump(void)
+{
+	if (!g_other) {
+		snprintf(g_title_said, sizeof(g_title_said),
+			 "Install the %s CIA to play this.", OTHER_APP);
+		return 0;
+	}
+	aptSetChainloader(OTHER_TITLE, MEDIATYPE_SD);
+	aptSetChainloaderArgs(JUMP_ARG, sizeof(JUMP_ARG), NULL);
+	return 1;
+}
+#else
+static int other_profile(int k)
+{
+	(void)k;
+	return 0;
+}
+
+static int other_row(void)
+{
+	return 0;
+}
+#endif
+
 static void title_row(int k, struct row *r)
 {
 	static const row_of xifo_rows[] = {
@@ -31358,9 +31440,16 @@ static void title_row(int k, struct row *r)
 	if (k < g_nprofiles) {
 		snprintf(r->left, sizeof(r->left), "%s", g_profiles[k].label);
 		snprintf(r->right, sizeof(r->right), "%s",
-			 k == g_forget ? "X again: forget" :
-					 g_profiles[k].server);
+			 k == g_forget	    ? "X again: forget" :
+			 other_profile(k) ? "other app" :
+					    g_profiles[k].server);
 		r->colour = k == g_forget ? BAD_COLOUR : UI_WHITE;
+#ifdef OTHER_SERVER
+	} else if (k == g_nprofiles + 3) {
+		snprintf(r->left, sizeof(r->left), "%s", OTHER_PLAY);
+		snprintf(r->right, sizeof(r->right), "other app");
+		r->colour = UI_GREY;
+#endif
 	} else {
 		snprintf(r->left, sizeof(r->left), "%s",
 			 k == g_nprofiles     ? "New profile" :
@@ -31375,7 +31464,7 @@ static int title_rows(void)
 {
 	switch (g_title_page) {
 	case TITLE_PROFILES:
-		return g_nprofiles + 3;
+		return g_nprofiles + 3 + other_row();
 	case TITLE_CHARS:
 		return g_login.ncharacters;
 	case TITLE_MENU:
@@ -31980,11 +32069,20 @@ static void title_offline(void)
 
 static void visit_direct(int k);
 
-/* the profiles page: 0 to play offline, -1 to go on */
+/*
+ * the profiles page: 0 to play offline, -1 to go on, -2 to close so that
+ * the other offline app starts
+ */
 static int title_profiles(u32 down)
 {
 	if (down & KEY_A)
 		g_title_good = 0;
+#ifdef OTHER_SERVER
+	if (down & KEY_A &&
+	    (other_profile(g_title_at) ||
+	     (g_title_at == g_nprofiles + 3 && other_row())))
+		return other_jump() ? -2 : -1;
+#endif
 	if (down & KEY_A && g_title_at < g_nprofiles &&
 	    !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER)) {
 		title_offline();
@@ -31999,9 +32097,10 @@ static int title_profiles(u32 down)
 		}
 	} else if (down & KEY_A && g_title_at == g_nprofiles + 1) {
 		title_scan();
-	} else if (down & KEY_A && local_available()) {
+	} else if (down & KEY_A && g_title_at == g_nprofiles + 2 &&
+		   local_available()) {
 		title_offline();
-	} else if (down & KEY_A) {
+	} else if (down & KEY_A && g_title_at == g_nprofiles + 2) {
 		return 0;
 	} else if (down & KEY_X && g_title_at < g_nprofiles &&
 		   g_nprofiles > 1) {
@@ -33284,6 +33383,11 @@ static int title_pages(void)
 	g_nprofiles = net_profiles(g_profiles, NET_PROFILES);
 	g_title_page = TITLE_PROFILES;
 	g_title_at = g_title_top = 0;
+#ifdef OTHER_SERVER
+	g_other = other_installed();
+	if (jumped_here())
+		title_offline();
+#endif
 	if (g_join_next) {
 		g_join_next = 0;
 		join_visit();
@@ -33309,8 +33413,10 @@ static int title_pages(void)
 			g_visit_doomed = g_visit_force = -1;
 		}
 		if (g_title_page == TITLE_PROFILES) {
-			if (!title_profiles(down))
-				return 0;
+			int r = title_profiles(down);
+
+			if (r != -1)
+				return r == 0 ? 0 : -1;
 		} else if (g_title_page == TITLE_MENU) {
 			title_menu(down);
 		} else if (g_title_page == TITLE_CHARS) {

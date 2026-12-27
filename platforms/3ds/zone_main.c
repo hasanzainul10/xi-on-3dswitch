@@ -11174,6 +11174,8 @@ struct mate {
 	int fixed; /* its look is set for good */
 	int out; /* called, in the world with us */
 	u32 fated; /* the jobs Fate gave a Randomized character's mate */
+	int set; /* Forever Offline: its Rule Set, 0 for its job's rules */
+	int prole; /* and its party role, as !gsq prs takes it */
 	char name[16];
 };
 static const char *const g_roles[] = { "auto", "tank", "damage", "healer",
@@ -13309,6 +13311,8 @@ enum {
 	MAIN_XHELP, /* !help's topics */
 	MAIN_XCOOP, /* hosting friends' visits */
 	MAIN_XQR, /* the invite, as a QR code */
+	MAIN_XGSETS, /* a mate's Gambits: its Rule Sets */
+	MAIN_XGRULES, /* one Rule Set's rules, in their order */
 	MAIN_XTEXT, /* one topic's lines */
 	/* Chronicle's pages last: they are told apart by >= MAIN_CHR_HOME */
 	MAIN_CHR_HOME, /* Chronicle's: a tab's areas, what is under way */
@@ -18320,8 +18324,11 @@ static int g_xt_back = MAIN_XHELP; /* where B goes from the text page */
 
 enum {
 	XM_CALL,
-	XM_ROLE,
-	XM_MODE,
+	XM_GAMBITS,
+	XM_PROLE,
+	XM_RANGE,
+	XM_AA,
+	XM_REST,
 	XM_JOB,
 	XM_SUB,
 	XM_GEAR,
@@ -18330,10 +18337,33 @@ enum {
 	XM_LOCK,
 	XM_ROWS
 };
-enum { XS_CALL, XS_DISMISS, XS_GIVE, XS_AUTO, XS_REFRESH, XS_ROWS };
+enum {
+	XS_CALL,
+	XS_DISMISS,
+	XS_GIVE,
+	XS_AUTO,
+	XS_FOLLOW,
+	XS_ENGAGE,
+	XS_REFRESH,
+	XS_ROWS
+};
+/* the fight settings' words, as the !squad commands take them */
+static const char *const g_xm_ranges[] = { "auto", "melee", "close", "near",
+					   "mid",  "long",  "far" };
+static const char *const g_xm_aas[] = { "auto", "on", "off" };
+static const char *const g_xs_follows[] = { "normal", "close", "far" };
+static const char *const g_xs_engages[] = { "normal", "first" };
+static const char *const g_proles[] = { "By job", "Tank",   "Melee",
+					"Mage",	  "Ranged", "Healer" };
+/*
+ * The server does not say these settings, so a row shows only what was
+ * sent from it: -1 until then. Rest in fights is off or 10% to 90% MP.
+ */
+static int g_xm_range = -1, g_xm_aa = -1, g_xm_rest = -1;
+static int g_xs_follow = -1, g_xs_engage = -1;
 #define XQ_LINES 8
 #define XQ_GAP_MS 1000
-static char g_xq[XQ_LINES][64];
+static char g_xq[XQ_LINES][128];
 static u8 g_xq_ask[XQ_LINES]; /* its answer goes to the text page */
 static u32 g_xq_first, g_xq_end;
 static u64 g_xq_sent;
@@ -18390,12 +18420,15 @@ static void xq_ask(const char *title, int back, const char *fmt, ...)
 	g_main_at = g_main_top = 0;
 }
 
+static void gs_save_tick(void);
+
 /* each frame: the next command, when the last went a moment ago */
 static void xifo_tick(void)
 {
 	const char *line;
 	int ask;
 
+	gs_save_tick();
 	if (g_xq_first == g_xq_end || osGetTime() - g_xq_sent < XQ_GAP_MS)
 		return;
 	ask = g_xq_ask[g_xq_first % XQ_LINES];
@@ -18418,17 +18451,10 @@ static int job_of(const char *name)
 	return 0;
 }
 
-static int word_of(const char *const *words, int n, const char *w)
-{
-	for (int i = 0; i < n; ++i)
-		if (!strcmp(words[i], w))
-			return i;
-	return 0;
-}
-
 /*
  * squadpanel:<slot>|<name>|<job>|<level>|<sub or ->|<sub level>|<role>|
- * <mode>|<1 when out>|<switches>, one line a mate
+ * <mode>|<1 when out>|<switches>, one line a mate. Role and mode are
+ * left over from before Rule Sets: the server takes neither now.
  */
 static void panel_mate(char **f, int n)
 {
@@ -18451,8 +18477,6 @@ static void panel_mate(char **f, int n)
 	m->sub = job_of(f[4]);
 	m->sjob = m->sub;
 	m->sub_level = atoi(f[5]);
-	m->role = word_of(g_roles, ARRAY_SIZE(g_roles), f[6]);
-	m->mode = word_of(g_modes, ARRAY_SIZE(g_modes), f[7]);
 	m->out = atoi(f[8]);
 }
 
@@ -18497,12 +18521,247 @@ static int help_line(const struct xi_chat *c)
 	return 1;
 }
 
+/*
+ * Gambits: a mate's Rule Sets, read and changed with the server's !gsq
+ * requests (gambits_squad.lua). Each answer comes as a line in our own
+ * name, GSQ|<request>|<kind>|..., and only answers to our own requests
+ * are read. A rule is one line of comma fields, "on,TARGET,COND,ARG,
+ * COND2,ARG2,kind,NAME,...". The 3DS only turns rules on and off and
+ * changes their order, so it sends each rule back as it came.
+ */
+#define GS_SETS 48
+#define GS_RULES 48
+#define GS_RULE 384
+/* a save's part: "!gsq x <token> <n> <of> <part>" stays under 120 */
+#define GS_CHUNK 90
+#define GS_CHUNKS 64
+struct gs_set {
+	int num, rules;
+	char job[4], flags[8], rev[16], name[25];
+};
+static struct gs_set g_gs[GS_SETS];
+static int g_ngs;
+static char g_gr[GS_RULES][GS_RULE];
+static int g_ngr, g_gr_num, g_gr_dirty, g_gr_warned;
+static int g_gr_held = -1; /* the rule Y picked up to move */
+static char g_gr_job[4], g_gr_flags[8], g_gr_rev[16], g_gr_name[25];
+static char g_gs_said[64];
+/* the requests whose answers are awaited, by their numbers */
+static int g_gsq_seq, g_gsq_mates, g_gsq_list, g_gsq_get, g_gsq_role;
+static char g_gs_save[GS_CHUNKS * GS_CHUNK + 1];
+static int g_gs_token, g_gs_sent, g_gs_parts;
+
+static int gsq_next(void)
+{
+	g_gs_said[0] = 0;
+	return ++g_gsq_seq;
+}
+
+static void gs_ask_mates(void)
+{
+	g_gsq_mates = gsq_next();
+	xq_send("!gsq mates %d", g_gsq_mates);
+}
+
+static void gs_ask_roles(void)
+{
+	g_gsq_role = gsq_next();
+	xq_send("!gsq prl %d", g_gsq_role);
+}
+
+static void gs_ask_list(void)
+{
+	g_ngs = 0;
+	g_gsq_list = gsq_next();
+	xq_send("!gsq list %d %s", g_gsq_list, job_name((u8)g_pmate.mjob));
+}
+
+static void gs_ask_set(int num)
+{
+	g_ngr = 0;
+	g_gr_dirty = g_gr_warned = 0;
+	g_gr_held = -1;
+	g_gr_name[0] = 0;
+	g_gsq_get = gsq_next();
+	xq_send("!gsq get %d %d", g_gsq_get, num);
+	snprintf(g_gs_said, sizeof(g_gs_said), "Reading the set...");
+}
+
+static const char *gs_set_name(int num)
+{
+	static char name[16];
+
+	for (int k = 0; k < g_ngs; ++k)
+		if (g_gs[k].num == num)
+			return g_gs[k].name;
+	snprintf(name, sizeof(name), "Set %d", num);
+	return name;
+}
+
+static void gs_copy(char *to, size_t size, const char *from)
+{
+	snprintf(to, size, "%s", from);
+	for (char *p = to; *p; ++p)
+		if (*p == '_')
+			*p = ' ';
+}
+
+/* rule|<i>|<segment>/<segments>|<text>: a long rule comes in parts */
+static void gs_rule(char **f, int n)
+{
+	int i = atoi(f[2]) - 1, seg = atoi(f[3]);
+	size_t len;
+
+	if (n < 5 || i < 0 || i >= GS_RULES)
+		return;
+	if (i >= g_ngr)
+		g_ngr = i + 1;
+	if (seg <= 1)
+		g_gr[i][0] = 0;
+	len = strlen(g_gr[i]);
+	if (len + strlen(f[4]) >= sizeof(g_gr[i]))
+		snprintf(g_gr[i], sizeof(g_gr[i]), "?");
+	else if (g_gr[i][0] != '?')
+		snprintf(g_gr[i] + len, sizeof(g_gr[i]) - len, "%s", f[4]);
+}
+
+static void gs_mate_line(char **f, int n)
+{
+	if (n >= 9 && atoi(f[2]) == g_pmate.slot)
+		g_pmate.set = atoi(f[8]);
+}
+
+static void gs_set_line(char **f, int n)
+{
+	struct gs_set *s;
+
+	if (n < 9 || g_ngs >= GS_SETS)
+		return;
+	s = &g_gs[g_ngs++];
+	s->num = atoi(f[2]);
+	snprintf(s->job, sizeof(s->job), "%s", f[3]);
+	s->rules = atoi(f[4]);
+	snprintf(s->flags, sizeof(s->flags), "%s", f[5]);
+	snprintf(s->rev, sizeof(s->rev), "%s", f[6]);
+	gs_copy(s->name, sizeof(s->name), f[8]);
+}
+
+/* hdr|<num>|<job>|<flags>|<rev>|<id>|<name> */
+static void gs_head_line(char **f, int n)
+{
+	if (n < 8)
+		return;
+	g_ngr = 0;
+	g_gr_num = atoi(f[2]);
+	snprintf(g_gr_job, sizeof(g_gr_job), "%s", f[3]);
+	snprintf(g_gr_flags, sizeof(g_gr_flags), "%s", f[4]);
+	snprintf(g_gr_rev, sizeof(g_gr_rev), "%s", f[5]);
+	gs_copy(g_gr_name, sizeof(g_gr_name), f[7]);
+}
+
+/* ok|<num>|<rev>|<id>: the save went in, as this set's new revision */
+static void gs_saved(char **f, int n)
+{
+	g_gs_parts = 0;
+	if (n < 4)
+		return;
+	g_gr_num = atoi(f[2]);
+	snprintf(g_gr_rev, sizeof(g_gr_rev), "%s", f[3]);
+	snprintf(g_gr_flags, sizeof(g_gr_flags), "o");
+	g_gr_dirty = 0;
+	gs_ask_list();
+	snprintf(g_gs_said, sizeof(g_gs_said), "Saved as set %d.", g_gr_num);
+}
+
+static void gsq_line(const char *text)
+{
+	char line[160], *f[16], *p;
+	int n = 0, id;
+
+	snprintf(line, sizeof(line), "%s", text);
+	for (p = line; n < (int)ARRAY_SIZE(f);) {
+		f[n++] = p;
+		p = strchr(p, '|');
+		if (!p)
+			break;
+		*p++ = 0;
+	}
+	if (n < 2)
+		return;
+	id = atoi(f[0]);
+	if (g_gs_parts && id == g_gs_token && !strcmp(f[1], "ok")) {
+		gs_saved(f, n);
+	} else if (!strcmp(f[1], "err") && n >= 4 &&
+		   (id == g_gsq_mates || id == g_gsq_list || id == g_gsq_get ||
+		    id == g_gsq_role || id == g_gs_token)) {
+		if (id == g_gs_token)
+			g_gs_parts = 0;
+		snprintf(g_gs_said, sizeof(g_gs_said), "%s", f[3]);
+	} else if (id == g_gsq_mates && !strcmp(f[1], "mate")) {
+		gs_mate_line(f, n);
+	} else if (id == g_gsq_list && !strcmp(f[1], "set")) {
+		gs_set_line(f, n);
+	} else if (id == g_gsq_get && !strcmp(f[1], "hdr")) {
+		gs_head_line(f, n);
+	} else if (id == g_gsq_get && !strcmp(f[1], "rule")) {
+		gs_rule(f, n);
+	} else if (id == g_gsq_get && !strcmp(f[1], "held") && n >= 3) {
+		/*
+		 * A row the server keeps aside. The 3DS cannot read it,
+		 * so the set cannot be saved from here.
+		 */
+		gs_rule((char *[]){ f[0], f[1], f[2], "1/1", "?" }, 5);
+	} else if (id == g_gsq_role && !strcmp(f[1], "pr") && n >= 7 &&
+		   atoi(f[2]) == g_pmate.slot) {
+		g_pmate.prole = atoi(f[6]);
+	} else if (id == g_gsq_get && !strcmp(f[1], "end")) {
+		g_gs_said[0] = 0;
+	}
+	if (xifo_page(g_main))
+		show_main();
+}
+
+/*
+ * The open set as a save: "num,rev,JOB,rules,name", then the rules, all
+ * split by ';'. Num 0 and rev "-" make a new set.
+ */
+static int gs_pack(int num, const char *rev, const char *name)
+{
+	size_t size = sizeof(g_gs_save), at;
+
+	at = (size_t)snprintf(g_gs_save, size, "%d,%s,%s,%d,%s", num, rev,
+			      g_gr_job, g_ngr, name);
+	for (int k = 0; k < g_ngr && at < size; ++k)
+		at += (size_t)snprintf(g_gs_save + at, size - at, ";%s",
+				       g_gr[k]);
+	if (at >= size - 1)
+		return 0;
+	g_gs_token = 10000 + (int)(osGetTime() % 90000);
+	g_gs_parts = (int)((at + GS_CHUNK - 1) / GS_CHUNK);
+	g_gs_sent = 0;
+	return 1;
+}
+
+/* the next part of a save, once the queue has gone out */
+static void gs_save_tick(void)
+{
+	if (g_gs_sent >= g_gs_parts || g_xq_first != g_xq_end)
+		return;
+	xq_send("!gsq x %d %d %d %.*s", g_gs_token, g_gs_sent + 1, g_gs_parts,
+		GS_CHUNK, g_gs_save + (size_t)g_gs_sent * GS_CHUNK);
+	++g_gs_sent;
+}
+
 /* 1 when text is the panel's, read and not to be shown */
 static int panel_line(const char *text)
 {
 	char line[160], *f[12], *p;
 	int n = 0;
 
+	if (!strncmp(text, "GSQ|", 4)) {
+		gsq_line(text + 4);
+		return 1;
+	}
 	if (strncmp(text, "squadpanel:", 11))
 		return 0;
 	snprintf(line, sizeof(line), "%s", text + 11);
@@ -18801,8 +19060,9 @@ static void xtext_row(int k, struct row *r)
 
 static void xsquad_row(int k, struct row *r)
 {
-	static const char *const more[] = { "Call all", "Dismiss all",
+	static const char *const more[] = { "Call all",	    "Dismiss all",
 					    "Give an item", "Auto-equip",
+					    "Follow",	    "Join fights",
 					    "Refresh" };
 	const struct mate *m = &g_pm[k];
 
@@ -18811,6 +19071,15 @@ static void xsquad_row(int k, struct row *r)
 		if (k - g_npm == XS_AUTO)
 			snprintf(r->right, sizeof(r->right), "%s",
 				 g_auto_equip ? "On" : "Off");
+		else if (k - g_npm == XS_FOLLOW)
+			snprintf(r->right, sizeof(r->right), "%s",
+				 g_xs_follow < 0 ? "-" :
+						   g_xs_follows[g_xs_follow]);
+		else if (k - g_npm == XS_ENGAGE)
+			snprintf(r->right, sizeof(r->right), "%s",
+				 g_xs_engage < 0 ? "-" :
+				 g_xs_engage	 ? "When you engage" :
+						   "After your swing");
 		r->colour = UI_GREY;
 		return;
 	}
@@ -18830,8 +19099,11 @@ static void xmate_row(int k, struct row *r)
 {
 	static const char *const what[] = {
 		"",
-		"Role",
-		"Mode",
+		"Gambits",
+		"Party role",
+		"Distance",
+		"Auto-attack",
+		"Rest in fights",
 		"Main job",
 		"Support job",
 		"Gear worn",
@@ -18848,11 +19120,33 @@ static void xmate_row(int k, struct row *r)
 			 m->out ? "Dismiss" : "Call");
 		r->colour = UI_GOLD;
 		break;
-	case XM_ROLE:
-		snprintf(r->right, sizeof(r->right), "%s", g_roles[m->role]);
+	case XM_GAMBITS:
+		snprintf(r->right, sizeof(r->right), "%s",
+			 m->set > 0 ? gs_set_name(m->set) : "Job rules");
+		r->colour = UI_GOLD;
 		break;
-	case XM_MODE:
-		snprintf(r->right, sizeof(r->right), "%s", g_modes[m->mode]);
+	case XM_PROLE:
+		snprintf(r->right, sizeof(r->right), "%s",
+			 m->prole >= 0 && m->prole < (int)ARRAY_SIZE(g_proles) ?
+				 g_proles[m->prole] :
+				 "Several");
+		break;
+	case XM_RANGE:
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_xm_range < 0 ? "-" : g_xm_ranges[g_xm_range]);
+		break;
+	case XM_AA:
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_xm_aa < 0 ? "-" : g_xm_aas[g_xm_aa]);
+		break;
+	case XM_REST:
+		if (g_xm_rest < 0)
+			snprintf(r->right, sizeof(r->right), "-");
+		else if (g_xm_rest == 0)
+			snprintf(r->right, sizeof(r->right), "Off");
+		else
+			snprintf(r->right, sizeof(r->right), "MP below %d%%",
+				 g_xm_rest * 10);
 		break;
 	case XM_JOB:
 		snprintf(r->right, sizeof(r->right), "%s",
@@ -18867,6 +19161,254 @@ static void xmate_row(int k, struct row *r)
 			 g_xm_lock ? "Lock all" : "Unlock all");
 		break;
 	default:
+		break;
+	}
+}
+
+/* "CURE_II" as "Cure II", the way the desktop editor names things */
+static void gs_pretty(char *out, size_t size, const char *name)
+{
+	size_t at = 0;
+	int first = 1, roman = 0;
+
+	for (const char *p = name; *p && at + 1 < size; ++p) {
+		if (*p == '_') {
+			out[at++] = ' ';
+			first = 1;
+			continue;
+		}
+		if (first)
+			roman = strspn(p, "IVX") == strcspn(p, "_");
+		out[at++] = first || roman ? *p : (char)tolower((u8)*p);
+		first = 0;
+	}
+	out[at] = 0;
+}
+
+/*
+ * The editor's targets, conditions and actions in short words, for a row
+ * of the bottom screen. A condition reads prefix, argument, suffix; one
+ * with no suffix takes no argument. Anything else is shown by its name.
+ */
+static const char *const g_gs_targets[][2] = {
+	{ "SELF", "Self" },
+	{ "PARTY", "Party" },
+	{ "PARTY_LOWEST_HPP", "Party, lowest HP" },
+	{ "TANK", "Tank" },
+	{ "CASTER", "Mage" },
+	{ "MELEE", "Melee" },
+	{ "RANGED", "Ranged" },
+	{ "TOP_ENMITY", "Has aggro" },
+	{ "TARGET", "Enemy" },
+	{ "MASTER", "You" },
+	{ "TRIGGER_SELF_ACTION_TARGET", "Self, on enemy" },
+	{ "ENEMY_ADD", "Add" },
+	{ "PARTY_FALLEN", "Fallen member" },
+	{ "MAIN_TANK", "Main tank" },
+	{ "OFF_TANK", "Off tank" },
+	{ "HEALER", "Healer" },
+};
+static const char *const g_gs_conds[][3] = {
+	{ "ALWAYS", "Always", NULL },
+	{ "HPP_LT", "HP < ", "%" },
+	{ "HPP_GTE", "HP >= ", "%" },
+	{ "MPP_LT", "MP < ", "%" },
+	{ "MPP_GTE", "MP >= ", "%" },
+	{ "TP_LT", "TP < ", "" },
+	{ "TP_GTE", "TP >= ", "" },
+	{ "LVL_LT", "Level < ", "" },
+	{ "LVL_GTE", "Level >= ", "" },
+	{ "HP_MISSING", "HP missing >= ", "" },
+	{ "HAS_MP_MPP_LT", "MP < ", "% (mages)" },
+	{ "HAS_MP_MPP_GTE", "MP >= ", "% (mages)" },
+	{ "RANDOM", "", "% chance" },
+	{ "TIMER", "Every ", "s" },
+	{ "STATUS", "Has ", "" },
+	{ "NOT_STATUS", "No ", "" },
+	{ "JA_ON_COOLDOWN", "", " on cooldown" },
+	{ "JA_READY", "", " ready" },
+	{ "ENEMY_NAMED", "Enemy is ", "" },
+	{ "WEAK_TO", "Weak to ", "" },
+	{ "HATE_LT", "Hate < ", "%" },
+	{ "HATE_GTE", "Hate >= ", "%" },
+	{ "HAS_TOP_ENMITY", "Has aggro", NULL },
+	{ "NOT_HAS_TOP_ENMITY", "No aggro", NULL },
+	{ "OUT_OF_COMBAT", "Out of combat", NULL },
+	{ "SC_AVAILABLE", "Skillchain open", NULL },
+	{ "MB_AVAILABLE", "Burst window", NULL },
+	{ "READYING_WS", "Readying a WS", NULL },
+	{ "READYING_MS", "Readying a TP move", NULL },
+	{ "CASTING_MA", "Casting", NULL },
+	{ "CASTING_DEBUFF", "Casting a debuff", NULL },
+	{ "ERASABLE", "Erasable debuff", NULL },
+	{ "DISPELLABLE", "Dispellable buff", NULL },
+	{ "PT_HAS_TANK", "Party has a tank", NULL },
+	{ "NOT_PT_HAS_TANK", "No tank in party", NULL },
+	{ "HAS_PET", "Pet out", NULL },
+	{ "NOT_HAS_PET", "No pet", NULL },
+	{ "IN_MELEE_REACH", "In melee reach", NULL },
+	{ "NOT_IN_MELEE_REACH", "Out of melee reach", NULL },
+};
+/* an action by its kind letter; "" for a kind that names its spell */
+static const char *const g_gs_kinds[][2] = {
+	{ "f", "Best " },
+	{ "s", "" },
+	{ "j", "" },
+	{ "r", "Ranged attack" },
+	{ "n", "Best nuke" },
+	{ "b", "Magic burst" },
+	{ "c", "Burst, tier " },
+	{ "g", "Best -ga nuke" },
+	{ "p", "" },
+	{ "e", "Best Enspell" },
+	{ "i", "" },
+	{ "t", "" },
+	{ "w", "" },
+	{ "h", "Cure to fit" },
+	{ "a", "Remove ailment" },
+	{ "z", "Erase" },
+	{ "x", "Shot: " },
+	{ "k", "SA/TA, then WS" },
+};
+
+static void gs_cond_text(char *out, size_t size, char *cond, const char *arg)
+{
+	char a[40];
+
+	/* ".S", ".E" and ".O" say whom it is checked on, and "or" */
+	cond[strcspn(cond, ".")] = 0;
+	gs_pretty(a, sizeof(a), arg);
+	for (size_t k = 0; k < ARRAY_SIZE(g_gs_conds); ++k) {
+		if (strcmp(g_gs_conds[k][0], cond))
+			continue;
+		if (!g_gs_conds[k][2])
+			snprintf(out, size, "%s", g_gs_conds[k][1]);
+		else
+			snprintf(out, size, "%s%s%s", g_gs_conds[k][1], a,
+				 g_gs_conds[k][2]);
+		return;
+	}
+	gs_pretty(out, size, cond);
+	if (a[0])
+		snprintf(out + strlen(out), size - strlen(out), " %s", a);
+}
+
+/* a rule as "Target: condition" on the left, its action on the right */
+static void gs_rule_text(const char *rule, struct row *r)
+{
+	char text[GS_RULE], *f[8] = { 0 }, *p = text, cond[48], what[32];
+	const char *target, *kind = "";
+	int n = 0;
+
+	snprintf(text, sizeof(text), "%s", rule);
+	while (n < 8 && p) {
+		f[n++] = p;
+		p = strchr(p, ',');
+		if (p)
+			*p++ = 0;
+	}
+	if (n < 8) {
+		snprintf(r->left, sizeof(r->left),
+			 "(a rule only the PC shows)");
+		return;
+	}
+	f[1][strcspn(f[1], ".-")] = 0;
+	target = f[1];
+	for (size_t k = 0; k < ARRAY_SIZE(g_gs_targets); ++k)
+		if (!strcmp(g_gs_targets[k][0], f[1]))
+			target = g_gs_targets[k][1];
+	gs_cond_text(cond, sizeof(cond), f[2], f[3]);
+	snprintf(r->left, sizeof(r->left), "%s: %s%s", target, cond,
+		 f[4][0] ? " +" : "");
+	for (size_t k = 0; k < ARRAY_SIZE(g_gs_kinds); ++k)
+		if (!strcmp(g_gs_kinds[k][0], f[6]))
+			kind = g_gs_kinds[k][1];
+	gs_pretty(what, sizeof(what), f[7]);
+	snprintf(r->right, sizeof(r->right), "%s%s", kind, what);
+}
+
+/* row 0 is the job's own rules, then the sets made for this job */
+static int xgsets_rows(void)
+{
+	return 1 + g_ngs + (g_gs_said[0] ? 1 : 0);
+}
+
+static void xgsets_row(int k, struct row *r)
+{
+	const struct gs_set *s = &g_gs[k - 1];
+	int on = k ? g_pmate.set == s->num : g_pmate.set <= 0;
+
+	if (k > g_ngs) {
+		snprintf(r->left, sizeof(r->left), "%s", g_gs_said);
+		r->colour = UI_GREY;
+		return;
+	}
+	if (!k) {
+		snprintf(r->left, sizeof(r->left), "Job rules (built in)");
+	} else {
+		snprintf(r->left, sizeof(r->left), "%s", s->name);
+		snprintf(r->right, sizeof(r->right), "%d rule%s%s", s->rules,
+			 s->rules == 1 ? "" : "s",
+			 strchr(s->flags, 'o') ? "" : ", copy");
+	}
+	if (on)
+		snprintf(r->right + strlen(r->right),
+			 sizeof(r->right) - strlen(r->right), "%sin use",
+			 r->right[0] ? ", " : "");
+	r->colour = on ? UI_GOLD : UI_WHITE;
+}
+
+/* the rules, then: use this set, save it */
+enum { XG_USE, XG_SAVE, XG_ROWS };
+
+static int xgrules_rows(void)
+{
+	return g_ngr + XG_ROWS + (g_gs_said[0] ? 1 : 0);
+}
+
+static void xgrules_row(int k, struct row *r)
+{
+	if (k < g_ngr) {
+		char *at = r->left;
+		size_t size = sizeof(r->left);
+		int n = snprintf(at, size, "%d ", k + 1);
+
+		if (g_gr[k][0] == '?') {
+			snprintf(at + n, size - (size_t)n,
+				 "(a rule only the PC shows)");
+		} else {
+			struct row rule = { 0 };
+
+			gs_rule_text(g_gr[k], &rule);
+			snprintf(at + n, size - (size_t)n, "%.56s", rule.left);
+			snprintf(r->right, sizeof(r->right), "%s", rule.right);
+		}
+		r->colour = k == g_gr_held    ? UI_GOLD :
+			    g_gr[k][0] == '1' ? UI_WHITE :
+						UI_GREY;
+		return;
+	}
+	switch (k - g_ngr) {
+	case XG_USE:
+		snprintf(r->left, sizeof(r->left), "Use for %s", g_pmate.name);
+		if (g_pmate.set == g_gr_num)
+			snprintf(r->right, sizeof(r->right), "in use");
+		r->colour = UI_GOLD;
+		break;
+	case XG_SAVE:
+		snprintf(r->left, sizeof(r->left), "%s",
+			 strchr(g_gr_flags, 'o') ? "Save" :
+						   "Save as a new set");
+		if (g_gs_parts)
+			snprintf(r->right, sizeof(r->right), "sending %d/%d",
+				 g_gs_sent, g_gs_parts);
+		else if (g_gr_dirty)
+			snprintf(r->right, sizeof(r->right), "changed");
+		r->colour = g_gr_dirty ? UI_GOLD : UI_GREY;
+		break;
+	default:
+		snprintf(r->left, sizeof(r->left), "%s", g_gs_said);
+		r->colour = UI_GREY;
 		break;
 	}
 }
@@ -18886,6 +19428,10 @@ static int xifo_rows(void)
 		return xcoop_rows();
 	case MAIN_XQR:
 		return 0;
+	case MAIN_XGSETS:
+		return xgsets_rows();
+	case MAIN_XGRULES:
+		return xgrules_rows();
 	default:
 		return g_nxt;
 	}
@@ -18906,7 +19452,26 @@ static void page_xifo(void)
 	} else if (g_main == MAIN_XMATE) {
 		page_list(g_pmate.name, "", XM_ROWS, g_main_at, g_main_top,
 			  xmate_row, "",
-			  "Left/Right: change  A: send  B: back");
+			  g_gs_said[0] ?
+				  g_gs_said :
+			  g_main_at == XM_GAMBITS ?
+				  "A: open  B: back" :
+				  "Left/Right: change  A: send  B: back");
+	} else if (g_main == MAIN_XGSETS) {
+		snprintf(corner, sizeof(corner), "%s",
+			 job_name((u8)g_pmate.mjob));
+		page_list("Gambits", corner, xgsets_rows(), g_main_at,
+			  g_main_top, xgsets_row, "",
+			  "A: open  Y: use  B: back");
+	} else if (g_main == MAIN_XGRULES) {
+		snprintf(corner, sizeof(corner), "%s%s", g_gr_job,
+			 strchr(g_gr_flags, 'o') ? "" : " copy");
+		page_list(g_gr_name[0] ? g_gr_name : "Gambits", corner,
+			  xgrules_rows(), g_main_at, g_main_top, xgrules_row,
+			  "Asking the server...",
+			  g_gr_held >= 0 ? "Up/Down: move  Y: put down" :
+			  g_gr_warned	 ? "Not saved: B again to leave" :
+					   "A: on/off  Y: move  B: back");
 	} else if (g_main == MAIN_XCAMP) {
 		page_list("Camp", "", XC_ROWS, g_main_at, g_main_top, xcamp_row,
 			  "", "Left/Right: change  A: send  B: back");
@@ -19008,10 +19573,20 @@ static void xmate_pad(u32 down)
 	int step = down & KEY_DLEFT ? -1 : 1;
 
 	if (down & (KEY_DLEFT | KEY_DRIGHT)) {
-		if (g_main_at == XM_ROLE)
-			m->role = (m->role + step + 5) % 5;
-		else if (g_main_at == XM_MODE)
-			m->mode = (m->mode + step + 3) % 3;
+		if (g_main_at == XM_PROLE)
+			m->prole = m->prole < 0 || m->prole > 5 ?
+					   0 :
+					   (m->prole + step + 6) % 6;
+		else if (g_main_at == XM_RANGE)
+			g_xm_range = g_xm_range < 0 ?
+					     0 :
+					     (g_xm_range + step + 7) % 7;
+		else if (g_main_at == XM_AA)
+			g_xm_aa = g_xm_aa < 0 ? 0 : (g_xm_aa + step + 3) % 3;
+		else if (g_main_at == XM_REST)
+			g_xm_rest = g_xm_rest < 0 ?
+					    0 :
+					    (g_xm_rest + step + 10) % 10;
 		else if (g_main_at == XM_JOB)
 			m->mjob = (m->mjob - 1 + 18 + step) % 18 + 1;
 		else if (g_main_at == XM_SUB)
@@ -19027,11 +19602,38 @@ static void xmate_pad(u32 down)
 		xq_command("!squad %s %d", m->out ? "dismiss" : "call",
 			   m->slot);
 		break;
-	case XM_ROLE:
-		xq_command("!squad role %d %s", m->slot, g_roles[m->role]);
+	case XM_GAMBITS:
+		page_leave();
+		page_enter(MAIN_XGSETS);
+		g_main_at = g_main_top = 0;
+		gs_ask_list();
 		break;
-	case XM_MODE:
-		xq_command("!squad mode %d %s", m->slot, g_modes[m->mode]);
+	case XM_PROLE:
+		if (m->prole >= 0 && m->prole <= 5) {
+			g_gsq_role = gsq_next();
+			xq_send("!gsq prs %d %d %d", g_gsq_role, m->slot,
+				m->prole);
+		}
+		break;
+	case XM_RANGE:
+		if (g_xm_range < 0)
+			break;
+		xq_send("!squad range %d %s", m->slot, g_xm_ranges[g_xm_range]);
+		/* a mate that is out takes its distance when called again */
+		if (m->out)
+			xq_send("!squad reapply %d", m->slot);
+		break;
+	case XM_AA:
+		if (g_xm_aa >= 0)
+			xq_send("!squad autoattack %d %s", m->slot,
+				g_xm_aas[g_xm_aa]);
+		break;
+	case XM_REST:
+		if (g_xm_rest == 0)
+			xq_send("!squad restfight %d off", m->slot);
+		else if (g_xm_rest > 0)
+			xq_send("!squad restfight %d %d", m->slot,
+				g_xm_rest * 10);
 		break;
 	case XM_JOB:
 		xq_command("!squad job %d %s", m->slot, job_name((u8)m->mjob));
@@ -19056,6 +19658,114 @@ static void xmate_pad(u32 down)
 		xq_ask(m->name, MAIN_XMATE, "!squad gearlock %d all %s",
 		       m->slot, g_xm_lock ? "on" : "off");
 		break;
+	}
+}
+
+/* the open mate runs set num from now on, 0 for its job's rules */
+static void gs_use(int num)
+{
+	if (num > 0)
+		xq_send("!squad ruleset %d %d", g_pmate.slot, num);
+	else
+		xq_send("!squad ruleset %d off", g_pmate.slot);
+	if (g_pmate.out)
+		xq_send("!squad reapply %d", g_pmate.slot);
+	gs_ask_mates();
+}
+
+static void xgsets_pad(u32 down)
+{
+	const struct gs_set *s = &g_gs[g_main_at - 1];
+
+	if (g_main_at > g_ngs)
+		return;
+	if (down & KEY_Y)
+		gs_use(g_main_at ? s->num : 0);
+	if (!(down & KEY_A))
+		return;
+	if (!g_main_at) {
+		gs_use(0);
+		return;
+	}
+	page_leave();
+	page_enter(MAIN_XGRULES);
+	g_main_at = g_main_top = 0;
+	gs_ask_set(s->num);
+}
+
+/*
+ * Save the set. One of ours goes back over itself; any other is saved as
+ * a new set of ours under a name typed here.
+ */
+static void gs_save(void)
+{
+	char name[25];
+	int mine = strchr(g_gr_flags, 'o') != NULL, ok;
+
+	if (g_gs_parts)
+		return;
+	for (int k = 0; k < g_ngr; ++k)
+		if (g_gr[k][0] == '?') {
+			snprintf(g_gs_said, sizeof(g_gs_said),
+				 "It has rules only the PC can save.");
+			return;
+		}
+	snprintf(name, sizeof(name), "%s", g_gr_name);
+	if (!mine && !type_text("The new set's name", name, sizeof(name)))
+		return;
+	/* the server takes letters, digits, - and _ for a space */
+	for (char *p = name; *p; ++p)
+		if (!isalnum((u8)*p) && *p != '-')
+			*p = '_';
+	if (!name[0])
+		return;
+	ok = mine ? gs_pack(g_gr_num, g_gr_rev, name) : gs_pack(0, "-", name);
+	snprintf(g_gs_said, sizeof(g_gs_said), "%s",
+		 ok ? "Saving..." : "The set is too long to send.");
+}
+
+/* after list_move: a held rule goes one row up or down with the cursor */
+static void xgrules_pad(u32 down)
+{
+	if (g_gr_held >= 0 && down & (KEY_DUP | KEY_DDOWN | KEY_L | KEY_R)) {
+		char rule[GS_RULE];
+		int from = g_gr_held;
+		int to = from + (down & KEY_DUP	  ? -1 :
+				 down & KEY_DDOWN ? 1 :
+						    0);
+
+		if (to >= 0 && to < g_ngr && to != from) {
+			memcpy(rule, g_gr[from], sizeof(rule));
+			memcpy(g_gr[from], g_gr[to], sizeof(rule));
+			memcpy(g_gr[to], rule, sizeof(rule));
+			g_gr_held = to;
+			g_gr_dirty = 1;
+		}
+		g_main_at = g_gr_held;
+		list_move(0, xgrules_rows(), PAGE_ROWS, &g_main_at,
+			  &g_main_top);
+		return;
+	}
+	if (down & KEY_Y && g_main_at < g_ngr) {
+		g_gr_held = g_gr_held >= 0 ? -1 : g_main_at;
+		return;
+	}
+	if (!(down & KEY_A))
+		return;
+	g_gr_held = -1;
+	if (g_main_at < g_ngr) {
+		if (g_gr[g_main_at][0] == '1' || g_gr[g_main_at][0] == '0') {
+			g_gr[g_main_at][0] ^= '0' ^ '1';
+			g_gr_dirty = 1;
+		}
+	} else if (g_main_at - g_ngr == XG_USE) {
+		if (g_gr_dirty)
+			snprintf(g_gs_said, sizeof(g_gs_said),
+				 "Save the changes first.");
+		else
+			gs_use(g_gr_num);
+	} else if (g_main_at - g_ngr == XG_SAVE && g_gr_dirty) {
+		gs_save();
 	}
 }
 
@@ -19085,15 +19795,33 @@ static void xifo_pad(u32 down)
 	char item[40];
 
 	if (down & KEY_B) {
+		/* changes not saved: a second B leaves them */
+		if (g_main == MAIN_XGRULES && g_gr_dirty && !g_gr_warned) {
+			g_gr_warned = 1;
+			g_gr_held = -1;
+			return;
+		}
 		/* the buttons' pages go back to their Main Menu page */
 		if (g_main == MAIN_XSQUAD || g_main == MAIN_XCAMP ||
 		    g_main == MAIN_XHELP || g_main == MAIN_XCOOP)
 			g_cmd_page = 1;
 		page_leave();
-		page_enter(g_main == MAIN_XMATE ? MAIN_XSQUAD :
-			   g_main == MAIN_XTEXT ? g_xt_back :
-			   g_main == MAIN_XQR	? MAIN_XCOOP :
-						  MAIN_TOP);
+		page_enter(g_main == MAIN_XMATE	  ? MAIN_XSQUAD :
+			   g_main == MAIN_XGSETS  ? MAIN_XMATE :
+			   g_main == MAIN_XGRULES ? MAIN_XGSETS :
+			   g_main == MAIN_XTEXT	  ? g_xt_back :
+			   g_main == MAIN_XQR	  ? MAIN_XCOOP :
+						    MAIN_TOP);
+		g_gs_said[0] = 0;
+		return;
+	}
+	if (g_main == MAIN_XGSETS) {
+		xgsets_pad(down);
+		return;
+	}
+	if (g_main == MAIN_XGRULES) {
+		g_gr_warned = 0;
+		xgrules_pad(down);
 		return;
 	}
 	if (g_main == MAIN_XCOOP) {
@@ -19120,9 +19848,22 @@ static void xifo_pad(u32 down)
 		       g_help_topic[g_main_at][0]);
 	} else if (g_main_at < g_npm) {
 		g_pmate = g_pm[g_main_at];
+		g_pmate.set = 0;
+		g_pmate.prole = -1;
+		g_xm_range = g_xm_aa = g_xm_rest = -1;
 		page_leave();
 		page_enter(MAIN_XMATE);
 		g_main_at = g_main_top = 0;
+		/* its set, its role, and the sets' names */
+		gs_ask_mates();
+		gs_ask_roles();
+		gs_ask_list();
+	} else if (g_main_at - g_npm == XS_FOLLOW) {
+		g_xs_follow = (g_xs_follow + 1) % 3;
+		xq_send("!squad follow %s", g_xs_follows[g_xs_follow]);
+	} else if (g_main_at - g_npm == XS_ENGAGE) {
+		g_xs_engage = g_xs_engage < 1;
+		xq_send("!squad engage %s", g_xs_engages[g_xs_engage]);
 	} else if (g_main_at - g_npm == XS_CALL) {
 		xq_command("!squad call all");
 	} else if (g_main_at - g_npm == XS_DISMISS) {

@@ -32129,6 +32129,7 @@ enum { UP_CHECK, UP_BUILDS, UP_START, UP_THIS, UP_ROWS };
 enum { UP_LATEST, UP_DOWNLOAD, UP_BUILDER, UP_CARD, UP_FOUND };
 static int g_up_testing, g_up_start; /* the settings in UPDATE_FILE */
 static int g_up_checked; /* 1 after a check that worked */
+static int g_up_sure; /* A asked once to install */
 static struct update_info g_update;
 static struct {
 	short at, len;
@@ -32179,6 +32180,58 @@ static void update_settings_save(void)
 static int update_newer(void)
 {
 	return g_up_checked && g_update.number > update_number(xi_release);
+}
+
+/* libctru's copy of the arguments the Homebrew Launcher started us with */
+extern int __system_argc;
+extern char **__system_argv;
+
+/* the .3dsx this app runs from */
+static const char *app_path(void)
+{
+	if (__system_argc > 0 && __system_argv[0] &&
+	    !strncmp(__system_argv[0], "sdmc:/", 6))
+		return __system_argv[0];
+	return "sdmc:/3ds/xizone.3dsx";
+}
+
+static void install_progress(long long done, long long total)
+{
+	char s[64];
+
+	snprintf(s, sizeof(s), "Installing %s: %d%%", g_update.release,
+		 total > 0 ? (int)(done * 100 / total) : 0);
+	title_draw(s);
+}
+
+/*
+ * The release found, fetched and installed; 1 when the app is to close,
+ * so that a CIA starts again as the new version
+ */
+static int update_install_now(void)
+{
+	char err[200] = "";
+	int cia = !envIsHomebrew();
+
+	g_up_sure = 0;
+	log_line("update: installing %s from %s\n", g_update.release,
+		 g_update.app.url);
+	install_progress(0, g_update.app.size);
+	if (!update_install(&g_update.app, cia ? NULL : app_path(),
+			    install_progress, err, sizeof(err))) {
+		log_line("update: %s\n", err);
+		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		g_title_good = 0;
+		return 0;
+	}
+	log_line("update: %s installed\n", g_update.release);
+	if (cia) {
+		aptSetChainloaderToSelf();
+		return 1;
+	}
+	said_good("%s installed. START closes the app: start it again.",
+		  g_update.release);
+	return 0;
 }
 
 /* the notes in lines that fit a row */
@@ -32264,8 +32317,15 @@ static void update_row(int k, struct row *r)
 		snprintf(r->right, sizeof(r->right), "%s", g_update.release);
 		break;
 	case UP_DOWNLOAD:
-		snprintf(r->left, sizeof(r->left), "Download");
-		if (g_update.has_app)
+		if (g_update.has_app && update_newer()) {
+			snprintf(r->left, sizeof(r->left), "Install update");
+			r->colour = UI_WHITE;
+		} else {
+			snprintf(r->left, sizeof(r->left), "Download");
+		}
+		if (g_update.has_app && g_up_sure)
+			snprintf(r->right, sizeof(r->right), "A again: install");
+		else if (g_update.has_app)
 			snprintf(r->right, sizeof(r->right), "%.1f MB",
 				 g_update.app.size / 1048576.0);
 		else
@@ -32324,11 +32384,16 @@ static void update_check_now(void)
 		said_good("%s is out.", g_update.release);
 }
 
-static void title_update(u32 down)
+static int title_update(u32 down)
 {
 	int row = g_title_at;
 
-	if (down & KEY_B) {
+	if (down & KEY_A && row == UP_ROWS + UP_DOWNLOAD &&
+	    g_update.has_app && update_newer()) {
+		if (g_up_sure)
+			return update_install_now();
+		g_up_sure = 1;
+	} else if (down & KEY_B) {
 		title_go(TITLE_PROFILES, updates_at());
 		g_title_said[0] = 0;
 	} else if (down & KEY_A && row == UP_CHECK) {
@@ -32343,6 +32408,7 @@ static void title_update(u32 down)
 		g_up_start = !g_up_start;
 		update_settings_save();
 	}
+	return 0;
 }
 
 /* the check at the start, when turned on: once while the app runs */
@@ -33709,6 +33775,7 @@ static int title_pages(void)
 			g_mate_doomed = -1;
 			g_hc_doomed = 0;
 			g_visit_doomed = g_visit_force = -1;
+			g_up_sure = 0;
 		}
 		if (g_title_page == TITLE_PROFILES) {
 			int r = title_profiles(down);
@@ -33723,7 +33790,8 @@ static int title_pages(void)
 		} else if (g_title_page == TITLE_CREATE) {
 			title_create(down);
 		} else if (g_title_page == TITLE_UPDATE) {
-			title_update(down);
+			if (title_update(down))
+				return -1;
 		} else {
 			title_xifo(down);
 		}

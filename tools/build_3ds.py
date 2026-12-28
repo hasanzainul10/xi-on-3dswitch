@@ -169,7 +169,8 @@ def build_id():
     both. The file is written only when they change, so compile_all()
     remakes it alone. A source archive has no .git, and names its commit
     and release in BUILD_ID (tools/release_3ds_src.py): git there would
-    name the folder around it, as a kit's."""
+    name the folder around it, as a kit's. XI3DS_RELEASE in the
+    environment names another release, to test updating from it."""
     commit, release = 'unknown', ''
     if os.path.exists(os.path.join(ROOT, '.git')):
         try:
@@ -191,6 +192,7 @@ def build_id():
             release = words[1] if len(words) > 1 else ''
         except OSError:
             pass
+    release = os.environ.get('XI3DS_RELEASE', release)
     src = os.path.join(OUT, 'build_id.c')
     text = (f'const char xi_build_id[] = "{commit}";\n'
             f'const char xi_release[] = "{release}";\n')

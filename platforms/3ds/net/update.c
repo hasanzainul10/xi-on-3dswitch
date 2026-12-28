@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <3ds.h>
 #include <psa/crypto.h>
 
 #include "https.h"
@@ -13,6 +14,8 @@
 #define REPO "https://github.com/hasanzainul10/xi-on-3dswitch"
 #define JSON_MOST 32768
 #define FORMAT 1
+/* what is written to the card or to AM at a time */
+#define CHUNK (256 * 1024)
 
 const char *update_channel(int testing)
 {
@@ -255,5 +258,176 @@ int update_check(int testing, const char *app, struct update_info *u,
 			snprintf(err, errn, "update.json has no release");
 	}
 	free(j);
+	return ok;
+}
+
+/* where update_install's download goes, as it comes */
+struct install {
+	psa_hash_operation_t hash;
+	Handle cia; /* AM's, for a CIA */
+	FILE *f; /* the .part file, for a .3dsx */
+	unsigned char *buf;
+	size_t fill;
+	u64 written;
+	long long total;
+	update_progress progress;
+	Result failed; /* AM's or the card's error, or 0 */
+};
+
+static int flush(struct install *in)
+{
+	u32 w = 0;
+
+	if (!in->fill)
+		return 1;
+	if (in->f) {
+		if (fwrite(in->buf, 1, in->fill, in->f) != in->fill)
+			in->failed = -1;
+	} else {
+		Result r = FSFILE_Write(in->cia, &w, in->written, in->buf,
+					(u32)in->fill, 0);
+
+		if (R_FAILED(r) || w != in->fill)
+			in->failed = R_FAILED(r) ? r : -1;
+	}
+	if (in->failed)
+		return 0;
+	in->written += in->fill;
+	in->fill = 0;
+	if (in->progress)
+		in->progress((long long)in->written, in->total);
+	return 1;
+}
+
+static int install_sink(void *ctx, const void *p, size_t n)
+{
+	struct install *in = ctx;
+	const unsigned char *b = p;
+
+	if (psa_hash_update(&in->hash, b, n) != PSA_SUCCESS)
+		return 0;
+	while (n) {
+		size_t k = CHUNK - in->fill;
+
+		if (k > n)
+			k = n;
+		memcpy(in->buf + in->fill, b, k);
+		in->fill += k;
+		b += k;
+		n -= k;
+		if (in->fill == CHUNK && !flush(in))
+			return 0;
+	}
+	return 1;
+}
+
+/* whether the hash finished is the hex digest want */
+static int hash_is(psa_hash_operation_t *h, const char *want)
+{
+	unsigned char d[32];
+	char hex[65];
+	size_t n;
+
+	if (psa_hash_finish(h, d, sizeof(d), &n) != PSA_SUCCESS || n != 32)
+		return 0;
+	for (size_t i = 0; i < 32; ++i)
+		snprintf(hex + 2 * i, 3, "%02x", d[i]);
+	return !strcmp(hex, want);
+}
+
+/* the .part file over path, the old file kept until it is in place */
+static int put_over(const char *part, const char *path, char *err,
+		    size_t errn)
+{
+	char old[300];
+
+	snprintf(old, sizeof(old), "%s.old", path);
+	remove(old);
+	if (rename(path, old)) {
+		FILE *f = fopen(path, "rb");
+
+		if (f) {
+			fclose(f);
+			snprintf(err, errn, "%s could not be replaced", path);
+			return 0;
+		}
+	}
+	if (rename(part, path)) {
+		rename(old, path);
+		snprintf(err, errn, "%s could not be replaced", path);
+		return 0;
+	}
+	remove(old);
+	return 1;
+}
+
+int update_install(const struct update_app *a, const char *path,
+		   update_progress progress, char *err, size_t errn)
+{
+	struct install in = { .total = a->size, .progress = progress };
+	struct https h = { 0 };
+	char part[300];
+	long long got;
+	int ok = 0;
+
+	in.hash = psa_hash_operation_init();
+	in.buf = malloc(CHUNK);
+	if (!in.buf || psa_crypto_init() != PSA_SUCCESS ||
+	    psa_hash_setup(&in.hash, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+		snprintf(err, errn, "out of memory");
+		free(in.buf);
+		return 0;
+	}
+	if (path) {
+		snprintf(part, sizeof(part), "%s.part", path);
+		in.f = fopen(part, "wb");
+		if (!in.f) {
+			snprintf(err, errn, "%s could not be written", part);
+			goto out;
+		}
+	} else if (R_FAILED(amInit())) {
+		snprintf(err, errn, "The system's title service did not start.");
+		goto out;
+	} else if (R_FAILED(in.failed = AM_StartCiaInstall(MEDIATYPE_SD,
+							     &in.cia))) {
+		snprintf(err, errn, "The install did not start (%08lx).",
+			 (unsigned long)in.failed);
+		amExit();
+		goto out;
+	}
+	got = https_get(&h, a->url, 1, 0, install_sink, &in, err, errn);
+	https_close(&h);
+	if (got >= 0)
+		flush(&in);
+	if (in.failed)
+		snprintf(err, errn, "Writing the update failed (%08lx).",
+			 (unsigned long)in.failed);
+	else if (got >= 0 && got != a->size)
+		snprintf(err, errn, "The download is %lld bytes, not %lld.",
+			 got, a->size);
+	else if (got >= 0 && !hash_is(&in.hash, a->sha256))
+		snprintf(err, errn, "The download is damaged: not installed.");
+	else
+		ok = got >= 0;
+	if (path) {
+		fclose(in.f);
+		if (ok)
+			ok = put_over(part, path, err, errn);
+		else
+			remove(part);
+	} else {
+		Result r = ok ? AM_FinishCiaInstall(in.cia) :
+				AM_CancelCIAInstall(in.cia);
+
+		if (ok && R_FAILED(r)) {
+			snprintf(err, errn, "The system refused the update "
+				 "(%08lx).", (unsigned long)r);
+			ok = 0;
+		}
+		amExit();
+	}
+out:
+	psa_hash_abort(&in.hash);
+	free(in.buf);
 	return ok;
 }

@@ -49,5 +49,15 @@ const char *update_channel(int testing);
  */
 int update_check(int testing, const char *app, struct update_info *u,
 		 char *err, size_t errn);
+/* how much of total is fetched so far, for a progress line */
+typedef void (*update_progress)(long long done, long long total);
+/*
+ * a's file fetched and checked against its sha256: a CIA installed into
+ * the system, or a .3dsx put over path (path NULL for a CIA). Nothing is
+ * changed unless the whole file arrives with the right hash. 1, or 0 with
+ * a message.
+ */
+int update_install(const struct update_app *a, const char *path,
+		   update_progress progress, char *err, size_t errn);
 /* release's number, as update.json gives it: 3ds-vA.B.C is A*10000+B*100+C */
 int update_number(const char *release);

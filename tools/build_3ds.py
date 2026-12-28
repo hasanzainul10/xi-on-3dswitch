@@ -307,6 +307,9 @@ def zone(pack=None, chars=None, char=None, offline=False):
          os.path.join(romfs, 'zone.shbin'), 'platforms/3ds/zone.v.pica'])
     run([os.path.join(TOOLS, 'picasso'), '-o',
          os.path.join(romfs, 'chars.shbin'), 'platforms/3ds/chars.v.pica'])
+    # the sign-in pages' art: XI on Anything's crystal, the XIFO emblem
+    run([os.path.join(TOOLS, 'tex3ds'), '-f', 'rgba4', '-z', 'none', '-o',
+         os.path.join(romfs, 'art.t3x'), 'platforms/3ds/art.png'])
     if pack:
         shutil.copy(pack, os.path.join(romfs, 'zone.xz3'))
     if chars:

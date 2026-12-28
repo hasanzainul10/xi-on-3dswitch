@@ -10120,6 +10120,49 @@ static void pol_frame(float x, float y, float w, float h)
 	ui_fill(x + w - 1, y, x + w, y + h, POL_LINE);
 }
 
+/*
+ * The sign-in pages' own art (platforms/3ds/art.png, in the romfs): XI on
+ * Anything's crystal and the XIFO emblem, at 64, 32 and 16 pixels.
+ * tex3ds keeps the image's top at the texture's last row, so v runs up.
+ */
+#define ART "xiart"
+#define ART_PX 128
+static C3D_Tex g_art_tex;
+static int g_art;
+
+static void art_load(void)
+{
+	static int tried;
+	Tex3DS_Texture t;
+	FILE *f;
+
+	if (tried)
+		return;
+	tried = 1;
+	f = fopen("romfs:/art.t3x", "rb");
+	if (!f)
+		return;
+	t = Tex3DS_TextureImportStdio(f, &g_art_tex, NULL, false);
+	fclose(f);
+	if (!t)
+		return;
+	Tex3DS_TextureFree(t);
+	C3D_TexSetFilter(&g_art_tex, GPU_LINEAR, GPU_LINEAR);
+	ui_texture(ART, &g_art_tex, ART_PX, ART_PX);
+	g_art = 1;
+}
+
+/* the crystal (fo 0) or the emblem (fo 1), size 64, 32 or 16 */
+static void art_draw(float x, float y, int size, int fo)
+{
+	float u = size == 64 ? fo * 64 : size == 32 ? fo * 32 : 64 + fo * 16;
+	float v = size == 64 ? 0 : 64;
+
+	if (g_art)
+		ui_image(x, y, x + size, y + size, ART, u, ART_PX - v,
+			 u + size, ART_PX - v - size);
+}
+
 /* the game's windows are mostly clear over the world: a backdrop here */
 static void backdrop(const char *title, const char *corner)
 {
@@ -10202,10 +10245,20 @@ void page_list(const char *title, const char *corner, int n, int at, int top,
 		u32 c;
 
 		row(k, &w);
+		if (w.head) {
+			float hw = ui_small_width(w.left);
+
+			ui_print_small(LIST_X + 10, y + 6, w.left, POL_PALE);
+			ui_fill(LIST_X + 16 + hw, y + ROW_H / 2,
+				LIST_X + LIST_W - 18, y + ROW_H / 2 + 1,
+				0x8CB4EC70u);
+			continue;
+		}
 		c = k != at ? w.colour : g_pol ? UI_WHITE : UI_GOLD;
 		fit(w.right, sizeof(w.right), LIST_W / 2);
 		rw = ui_print_width(w.right);
-		text_x = w.icon || w.crest || w.image || w.tag[0] || w.job ?
+		text_x = w.icon || w.crest || w.image || w.tag[0] || w.job ||
+					 w.art ?
 				 TEXT_X + ICON_PX + 4 :
 				 TEXT_X;
 		fit(w.left, sizeof(w.left), LIST_X + LIST_W - 24 - rw - text_x);
@@ -10227,6 +10280,9 @@ void page_list(const char *title, const char *corner, int n, int at, int top,
 			ui_image(TEXT_X, y + (ROW_H - ICON_PX) / 2,
 				 TEXT_X + ICON_PX, y + (ROW_H + ICON_PX) / 2,
 				 w.image, 0, 0, 16, 16);
+		if (w.art)
+			art_draw(TEXT_X + (ICON_PX - 16) / 2,
+				 y + (ROW_H - 16) / 2, 16, w.art - 1);
 		if (w.tag[0]) {
 			float ty = y + (ROW_H - ICON_PX) / 2;
 
@@ -31410,6 +31466,140 @@ static int updates_at(void)
 	return g_nprofiles + 3 + other_row();
 }
 
+/*
+ * The Sign in page shows its rows in sections under headings. The rows
+ * keep their numbers (the profiles, then New profile, Scan QR code, Play
+ * offline, the other app and Updates), so the cursor is still one of
+ * them. g_signs is the order shown: a row, or a heading as HEAD_ONLINE,
+ * HEAD_HERE or HEAD_MORE.
+ */
+#define HEAD_ONLINE -1
+#define HEAD_HERE -2
+#define HEAD_MORE -3
+static short g_signs[NET_PROFILES + 12];
+static int g_nsigns;
+static int g_local_ok; /* local_available(), read once */
+
+/* a profile that plays Forever Offline: its world, the PC's or a visit */
+static int profile_fo(int k)
+{
+	const struct net_profile *p = &g_profiles[k];
+
+	return !strcmp(p->set, "xifo") || !strcmp(p->server, "local-fo") ||
+	       p->home[0];
+}
+
+/* a profile that plays on this 3DS, in this app or the other */
+static int profile_here(int k)
+{
+	return !strcmp(g_profiles[k].server, LOCAL_SERVER) || other_profile(k);
+}
+
+static void picks_make(void)
+{
+	int n = 0, here = 0;
+
+	for (int k = 0; k < g_nprofiles; ++k) {
+		if (profile_here(k))
+			continue;
+		if (!n)
+			g_signs[n++] = HEAD_ONLINE;
+		g_signs[n++] = (short)k;
+	}
+	g_signs[n++] = HEAD_HERE;
+	for (int k = 0; k < g_nprofiles; ++k) {
+		if (!profile_here(k))
+			continue;
+		g_signs[n++] = (short)k;
+		here |= !strcmp(g_profiles[k].server, LOCAL_SERVER);
+	}
+	/* Play offline makes the offline profile: once there, it is enough */
+	if (!here || !g_local_ok)
+		g_signs[n++] = (short)(g_nprofiles + 2);
+	if (other_row())
+		g_signs[n++] = (short)(g_nprofiles + 3);
+	g_signs[n++] = HEAD_MORE;
+	g_signs[n++] = (short)g_nprofiles;
+	g_signs[n++] = (short)(g_nprofiles + 1);
+	g_signs[n++] = (short)updates_at();
+	g_nsigns = n;
+}
+
+/* where row k shows, or the first row when it does not */
+static int pick_of(int k)
+{
+	for (int v = 0; v < g_nsigns; ++v)
+		if (g_signs[v] == k)
+			return v;
+	for (int v = 0; v < g_nsigns; ++v)
+		if (g_signs[v] >= 0)
+			return v;
+	return 0;
+}
+
+/* the window's top kept so that v shows, with its heading when above it */
+static void pick_view(int v, int *top)
+{
+	if (v > 0 && g_signs[v - 1] < 0 && *top == v)
+		*top = v - 1;
+	if (v < *top)
+		*top = v;
+	if (v >= *top + PAGE_ROWS)
+		*top = v - PAGE_ROWS + 1;
+}
+
+/* the D-pad, L and R on the Sign in page, over the headings */
+static void picks_move(u32 down)
+{
+	int v, dir = down & (KEY_DUP | KEY_L) ? -1 : 1;
+
+	picks_make();
+	v = pick_of(g_title_at);
+	list_move(down, g_nsigns, PAGE_ROWS, &v, &g_title_top);
+	while (g_signs[v] < 0) {
+		/* L at the top heading: down to the first row */
+		if (dir < 0 && v == 0 && !(down & KEY_DUP))
+			dir = 1;
+		v = (v + dir + g_nsigns) % g_nsigns;
+	}
+	g_title_at = g_signs[v];
+	pick_view(v, &g_title_top);
+}
+
+static void profile_row(int k, struct row *r)
+{
+	if (k < g_nprofiles) {
+		snprintf(r->left, sizeof(r->left), "%s", g_profiles[k].label);
+		snprintf(r->right, sizeof(r->right), "%s",
+			 k == g_forget	    ? "X again: forget" :
+			 other_profile(k) ? "other app" :
+					    g_profiles[k].server);
+		r->colour = k == g_forget ? BAD_COLOUR : UI_WHITE;
+		r->art = (u8)(1 + profile_fo(k));
+	} else if (k == updates_at()) {
+		snprintf(r->left, sizeof(r->left), "Updates");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 xi_release[0] ? xi_release : "");
+		snprintf(r->tag, sizeof(r->tag), "UP");
+		r->tag_colour = 0x3C5A8CFFu;
+#ifdef OTHER_SERVER
+	} else if (k == g_nprofiles + 3) {
+		snprintf(r->left, sizeof(r->left), "%s", OTHER_PLAY);
+		snprintf(r->right, sizeof(r->right), "other app");
+		r->art = (u8)(1 + !strcmp(OTHER_SERVER, "local-fo"));
+#endif
+	} else if (k == g_nprofiles + 2) {
+		snprintf(r->left, sizeof(r->left), "Play offline");
+		r->art = (u8)(1 + !strcmp(LOCAL_SERVER, "local-fo"));
+	} else {
+		snprintf(r->left, sizeof(r->left), "%s",
+			 k == g_nprofiles ? "New profile" : "Scan QR code");
+		snprintf(r->tag, sizeof(r->tag), "%s",
+			 k == g_nprofiles ? "+" : "QR");
+		r->tag_colour = 0x3C5A8CFFu;
+	}
+}
+
 static void title_row(int k, struct row *r)
 {
 	static const row_of xifo_rows[] = {
@@ -31453,31 +31643,15 @@ static void title_row(int k, struct row *r)
 		}
 		return;
 	}
-	if (k < g_nprofiles) {
-		snprintf(r->left, sizeof(r->left), "%s", g_profiles[k].label);
-		snprintf(r->right, sizeof(r->right), "%s",
-			 k == g_forget	    ? "X again: forget" :
-			 other_profile(k) ? "other app" :
-					    g_profiles[k].server);
-		r->colour = k == g_forget ? BAD_COLOUR : UI_WHITE;
-	} else if (k == updates_at()) {
-		snprintf(r->left, sizeof(r->left), "Updates");
-		snprintf(r->right, sizeof(r->right), "%s",
-			 xi_release[0] ? xi_release : "");
-		r->colour = UI_GREY;
-#ifdef OTHER_SERVER
-	} else if (k == g_nprofiles + 3) {
-		snprintf(r->left, sizeof(r->left), "%s", OTHER_PLAY);
-		snprintf(r->right, sizeof(r->right), "other app");
-		r->colour = UI_GREY;
-#endif
-	} else {
-		snprintf(r->left, sizeof(r->left), "%s",
-			 k == g_nprofiles     ? "New profile" :
-			 k == g_nprofiles + 1 ? "Scan QR code" :
-						"Play offline");
-		r->colour = UI_GREY;
+	if (g_signs[k] >= 0) {
+		profile_row(g_signs[k], r);
+		return;
 	}
+	r->head = 1;
+	snprintf(r->left, sizeof(r->left), "%s",
+		 g_signs[k] == HEAD_ONLINE ? "ONLINE" :
+		 g_signs[k] == HEAD_HERE	  ? "ON THIS 3DS" :
+					    "MORE");
 }
 
 /* the rows of the page shown */
@@ -31485,7 +31659,8 @@ static int title_rows(void)
 {
 	switch (g_title_page) {
 	case TITLE_PROFILES:
-		return updates_at() + 1;
+		picks_make();
+		return g_nsigns;
 	case TITLE_CHARS:
 		return g_login.ncharacters;
 	case TITLE_MENU:
@@ -31673,10 +31848,282 @@ static void title_scene_end(void)
 	g_title_tick = 0;
 }
 
+/* which art the page's top screen wears: 1 the XIFO emblem, 0 the crystal */
+static int title_fo(void)
+{
+	int k = g_title_at;
+
+	if (g_title_page == TITLE_UPDATE)
+		return !strcmp(update_app(), "offline-fo");
+	if (g_title_page != TITLE_PROFILES)
+		return g_xifo || profile_fo(g_profile);
+	if (k < g_nprofiles)
+		return profile_fo(k);
+#ifdef OTHER_SERVER
+	if (k == g_nprofiles + 3 && other_row())
+		return !strcmp(OTHER_SERVER, "local-fo");
+#endif
+	if (k == g_nprofiles + 2)
+		return !strcmp(LOCAL_SERVER, "local-fo");
+	return !strcmp(update_app(), "offline-fo");
+}
+
+/* what a profile is, on the top screen's card, and its tag's colour */
+static const char *profile_kind(int k, u32 *colour)
+{
+	const struct net_profile *p = &g_profiles[k];
+
+	if (other_profile(k)) {
+		*colour = 0xA8742CFFu;
+		return "OTHER APP";
+	}
+	if (!strcmp(p->server, LOCAL_SERVER)) {
+		*colour = 0x2E8C56FFu;
+		return "THIS 3DS";
+	}
+	if (p->home[0]) {
+		*colour = 0x2A8CA8FFu;
+		return "VISIT";
+	}
+	if (!strcmp(p->set, "xifo")) {
+		*colour = 0x7A54B8FFu;
+		return "PC LINK";
+	}
+	*colour = POL_LIT;
+	return "ONLINE";
+}
+
+/* the top screen's card: the lit row on Sign in, else the page */
+struct top_card {
+	const char *kind;
+	u32 colour;
+	char name[64], line[80], right[40], more[80];
+};
+
+static void sign_in_card(struct top_card *c)
+{
+	int k = g_title_at;
+	char path[64];
+	struct stat st;
+
+	c->colour = 0x3C5A8CFFu;
+	if (k < g_nprofiles) {
+		const struct net_profile *p = &g_profiles[k];
+
+		c->kind = profile_kind(k, &c->colour);
+		snprintf(c->name, sizeof(c->name), "%s", p->label);
+		if (other_profile(k)) {
+#ifdef OTHER_SERVER
+			snprintf(c->line, sizeof(c->line), "%s", OTHER_APP);
+#endif
+			snprintf(c->more, sizeof(c->more),
+				 "A closes this app and starts that one.");
+			return;
+		}
+		snprintf(c->line, sizeof(c->line), "%s", p->server);
+		if (!strcmp(p->server, LOCAL_SERVER)) {
+			snprintf(c->more, sizeof(c->more), "%s",
+				 g_local_ok ? "Your world on this card." :
+					      "This app has no offline server.");
+			return;
+		}
+		if (p->version[0])
+			snprintf(c->right, sizeof(c->right), "%s / %d.%d.%d",
+				 p->version, p->loader[0], p->loader[1],
+				 p->loader[2]);
+		else
+			snprintf(c->right, sizeof(c->right),
+				 "net.txt's versions");
+		net_account_path(k, path, sizeof(path));
+		snprintf(c->more, sizeof(c->more), "%s",
+			 stat(path, &st) ? "No saved sign-in yet." :
+					   "Sign-in saved.");
+		return;
+	}
+	if (k == updates_at()) {
+		c->kind = "APP";
+		snprintf(c->name, sizeof(c->name), "Updates");
+		snprintf(c->line, sizeof(c->line), "This app: %s",
+			 xi_release[0] ? xi_release : "a local build");
+		snprintf(c->more, sizeof(c->more),
+			 "Checks for a newer app and offline card.");
+		return;
+	}
+#ifdef OTHER_SERVER
+	if (k == g_nprofiles + 3) {
+		c->kind = "OTHER APP";
+		c->colour = 0xA8742CFFu;
+		snprintf(c->name, sizeof(c->name), "%s", OTHER_PLAY);
+		snprintf(c->line, sizeof(c->line), "%s", OTHER_APP);
+		snprintf(c->more, sizeof(c->more),
+			 "A closes this app and starts that one.");
+		return;
+	}
+#endif
+	if (k == g_nprofiles + 2) {
+		c->kind = "THIS 3DS";
+		c->colour = 0x2E8C56FFu;
+		snprintf(c->name, sizeof(c->name), "Play offline");
+		snprintf(c->line, sizeof(c->line), "%s",
+			 g_local_ok ? "With the server inside this app." :
+				      "No server here: the viewer only.");
+		return;
+	}
+	c->kind = "ADD";
+	snprintf(c->name, sizeof(c->name), "%s",
+		 k == g_nprofiles ? "New profile" : "Scan QR code");
+	snprintf(c->line, sizeof(c->line), "%s",
+		 k == g_nprofiles ? "Type a server's address." :
+				    "From the code the PC server shows.");
+}
+
+/* the pages after Sign in: the profile's kind, the page and its use */
+static void page_card(struct top_card *c, const char *title)
+{
+	static const char *const uses[] = {
+		"",
+		"Who to play. Y makes the default.",
+		"What to do with this profile.",
+		"Make a new adventurer.",
+		"Whose squad to set up.",
+		"The mates who fight beside you.",
+		"How this mate fights.",
+		"Hire a new squad mate.",
+		"A character with harder rules.",
+		"Play in another Forever Offline world.",
+		"This 3DS's offline server and save.",
+		"Keep the app and its offline card new.",
+	};
+
+	if (g_title_page == TITLE_UPDATE) {
+		c->kind = "APP";
+		c->colour = 0x3C5A8CFFu;
+	} else {
+		c->kind = profile_kind(g_profile, &c->colour);
+	}
+	snprintf(c->name, sizeof(c->name), "%s", title);
+	snprintf(c->line, sizeof(c->line), "%s", uses[g_title_page]);
+	if (g_title_page == TITLE_CHARS && g_title_deleting)
+		snprintf(c->line, sizeof(c->line),
+			 "A twice deletes the one lit. It cannot come back.");
+}
+
+/* the pages walked to this one, as "Sign in > catseye > Characters" */
+static void title_path(char *s, size_t n, const char *title)
+{
+	const char *at = g_profiles[g_profile].label;
+	const char *who = g_nxchars ? g_xchars[g_xchar].name : "";
+
+	switch (g_title_page) {
+	case TITLE_PROFILES:
+		snprintf(s, n, "Sign in");
+		break;
+	case TITLE_UPDATE:
+	case TITLE_SERVER:
+		snprintf(s, n, "Sign in / %s", title);
+		break;
+	case TITLE_MENU:
+		snprintf(s, n, "Sign in / %s", at);
+		break;
+	case TITLE_SQUAD:
+	case TITLE_MATE_NEW:
+		snprintf(s, n, "Sign in / %s / Squad / %s", at, who);
+		break;
+	case TITLE_MATE:
+		snprintf(s, n, "Sign in / %s / Squad / %s / %s", at, who,
+			 title);
+		break;
+	default:
+		snprintf(s, n, "Sign in / %s / %s", at, title);
+		break;
+	}
+}
+
+/*
+ * The top screen of the sign-in pages: the app's band (the art of the
+ * lit profile's game, the release), the game's logo, a card saying what
+ * the lit row or the page is, what was said on a box of its own, and the
+ * pages walked to here. With the page's character on the right, all of
+ * it keeps to the left.
+ */
+static void title_top(const char *doing, const char *title)
+{
+	const char *head = "FINAL FANTASY XI";
+	int fo = title_fo();
+	/* the middle of the words: the screen's, or left of the character */
+	float mid = g_title_me ? 144.0f : UI_TOP_W / 2.0f;
+	float right = g_title_me ? 2 * mid - 16 : UI_TOP_W - 16;
+	struct top_card c = { 0 };
+	char s[300];
+
+	ui_screen(UI_TOP);
+	ui_clear();
+	pol_gradient(0, 0, UI_TOP_W, UI_H, POL_DEEP, POL_LOW);
+	/* the band */
+	pol_gradient(0, 0, UI_TOP_W, 36, 0x060C20FFu, 0x10204AFFu);
+	ui_fill(0, 36, UI_TOP_W, 37, POL_LINE);
+	art_draw(10, 2, 32, fo);
+	ui_print(g_art ? 48 : 12, 10,
+		 fo ? "XI Forever Offline" : "XI on Anything", UI_WHITE);
+	if (xi_release[0])
+		ui_print_small(UI_TOP_W - 12 - ui_small_width(xi_release), 13,
+			       xi_release, POL_PALE);
+	if (ui_has_image(TITLE_LOGO))
+		/* the logo's rows in the image: the words, then ONLINE */
+		ui_image(mid - 128, 44, mid + 128, 44 + 68, TITLE_LOGO, 0, 42,
+			 256, 110);
+	else
+		ui_print(mid - ui_print_width(head) / 2, 68, head, UI_GOLD);
+	/* the card */
+	if (g_title_page == TITLE_PROFILES)
+		sign_in_card(&c);
+	else
+		page_card(&c, title);
+	ui_fill(16, 118, right, 180, 0x00000050u);
+	pol_frame(16, 118, right - 16, 62);
+	if (c.kind) {
+		float w = ui_small_width(c.kind) + 10;
+
+		ui_fill(24, 124, 24 + w, 138, c.colour);
+		ui_print_small(29, 125, c.kind, UI_WHITE);
+		snprintf(s, sizeof(s), "%s", c.name);
+		fit(s, sizeof(s), right - 40 - w);
+		ui_print(32 + w, 123, s, UI_WHITE);
+	}
+	if (c.right[0] && !g_title_me)
+		ui_print_small(right - 8 - ui_small_width(c.right), 145,
+			       c.right, POL_PALE);
+	snprintf(s, sizeof(s), "%s", c.line);
+	fit_small(s, sizeof(s),
+		  right - 40 -
+			  (c.right[0] && !g_title_me ?
+				   ui_small_width(c.right) + 8 :
+				   0));
+	ui_print_small(24, 145, s, POL_PALE);
+	snprintf(s, sizeof(s), "%s", c.more);
+	fit_small(s, sizeof(s), right - 40);
+	ui_print_small(24, 162, s, UI_GREY);
+	/* what was said */
+	if (doing[0] || g_title_said[0]) {
+		u32 tone = doing[0]	    ? UI_WHITE :
+			   g_title_good ? 0x5AD28CFFu :
+					  BAD_COLOUR;
+
+		snprintf(s, sizeof(s), "%s", doing[0] ? doing : g_title_said);
+		fit_small(s, sizeof(s), right - 36);
+		ui_fill(16, 186, right, 206, 0x00000090u);
+		ui_fill(16, 186, 19, 206, tone);
+		ui_print_small(26, 190, s, doing[0] ? UI_WHITE : tone);
+	}
+	title_path(s, sizeof(s), title);
+	fit_small(s, sizeof(s), right - 16);
+	ui_print_small(16, 216, s, POL_PALE);
+}
+
 static void title_draw(const char *doing)
 {
 	static const char *const keys[] = {
-		"A: sign in  Y: versions  X: forget  START: quit",
+		"A: sign in  Y: versions  X: forget",
 		"A: enter  Y: default  B: back",
 		"A: open  B: back",
 		"Left/Right: change  A: choose  B: back",
@@ -31703,54 +32150,24 @@ static void title_draw(const char *doing)
 		"Offline server",
 		"Updates",
 	};
-	const char *head = "FINAL FANTASY XI";
 	const char *title = titles[g_title_page], *hint = keys[g_title_page];
 	const char *where = g_profiles[g_profile].label;
-	char corner[40] = "";
-	/* the middle of the words: the screen's, or left of the character */
-	float mid = g_title_me ? 144.0f : UI_TOP_W / 2.0f;
+	int at = g_title_at, top = g_title_top;
 
 	title_pose();
-	ui_screen(UI_TOP);
-	ui_clear();
-	/* the game's own logo, on PlayOnline's blue */
-	pol_gradient(0, 0, UI_TOP_W, UI_H, POL_DEEP, POL_LOW);
-	pol_frame(8, 8, UI_TOP_W - 16, UI_H - 16);
-	if (ui_has_image(TITLE_LOGO)) {
-		/* the logo's rows in the image: the words, then ONLINE */
-		ui_image(mid - 128, 56, mid + 128, 56 + 68, TITLE_LOGO, 0, 42,
-			 256, 110);
-	} else {
-		ui_print(mid - ui_print_width(head) / 2, 80, head, UI_GOLD);
-	}
-	ui_print_small(mid - ui_small_width("New Nintendo 3DS") / 2, 128,
-		       "New Nintendo 3DS", UI_GREY);
-	if (g_title_page == TITLE_PROFILES && g_title_at < g_nprofiles) {
-		const struct net_profile *p = &g_profiles[g_title_at];
-
-		if (p->version[0])
-			snprintf(corner, sizeof(corner), "%s / %d.%d.%d",
-				 p->version, p->loader[0], p->loader[1],
-				 p->loader[2]);
-		else
-			snprintf(corner, sizeof(corner), "net.txt's versions");
-	}
-	if (doing[0] || g_title_said[0]) {
-		char s[300];
-
-		snprintf(s, sizeof(s), "%s", doing[0] ? doing : g_title_said);
-		fit_small(s, sizeof(s),
-			  g_title_me ? 2 * mid - 24 : UI_TOP_W - 20);
-		ui_print_small(mid - ui_small_width(s) / 2, 150, s,
-			       doing[0] || g_title_good ? UI_WHITE :
-							  BAD_COLOUR);
-	}
 	switch (g_title_page) {
 	case TITLE_PROFILES:
-		where = corner;
+		where = xi_release;
+		at = pick_of(g_title_at);
+		pick_view(at, &g_title_top);
+		top = g_title_top;
 		if (g_title_at < g_nprofiles &&
 		    !strcmp(g_profiles[g_title_at].server, LOCAL_SERVER))
 			hint = "A: play  ZR: visit  SELECT: setup  X: forget";
+		else if (g_title_at < g_nprofiles && !other_profile(g_title_at))
+			;
+		else
+			hint = "A: choose  START: quit";
 		break;
 	case TITLE_MENU:
 		title = g_profiles[g_profile].label;
@@ -31782,8 +32199,9 @@ static void title_draw(const char *doing)
 	default:
 		break;
 	}
-	page_list(title, where, title_rows(), g_title_at, g_title_top,
-		  title_row, "No characters yet.", hint);
+	title_top(doing, title);
+	page_list(title, where, title_rows(), at, top, title_row,
+		  "No characters yet.", hint);
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 	C3D_RenderTargetClear(g_top, C3D_CLEAR_ALL, 0x000000FF, 0);
 	ui_render_top(g_top);
@@ -33744,6 +34162,8 @@ static int title_screen(void)
 static int title_pages(void)
 {
 	g_nprofiles = net_profiles(g_profiles, NET_PROFILES);
+	g_local_ok = local_available();
+	art_load();
 	g_title_page = TITLE_PROFILES;
 	g_title_at = g_title_top = 0;
 #ifdef OTHER_SERVER
@@ -33768,8 +34188,11 @@ static int title_pages(void)
 		}
 		if (down & KEY_START)
 			return -1;
-		list_move(down, title_rows(), PAGE_ROWS, &g_title_at,
-			  &g_title_top);
+		if (g_title_page == TITLE_PROFILES)
+			picks_move(down);
+		else
+			list_move(down, title_rows(), PAGE_ROWS, &g_title_at,
+				  &g_title_top);
 		if (down & (KEY_DUP | KEY_DDOWN)) {
 			g_forget = -1;
 			g_mate_doomed = -1;

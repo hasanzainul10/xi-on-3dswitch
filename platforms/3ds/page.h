@@ -21,6 +21,8 @@ struct row {
 	char tag[3];
 	u32 tag_colour;
 	u8 job; /* a job's icon (tools/macros3ds.py), plus 1; 0 none */
+	u8 art; /* 1 XI on Anything's crystal, 2 the XIFO emblem; 0 none */
+	u8 head; /* a heading over the rows after it, never lit */
 };
 
 typedef void (*row_of)(int k, struct row *r);

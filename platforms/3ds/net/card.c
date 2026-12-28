@@ -798,8 +798,7 @@ int card_finish(const char *dir, char *err, size_t errn)
 	snprintf(path, sizeof(path), "%s/card.todo", dir);
 	todo = read_all(path, NULL);
 	if (!todo) {
-		snprintf(err, errn, "The card update's list is lost: run the "
-				    "PC builder for this card.");
+		snprintf(err, errn, "The update's list is lost: run the PC builder.");
 		return 0;
 	}
 	for (line = strtok(todo, "\n"); line && ok; line = strtok(NULL, "\n")) {

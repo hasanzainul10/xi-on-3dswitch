@@ -249,8 +249,7 @@ int update_check(int testing, const char *app, struct update_info *u,
 		snprintf(err, errn, "The update is not signed by us: not used.");
 	} else if (num(j, "format") != FORMAT) {
 		snprintf(err, errn,
-			 "The channel changed. Get the new app from the "
-			 "release page by hand.");
+			 "This app is too old to update. Get the new one.");
 	} else {
 		json_str(j, "release", u->release, sizeof(u->release));
 		u->number = (int)num(j, "number");

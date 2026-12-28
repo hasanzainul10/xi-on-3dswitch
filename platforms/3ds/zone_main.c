@@ -32135,7 +32135,7 @@ static void title_draw(const char *doing)
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  Y: defaults  B: back",
-		"A: check  Left/Right: change  B: back",
+		"Left/Right: change  A: choose  B: back",
 	};
 	static const char *const titles[] = {
 		"Sign in",
@@ -32521,7 +32521,7 @@ static void title_offline(void)
 	}
 	local_start(g_profiles[k].set, g_sv_step[SV_MATCH] == 0);
 	while (local_state() == 0 && aptMainLoop()) {
-		snprintf(doing, sizeof(doing), "Starting the offline world: %s",
+		snprintf(doing, sizeof(doing), "Offline world: %s",
 			 local_status());
 		title_draw(doing);
 	}
@@ -32700,8 +32700,7 @@ static int card_update_now(void)
 	g_card_sure = 0;
 	if (local_started()) {
 		snprintf(g_title_said, sizeof(g_title_said),
-			 "The offline world is running: restart the app, then "
-			 "update the card first.");
+			 "Restart the app first: the offline world is running.");
 		g_title_good = 0;
 		return 0;
 	}
@@ -32757,8 +32756,7 @@ static int update_install_now(void)
 		/* moving the save aside is the player's own choice */
 		if (g_card_plan.save_aside && !g_card_sure) {
 			snprintf(g_title_said, sizeof(g_title_said),
-				 "The offline save must be set aside: update "
-				 "the offline card first.");
+				 "Update the offline card first: it needs a new save.");
 			g_title_good = 0;
 			return 0;
 		}
@@ -32968,8 +32966,7 @@ static int title_update(u32 down)
 		} else if (!g_card_sure) {
 			g_card_sure = 1;
 			if (g_card_plan.save_aside)
-				said_good("The release's save is of a new format. "
-					  "Yours is kept as xi.sqlite.old.");
+				said_good("A new save starts. Yours stays on the card.");
 		} else if (card_update_now()) {
 			said_good("The offline card is %s's.%s",
 				  g_update.release,

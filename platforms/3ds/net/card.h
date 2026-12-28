@@ -3,7 +3,9 @@
  * that changed, taken out of the release's card zip by range requests.
  *
  * The card's own listing, card.list, says what it holds. The builder
- * writes it; without it every file is hashed once. Changed files are
+ * writes it. Older builders left only card.sha256, the sha256 of the card
+ * zip they unpacked: when it is the release's, the release's listing is
+ * the card's. With neither, every file is hashed once. Changed files are
  * fetched beside their old ones as .new, each checked against its
  * sha256, so the card stays whole while they come. Then a list of the
  * moves (card.todo) is written and carried out. Until that is done,

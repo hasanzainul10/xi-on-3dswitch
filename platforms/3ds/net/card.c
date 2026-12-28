@@ -379,6 +379,27 @@ static int is_save(const struct card_job *j, const struct entry *e)
 	return !strcmp(e->path, j->c.save);
 }
 
+/*
+ * 1 when the builder's mark, card.sha256, says it put this very release's
+ * zip on the card. It writes the mark last, once every file is there.
+ */
+static int is_marked(const struct card_job *j)
+{
+	char path[160], sha[65];
+	FILE *f;
+	int ok;
+
+	if (!j->c.zip_sha256[0] || card_unfinished(j->dir))
+		return 0;
+	snprintf(path, sizeof(path), "%s/card.sha256", j->dir);
+	f = fopen(path, "r");
+	if (!f)
+		return 0;
+	ok = fscanf(f, "%64s", sha) == 1 && !strcmp(sha, j->c.zip_sha256);
+	fclose(f);
+	return ok;
+}
+
 struct card_job *card_plan(const struct update_card *c, const char *root,
 			   const char *folder, struct card_plan *p,
 			   update_progress progress, char *err, size_t errn)
@@ -387,7 +408,7 @@ struct card_job *card_plan(const struct update_card *c, const char *root,
 	unsigned char *buf = malloc(IO_BUF);
 	char path[300], jsha[65], phase[16];
 	char *text;
-	int resume, version;
+	int resume, version, marked;
 
 	memset(p, 0, sizeof(*p));
 	if (!j || !buf || psa_crypto_init() != PSA_SUCCESS) {
@@ -422,7 +443,8 @@ struct card_job *card_plan(const struct update_card *c, const char *root,
 	path_at(j, j->c.save, "", path, sizeof(path));
 	version = c->save_version > 0 ? c->save_version : 1;
 	j->save_aside = exists(path) && save_version(j->dir) != version;
-	if (!j->was.n) {
+	marked = !j->was.n && is_marked(j);
+	if (!j->was.n && !marked) {
 		for (int k = 0; k < j->now.n; ++k)
 			j->total += j->now.e[k].size + OPEN_COST;
 	}
@@ -438,8 +460,10 @@ struct card_job *card_plan(const struct update_card *c, const char *root,
 						  !strcmp(w->sha, e->sha) ?
 					  KEEP :
 					  FETCH;
+		} else if (marked) {
+			e->todo = KEEP;
 		} else {
-			/* no listing on the card: its files are hashed */
+			/* nothing says what the card holds: hash its files */
 			e->todo = file_is(path, e, buf) ? KEEP : FETCH;
 			j->done += e->size + OPEN_COST;
 			if (progress)

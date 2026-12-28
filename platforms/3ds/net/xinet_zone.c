@@ -209,6 +209,15 @@ static int send_packet(struct xi_zone *z)
 	return xi_udp_send(z->sock, p, HDR + len);
 }
 
+/*
+ * A player's status. LandSandBoat says 3 (dead) for one it is sending to
+ * another zone when an event ends there, with HP left: they stand.
+ */
+static uint8_t player_status(uint8_t status, uint8_t hpp)
+{
+	return status == 3 && hpp ? 0 : status;
+}
+
 static void read_login(struct xi_zone *z, const uint8_t *m, size_t n)
 {
 	if (n < 0x34)
@@ -221,7 +230,7 @@ static void read_login(struct xi_zone *z, const uint8_t *m, size_t n)
 	z->speed = m[28];
 	z->speed_base = m[29];
 	z->hpp = m[30];
-	z->status = m[31];
+	z->status = player_status(m[31], m[30]);
 	z->zone = (uint16_t)rd32(m + 0x30);
 	if (n >= 0x40) {
 		z->vana_seconds = rd32(m + 0x3C);
@@ -513,6 +522,7 @@ static void read_player(struct xi_zone *z, const uint8_t *m, size_t n)
 	e->kind = XI_PLAYER;
 	e->seen = 1;
 	read_head(e, m);
+	e->status = player_status(e->status, e->hpp);
 	if (e->id == z->login->character && flags & 0x04) {
 		z->hpp = e->hpp;
 		z->status = e->status;
@@ -1324,14 +1334,15 @@ static void read_named_talk(struct xi_zone *z, const uint8_t *m, size_t n)
 /*
  * Our own status (0x037, GP_SERV_SERVERSTATUS): our id after 32 bytes
  * of status icons, our HP percent in the flags after it, then
- * server_status: 3 when we are dead, 0 again when we get up
+ * server_status (player_status()): 3 when we are dead, 0 again when we
+ * get up
  */
 static void read_own_status(struct xi_zone *z, const uint8_t *m, size_t n)
 {
 	if (n < 49 || rd32(m + 36) != z->login->character)
 		return;
 	z->hpp = m[42];
-	z->status = m[48];
+	z->status = player_status(m[48], m[42]);
 	/*
 	 * the effects: a byte each in the 32 before our id, each's top two
 	 * bits two bits apiece in the 8 bytes at +0x4C
@@ -1345,7 +1356,7 @@ static void read_own_status(struct xi_zone *z, const uint8_t *m, size_t n)
 	if (n >= 92)
 		z->mount = m[91];
 	if (z->self_index < XI_ENTITIES) {
-		z->entity[z->self_index].status = m[48];
+		z->entity[z->self_index].status = z->status;
 		z->entity[z->self_index].hpp = m[42];
 		if (n >= 92)
 			z->entity[z->self_index].mount = m[91];

@@ -3,8 +3,8 @@
   py -3.12 tools/release_3ds_src.py <tag> [--out dist] [--with <file> ...]
 
 The archive holds the repository at HEAD under xi3ds/ (changes not
-committed stay out), and BUILD_ID with the commit, so the app names its
-build without a .git folder. Beside it goes SHA256SUMS.txt, which the XI: Forever Offline launcher checks the
+committed stay out), and BUILD_ID with the commit and the tag, so the
+app names its build and release without a .git folder. Beside it goes SHA256SUMS.txt, which the XI: Forever Offline launcher checks the
 download against. It holds no game file and no built app: the launcher
 builds both on the player's PC.
 
@@ -38,7 +38,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     name = f'xi-3ds-src-{a.tag}.zip'
     git('archive', '--format=zip', '--prefix=xi3ds/',
-        f'--add-virtual-file=xi3ds/BUILD_ID:{commit}\n',
+        f'--add-virtual-file=xi3ds/BUILD_ID:{commit} {a.tag}\n',
         '-o', str(out / name), 'HEAD')
     names = [name]
     for extra in a.extra:

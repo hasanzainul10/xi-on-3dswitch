@@ -58,6 +58,7 @@
 #include "net/json.h"
 #include "net/local.h"
 #include "net/session.h"
+#include "net/update.h"
 #include "net/xifo.h"
 #include "iolock.h"
 #include "hotbar.h"
@@ -30482,6 +30483,7 @@ enum {
 	TITLE_HARDCORE,
 	TITLE_VISIT,
 	TITLE_SERVER, /* the offline server's settings */
+	TITLE_UPDATE,
 };
 static int g_title_page, g_title_at, g_title_top;
 /*
@@ -31316,6 +31318,9 @@ static void server_row(int k, struct row *r)
 }
 
 static void title_go(int page, int at);
+static void update_row(int k, struct row *r);
+static int update_rows(void);
+static const char *update_app(void);
 
 /*
  * The other offline title (the LSB one in the Forever Offline build, and
@@ -31399,6 +31404,12 @@ static int other_row(void)
 }
 #endif
 
+/* the profiles page's last row, which opens the Updates page */
+static int updates_at(void)
+{
+	return g_nprofiles + 3 + other_row();
+}
+
 static void title_row(int k, struct row *r)
 {
 	static const row_of xifo_rows[] = {
@@ -31406,6 +31417,10 @@ static void title_row(int k, struct row *r)
 		hardcore_row, visit_row, server_row,
 	};
 
+	if (g_title_page == TITLE_UPDATE) {
+		update_row(k, r);
+		return;
+	}
 	if (g_title_page >= TITLE_XCHARS) {
 		xifo_rows[g_title_page - TITLE_XCHARS](k, r);
 		return;
@@ -31445,6 +31460,11 @@ static void title_row(int k, struct row *r)
 			 other_profile(k) ? "other app" :
 					    g_profiles[k].server);
 		r->colour = k == g_forget ? BAD_COLOUR : UI_WHITE;
+	} else if (k == updates_at()) {
+		snprintf(r->left, sizeof(r->left), "Updates");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 xi_release[0] ? xi_release : "");
+		r->colour = UI_GREY;
 #ifdef OTHER_SERVER
 	} else if (k == g_nprofiles + 3) {
 		snprintf(r->left, sizeof(r->left), "%s", OTHER_PLAY);
@@ -31465,7 +31485,7 @@ static int title_rows(void)
 {
 	switch (g_title_page) {
 	case TITLE_PROFILES:
-		return g_nprofiles + 3 + other_row();
+		return updates_at() + 1;
 	case TITLE_CHARS:
 		return g_login.ncharacters;
 	case TITLE_MENU:
@@ -31486,6 +31506,8 @@ static int title_rows(void)
 		return g_nvisits + VI_ROWS;
 	case TITLE_SERVER:
 		return sv_defaults() + 1;
+	case TITLE_UPDATE:
+		return update_rows();
 	default:
 		return HC_LIST + g_nhcs;
 	}
@@ -31665,6 +31687,7 @@ static void title_draw(const char *doing)
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  Y: defaults  B: back",
+		"A: check  Left/Right: change  B: back",
 	};
 	static const char *const titles[] = {
 		"Sign in",
@@ -31678,6 +31701,7 @@ static void title_draw(const char *doing)
 		"Hardcore character",
 		"Visit a world",
 		"Offline server",
+		"Updates",
 	};
 	const char *head = "FINAL FANTASY XI";
 	const char *title = titles[g_title_page], *hint = keys[g_title_page];
@@ -31737,6 +31761,9 @@ static void title_draw(const char *doing)
 			title = "Delete a character";
 			hint = "A twice: delete  B: back";
 		}
+		break;
+	case TITLE_UPDATE:
+		where = update_app();
 		break;
 	case TITLE_MATE:
 		title = g_mate.name;
@@ -32089,6 +32116,251 @@ static void title_offline(void)
 	title_sign_in();
 }
 
+/*
+ * Updates, the profiles page's last row: the channel's latest release
+ * (net/update.h), checked when A asks, or at the start when that is
+ * turned on. It shows what is new, how much there is to download, and
+ * whether the PC builder must run again for the data. A build newer than
+ * the latest release counts as up to date.
+ */
+#define UPDATE_FILE DATA_DIR "/update.txt"
+#define NOTE_LINES 400
+enum { UP_CHECK, UP_BUILDS, UP_START, UP_THIS, UP_ROWS };
+enum { UP_LATEST, UP_DOWNLOAD, UP_BUILDER, UP_CARD, UP_FOUND };
+static int g_up_testing, g_up_start; /* the settings in UPDATE_FILE */
+static int g_up_checked; /* 1 after a check that worked */
+static struct update_info g_update;
+static struct {
+	short at, len;
+} g_note[NOTE_LINES];
+static int g_nnotes;
+
+static void said_good(const char *fmt, ...);
+
+/* this app's file in a release, as update.json names it */
+static const char *update_app(void)
+{
+	if (envIsHomebrew())
+		return "3dsx";
+#ifdef XI_LOCAL_SERVER
+	return strcmp(LOCAL_SERVER, "local") ? "offline-fo" : "offline";
+#else
+	return "3dsx";
+#endif
+}
+
+static void update_settings(void)
+{
+	FILE *f = fopen(UPDATE_FILE, "r");
+	char word[16];
+	int v;
+
+	while (f && fscanf(f, "%15s %d", word, &v) == 2) {
+		if (!strcmp(word, "testing"))
+			g_up_testing = v != 0;
+		else if (!strcmp(word, "start"))
+			g_up_start = v != 0;
+	}
+	if (f)
+		fclose(f);
+}
+
+static void update_settings_save(void)
+{
+	FILE *f = fopen(UPDATE_FILE, "w");
+
+	if (!f)
+		return;
+	fprintf(f, "testing %d\nstart %d\n", g_up_testing, g_up_start);
+	fclose(f);
+}
+
+/* whether the release found is newer than this build */
+static int update_newer(void)
+{
+	return g_up_checked && g_update.number > update_number(xi_release);
+}
+
+/* the notes in lines that fit a row */
+static void wrap_notes(void)
+{
+	const char *t = g_update.notes;
+	float most = LIST_X + LIST_W - 24 - TEXT_X;
+	int at = 0, len = (int)strlen(t);
+
+	g_nnotes = 0;
+	while (at < len && g_nnotes < NOTE_LINES) {
+		int end = at, cut = -1;
+		char line[64];
+
+		while (end < len && t[end] != '\n' && end - at < 60) {
+			int n = end - at + 1;
+
+			memcpy(line, t + at, (size_t)n);
+			line[n] = 0;
+			if (ui_print_width(line) > most)
+				break;
+			if (t[end] == ' ')
+				cut = end;
+			++end;
+		}
+		if (end < len && t[end] != '\n' && cut > at)
+			end = cut;
+		g_note[g_nnotes].at = (short)at;
+		g_note[g_nnotes].len = (short)(end - at);
+		++g_nnotes;
+		at = end;
+		if (at < len && (t[at] == '\n' || t[at] == ' '))
+			++at;
+	}
+}
+
+static int update_rows(void)
+{
+	return UP_ROWS + (g_up_checked ? UP_FOUND + g_nnotes : 0);
+}
+
+static void update_row(int k, struct row *r)
+{
+	k -= UP_ROWS;
+	if (k >= UP_FOUND) {
+		k -= UP_FOUND;
+		snprintf(r->left, sizeof(r->left), "%.*s", g_note[k].len,
+			 g_update.notes + g_note[k].at);
+		r->colour = UI_GREY;
+		return;
+	}
+	switch (k + UP_ROWS) {
+	case UP_CHECK:
+		snprintf(r->left, sizeof(r->left), "Check now");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 !g_up_checked	 ? "" :
+			 update_newer() ? "Update found" :
+					  "Up to date");
+		return;
+	case UP_BUILDS:
+		snprintf(r->left, sizeof(r->left), "Builds");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_up_testing ? "Testing" : "Stable");
+		return;
+	case UP_START:
+		snprintf(r->left, sizeof(r->left), "Check at start");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_up_start ? "On" : "Off");
+		return;
+	case UP_THIS:
+		snprintf(r->left, sizeof(r->left), "This app");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 xi_release[0] ? xi_release : "no release");
+		r->colour = UI_GREY;
+		return;
+	default:
+		break;
+	}
+	r->colour = UI_GREY;
+	switch (k) {
+	case UP_LATEST:
+		snprintf(r->left, sizeof(r->left), "Latest");
+		snprintf(r->right, sizeof(r->right), "%s", g_update.release);
+		break;
+	case UP_DOWNLOAD:
+		snprintf(r->left, sizeof(r->left), "Download");
+		if (g_update.has_app)
+			snprintf(r->right, sizeof(r->right), "%.1f MB",
+				 g_update.app.size / 1048576.0);
+		else
+			snprintf(r->right, sizeof(r->right), "none for this");
+		break;
+	case UP_BUILDER:
+		snprintf(r->left, sizeof(r->left), "PC builder after");
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_update.data != XI_DATA_FORMAT ? "needed" : "not needed");
+		if (g_update.data != XI_DATA_FORMAT)
+			r->colour = BAD_COLOUR;
+		break;
+	default:
+		snprintf(r->left, sizeof(r->left), "Offline card");
+		if (g_update.has_card)
+			snprintf(r->right, sizeof(r->right), "%lld files",
+				 g_update.card.files);
+		else
+			snprintf(r->right, sizeof(r->right), "none");
+		break;
+	}
+}
+
+/* the channel asked; what came of it in g_title_said */
+static void update_check_now(void)
+{
+	char err[200] = "";
+
+	g_up_checked = 0;
+	g_nnotes = 0;
+	title_draw("Checking for updates...");
+	if (!net_ready()) {
+		g_lost = 0;
+		snprintf(g_title_said, sizeof(g_title_said), "%s", g_lost_why);
+		g_title_good = 0;
+		return;
+	}
+	if (!update_check(g_up_testing, update_app(), &g_update, err,
+			  sizeof(err))) {
+		log_line("update check: %s\n", err);
+		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		g_title_good = 0;
+		return;
+	}
+	g_up_checked = 1;
+	wrap_notes();
+	log_line("update check: %s (%d), this app %s, data %d\n",
+		 g_update.release, g_update.number, xi_release, g_update.data);
+	if (!update_newer())
+		said_good("Up to date: %s is the latest %s build.",
+			  g_update.release, g_up_testing ? "testing" : "stable");
+	else if (g_update.data != XI_DATA_FORMAT)
+		said_good("%s is out. After it, run the builder on your PC.",
+			  g_update.release);
+	else
+		said_good("%s is out.", g_update.release);
+}
+
+static void title_update(u32 down)
+{
+	int row = g_title_at;
+
+	if (down & KEY_B) {
+		title_go(TITLE_PROFILES, updates_at());
+		g_title_said[0] = 0;
+	} else if (down & KEY_A && row == UP_CHECK) {
+		update_check_now();
+	} else if (down & (KEY_DLEFT | KEY_DRIGHT) && row == UP_BUILDS) {
+		g_up_testing = !g_up_testing;
+		g_up_checked = 0;
+		g_nnotes = 0;
+		update_settings_save();
+	} else if (down & (KEY_A | KEY_DLEFT | KEY_DRIGHT) &&
+		   row == UP_START) {
+		g_up_start = !g_up_start;
+		update_settings_save();
+	}
+}
+
+/* the check at the start, when turned on: once while the app runs */
+static void update_at_start(void)
+{
+	static int done;
+
+	update_settings();
+	if (done || !g_up_start)
+		return;
+	done = 1;
+	update_check_now();
+	if (g_up_checked && update_newer())
+		said_good("%s is out: see Updates.", g_update.release);
+	else if (g_up_checked)
+		g_title_said[0] = 0;
+}
+
 static void visit_direct(int k);
 
 /*
@@ -32117,6 +32389,9 @@ static int title_profiles(u32 down)
 			g_profiles[g_nprofiles++] = p;
 			net_profiles_save(g_profiles, g_nprofiles);
 		}
+	} else if (down & KEY_A && g_title_at == updates_at()) {
+		title_go(TITLE_UPDATE, 0);
+		g_title_said[0] = 0;
 	} else if (down & KEY_A && g_title_at == g_nprofiles + 1) {
 		title_scan();
 	} else if (down & KEY_A && g_title_at == g_nprofiles + 2 &&
@@ -33414,6 +33689,7 @@ static int title_pages(void)
 		g_join_next = 0;
 		join_visit();
 	}
+	update_at_start();
 	while (aptMainLoop()) {
 		u32 down;
 
@@ -33446,6 +33722,8 @@ static int title_pages(void)
 				return 1;
 		} else if (g_title_page == TITLE_CREATE) {
 			title_create(down);
+		} else if (g_title_page == TITLE_UPDATE) {
+			title_update(down);
 		} else {
 			title_xifo(down);
 		}

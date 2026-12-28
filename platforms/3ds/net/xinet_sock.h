@@ -39,6 +39,13 @@ void xi_tls_pin(const char *pin);
  */
 void *xi_tls_dial(const char *host, uint16_t port, const char *pin, int wait_ms,
 		  char *err, size_t errn);
+/*
+ * A TLS connection to host by name, which it is told (SNI), as web
+ * servers need; its key is not checked. NULL, with a message, when it
+ * cannot be reached.
+ */
+void *xi_https_dial(const char *host, uint16_t port, int wait_ms, char *err,
+		    size_t errn);
 int xi_tls_write(void *conn, const void *p, size_t n);
 long xi_tls_read(void *conn, void *p, size_t n, int wait_ms);
 void xi_tls_hangup(void *conn);

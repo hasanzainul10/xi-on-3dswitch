@@ -181,10 +181,11 @@ static int pin_matches(const mbedtls_ssl_context *ssl, const char *pin)
 
 /*
  * TLS over c's connected socket; 1, or 0 with a message. A pin other than
- * "" must match, or it is -1.
+ * "" must match, or it is -1. name, when given, is the host name the
+ * server is told.
  */
 static int tls_start(struct xi_conn *c, uint16_t port, const char *pin,
-		     char *err, size_t errn)
+		     const char *name, char *err, size_t errn)
 {
 	int r;
 
@@ -200,7 +201,8 @@ static int tls_start(struct xi_conn *c, uint16_t port, const char *pin,
 		return 0;
 	}
 	mbedtls_ssl_conf_authmode(&c->conf, MBEDTLS_SSL_VERIFY_NONE);
-	if (mbedtls_ssl_setup(&c->ssl, &c->conf)) {
+	if (mbedtls_ssl_setup(&c->ssl, &c->conf) ||
+	    (name && mbedtls_ssl_set_hostname(&c->ssl, name))) {
 		snprintf(err, errn, "TLS setup failed");
 		xi_conn_close(c);
 		return 0;
@@ -246,7 +248,7 @@ int xi_conn_open(struct xi_conn *c, uint32_t ip, uint16_t port, int tls,
 	}
 	if (!tls)
 		return 1;
-	return tls_start(c, port, g_pin, err, errn) == 1;
+	return tls_start(c, port, g_pin, NULL, err, errn) == 1;
 }
 
 #if defined(__3DS__)
@@ -491,10 +493,38 @@ void *xi_tls_dial(const char *host, uint16_t port, const char *pin, int wait_ms,
 		free(c);
 		return NULL;
 	}
-	r = tls_start(c, port, pin ? pin : "", err, errn);
+	r = tls_start(c, port, pin ? pin : "", NULL, err, errn);
 	if (r != 1) {
 		if (r < 0)
 			snprintf(err, errn, "pin");
+		free(c);
+		return NULL;
+	}
+	return c;
+}
+
+void *xi_https_dial(const char *host, uint16_t port, int wait_ms, char *err,
+		    size_t errn)
+{
+	struct xi_conn *c = malloc(sizeof(*c));
+	uint32_t ip;
+
+	if (!c) {
+		snprintf(err, errn, "out of memory");
+		return NULL;
+	}
+	if (!xi_resolve(host, &ip)) {
+		snprintf(err, errn, "%s was not found", host);
+		free(c);
+		return NULL;
+	}
+	if (!xi_conn_try(c, ip, port, wait_ms)) {
+		snprintf(err, errn, "no connection to %s, error %d", host,
+			 xi_sock_error());
+		free(c);
+		return NULL;
+	}
+	if (tls_start(c, port, "", host, err, errn) != 1) {
 		free(c);
 		return NULL;
 	}

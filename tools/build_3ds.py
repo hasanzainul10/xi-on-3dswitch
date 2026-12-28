@@ -165,27 +165,35 @@ def bench_pc():
 
 def build_id():
     """The commit the build is made from, for its log and launcher entry,
-    and a C file naming it. The file is written only when the commit
-    changes, so compile_all() remakes it alone. A source archive has no
-    .git, and names its commit in BUILD_ID (tools/release_3ds_src.py):
-    git there would name the folder around it, as a kit's."""
-    commit = 'unknown'
+    the release it follows, for the update check, and a C file naming
+    both. The file is written only when they change, so compile_all()
+    remakes it alone. A source archive has no .git, and names its commit
+    and release in BUILD_ID (tools/release_3ds_src.py): git there would
+    name the folder around it, as a kit's."""
+    commit, release = 'unknown', ''
     if os.path.exists(os.path.join(ROOT, '.git')):
         try:
             commit = subprocess.run(['git', 'describe', '--always', '--dirty',
                                      '--exclude=*'],
                                     cwd=ROOT, capture_output=True, text=True,
                                     check=True).stdout.strip()
+            release = subprocess.run(['git', 'describe', '--tags',
+                                      '--abbrev=0', '--match', '3ds-v*'],
+                                     cwd=ROOT, capture_output=True,
+                                     text=True).stdout.strip()
         except (OSError, subprocess.CalledProcessError):
             pass
     else:
         try:
             with open(os.path.join(ROOT, 'BUILD_ID'), encoding='ascii') as f:
-                commit = f.read().strip() or commit
+                words = f.read().split()
+            commit = words[0] if words else commit
+            release = words[1] if len(words) > 1 else ''
         except OSError:
             pass
     src = os.path.join(OUT, 'build_id.c')
-    text = f'const char xi_build_id[] = "{commit}";\n'
+    text = (f'const char xi_build_id[] = "{commit}";\n'
+            f'const char xi_release[] = "{release}";\n')
     os.makedirs(OUT, exist_ok=True)
     if os.path.exists(src):
         with open(src, encoding='ascii') as f:
@@ -431,7 +439,8 @@ TLS_3DS = ['-I' + NET_DIR,
 # the network client's parts that are the 3DS's own
 NET_3DS = ['platforms/3ds/net/tls_3ds.c', 'platforms/3ds/net/account.c',
            'platforms/3ds/net/session.c', 'platforms/3ds/net/xifo.c',
-           'platforms/3ds/net/local.c']
+           'platforms/3ds/net/local.c', 'platforms/3ds/net/https.c',
+           'platforms/3ds/net/update.c']
 
 def local_link(folder):
     """The offline server's archives and linker flags, from link.txt in

@@ -38,7 +38,6 @@ import argparse
 import hashlib
 import json
 import re
-import struct
 import subprocess
 import sys
 import urllib.request
@@ -50,7 +49,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature, encode_dss_signature)
 
-from setup_3ds import data_format
+import setup_3ds
+from setup_3ds import CARD_LIST_MAGIC, card_listing, data_format
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'build' / '3ds'
@@ -66,7 +66,6 @@ APPS = {'offline': ('xizone-offline.cia', 'xiserver'),
         '3dsx': ('xizone.3dsx', None)}
 CARDS = {'xiserver': 'xiserver-card.zip',
          'xiserver-fo': 'xiserver-fo-card.zip'}
-LIST_MAGIC = 'xi3ds-card'
 
 
 class Failure(Exception):
@@ -196,40 +195,6 @@ def asset(tag, name, want, folders):
     return path
 
 
-def card_list(zpath, folder):
-    """A card zip's files, as the listing's lines, with the save file."""
-    lines, total = [], 0
-    with open(zpath, 'rb') as raw, zipfile.ZipFile(zpath) as z:
-        for e in z.infolist():
-            if e.is_dir():
-                continue
-            if not e.filename.startswith(folder + '/'):
-                raise Failure(f'{zpath.name}: {e.filename} is outside '
-                              f'{folder}/.')
-            if e.compress_type not in (zipfile.ZIP_STORED,
-                                       zipfile.ZIP_DEFLATED):
-                raise Failure(f'{zpath.name}: {e.filename} is packed in a '
-                              'way the 3DS cannot unpack.')
-            if ' ' in e.filename or '\n' in e.filename:
-                raise Failure(f'{zpath.name}: {e.filename} has a space.')
-            raw.seek(e.header_offset)
-            head = raw.read(30)
-            if head[:4] != b'PK\3\4':
-                raise Failure(f'{zpath.name}: no local header for '
-                              f'{e.filename}.')
-            name_len, extra_len = struct.unpack('<HH', head[26:30])
-            start = e.header_offset + 30 + name_len + extra_len
-            h = hashlib.sha256()
-            with z.open(e) as f:
-                while block := f.read(1 << 20):
-                    h.update(block)
-            lines.append(f'{h.hexdigest()} {e.file_size} {start} '
-                         f'{e.compress_size} {e.compress_type} '
-                         f'{e.filename}\n')
-            total += e.file_size
-    return lines, total
-
-
 def save_version(zpath, folder):
     with zipfile.ZipFile(zpath) as z:
         try:
@@ -265,17 +230,16 @@ def do_make(a):
             continue
         zpath = asset(a.tag, name, sums[name], a.assets)
         print(f'listing {name}')
-        lines, total = card_list(zpath, folder)
-        text = (f'{LIST_MAGIC} 1 {folder} {len(lines)}\n' +
-                ''.join(lines)).encode('utf-8')
+        text, total = card_listing(zpath, folder)
         list_name = f'{folder}-{a.tag}.txt'
         (out / list_name).write_bytes(text)
         manifest['cards'][folder] = {
             'zip': url_of(a.tag, name), 'zip_size': zpath.stat().st_size,
+            'zip_sha256': sums[name],
             'list': url_of(CHANNELS[a.channel], list_name),
             'list_size': len(text),
             'list_sha256': hashlib.sha256(text).hexdigest(),
-            'files': len(lines), 'bytes': total,
+            'files': text.count(b'\n') - 1, 'bytes': total,
             'save': f'{folder}/xi.sqlite',
             'save_version': save_version(zpath, folder)}
     for kind, (name, card) in APPS.items():
@@ -311,7 +275,7 @@ def verify(out):
         if hashlib.sha256(text).hexdigest() != card['list_sha256']:
             raise Failure(f'{folder}\'s listing does not match update.json.')
         head = text.split(b'\n', 1)[0].decode('ascii').split()
-        if head[:3] != [LIST_MAGIC, '1', folder] or \
+        if head[:3] != [CARD_LIST_MAGIC, '1', folder] or \
                 int(head[3]) != card['files']:
             raise Failure(f'{folder}\'s listing has a wrong first line.')
     return manifest
@@ -366,7 +330,7 @@ def main():
     try:
         {'key': do_key, 'make': do_make, 'verify': do_verify,
          'publish': do_publish}[a.what](a)
-    except Failure as e:
+    except (Failure, setup_3ds.Failure) as e:
         sys.exit(str(e))
 
 

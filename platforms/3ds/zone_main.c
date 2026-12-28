@@ -55,6 +55,7 @@
 #include "gear.h"
 #include "homepoint.h"
 #include "net/account.h"
+#include "net/card.h"
 #include "net/json.h"
 #include "net/local.h"
 #include "net/session.h"
@@ -32549,6 +32550,10 @@ static int g_up_testing, g_up_start; /* the settings in UPDATE_FILE */
 static int g_up_checked; /* 1 after a check that worked */
 static int g_up_sure; /* A asked once to install */
 static struct update_info g_update;
+/* the offline card against the release: compared once, then updated */
+static struct card_job *g_card_job;
+static struct card_plan g_card_plan;
+static int g_card_sure; /* A asked once to update the card */
 static struct {
 	short at, len;
 } g_note[NOTE_LINES];
@@ -32622,9 +32627,123 @@ static void install_progress(long long done, long long total)
 	title_draw(s);
 }
 
+/* the release's card is this app's own offline card */
+static int card_ours(void)
+{
+#ifdef XI_LOCAL_SERVER
+	const char *dir = LOCAL_DIR;
+	const char *slash = strrchr(dir, '/');
+
+	return g_up_checked && g_update.has_card && g_update.app.card[0] &&
+	       slash && !strcmp(slash + 1, g_update.app.card);
+#else
+	return 0;
+#endif
+}
+
+static void card_forget(void)
+{
+	card_free(g_card_job);
+	g_card_job = NULL;
+	g_card_sure = 0;
+}
+
+/* drawn when the number changes: a frame each time would be slower */
+static void card_progress(long long done, long long total)
+{
+	static int last = -1;
+	int pct = total > 0 ? (int)(done * 100 / total) : 0;
+	char s[64];
+
+	if (done && pct == last)
+		return;
+	last = pct;
+	snprintf(s, sizeof(s), "%s the offline card: %d%%",
+		 g_card_job ? "Updating" : "Comparing", pct);
+	title_draw(s);
+}
+
+/* the card compared with the release; 1, or 0 with a message */
+static int card_compare(void)
+{
+#ifdef XI_LOCAL_SERVER
+	char err[200] = "";
+	const char *slash = strrchr(LOCAL_DIR, '/');
+	char root[64];
+
+	card_forget();
+	snprintf(root, sizeof(root), "%.*s", (int)(slash - LOCAL_DIR),
+		 LOCAL_DIR);
+	card_progress(0, 0);
+	g_card_job = card_plan(&g_update.card, root, slash + 1, &g_card_plan,
+			       card_progress, err, sizeof(err));
+	if (!g_card_job) {
+		log_line("card: %s\n", err);
+		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		g_title_good = 0;
+		return 0;
+	}
+	log_line("card: %d files (%lld bytes) to fetch, %d gone, aside %d\n",
+		 g_card_plan.files, g_card_plan.bytes, g_card_plan.gone,
+		 g_card_plan.save_aside);
+	return 1;
+#else
+	return 0;
+#endif
+}
+
+/* the card compared and put in place; 1, or 0 with a message */
+static int card_update_now(void)
+{
+	char err[200] = "";
+
+	g_card_sure = 0;
+	if (local_started()) {
+		snprintf(g_title_said, sizeof(g_title_said),
+			 "The offline world is running: restart the app, then "
+			 "update the card first.");
+		g_title_good = 0;
+		return 0;
+	}
+	if (!g_card_job && !card_compare())
+		return 0;
+	if (g_card_plan.current)
+		return 1;
+	card_progress(0, g_card_plan.bytes);
+	if (!card_apply(g_card_job, card_progress, err, sizeof(err))) {
+		log_line("card: %s\n", err);
+		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		g_title_good = 0;
+		card_forget();
+		return 0;
+	}
+	log_line("card: %s put in place\n", g_update.release);
+	card_forget();
+	card_compare();
+	g_local_ok = local_available();
+	return 1;
+}
+
+/* an update the card's last start left half done, finished */
+static void card_at_start(void)
+{
+#ifdef XI_LOCAL_SERVER
+	char err[200] = "";
+
+	if (!card_unfinished(LOCAL_DIR))
+		return;
+	title_draw("Finishing the offline card's update...");
+	if (!card_finish(LOCAL_DIR, err, sizeof(err))) {
+		log_line("card: %s\n", err);
+		snprintf(g_title_said, sizeof(g_title_said), "%s", err);
+		g_title_good = 0;
+	}
+#endif
+}
+
 /*
- * The release found, fetched and installed; 1 when the app is to close,
- * so that a CIA starts again as the new version
+ * The release found, fetched and installed, its offline card first; 1
+ * when the app is to close, so that a CIA starts again as the new version
  */
 static int update_install_now(void)
 {
@@ -32632,6 +32751,20 @@ static int update_install_now(void)
 	int cia = !envIsHomebrew();
 
 	g_up_sure = 0;
+	if (card_ours()) {
+		if (!g_card_job && !card_compare())
+			return 0;
+		/* moving the save aside is the player's own choice */
+		if (g_card_plan.save_aside && !g_card_sure) {
+			snprintf(g_title_said, sizeof(g_title_said),
+				 "The offline save must be set aside: update "
+				 "the offline card first.");
+			g_title_good = 0;
+			return 0;
+		}
+		if (!card_update_now())
+			return 0;
+	}
 	log_line("update: installing %s from %s\n", g_update.release,
 		 g_update.app.url);
 	install_progress(0, g_update.app.size);
@@ -32758,11 +32891,24 @@ static void update_row(int k, struct row *r)
 		break;
 	default:
 		snprintf(r->left, sizeof(r->left), "Offline card");
-		if (g_update.has_card)
-			snprintf(r->right, sizeof(r->right), "%lld files",
-				 g_update.card.files);
+		if (!card_ours()) {
+			snprintf(r->right, sizeof(r->right), "%s",
+				 g_update.has_card ? "not this app's" : "none");
+			break;
+		}
+		r->colour = UI_WHITE;
+		if (!g_card_job)
+			snprintf(r->right, sizeof(r->right), "A: compare");
+		else if (g_card_plan.current)
+			snprintf(r->right, sizeof(r->right), "Up to date");
+		else if (g_card_sure)
+			snprintf(r->right, sizeof(r->right), "%s",
+				 g_card_plan.save_aside ? "A again: new save" :
+							  "A again: update");
 		else
-			snprintf(r->right, sizeof(r->right), "none");
+			snprintf(r->right, sizeof(r->right), "%d files, %.1f MB",
+				 g_card_plan.files,
+				 g_card_plan.bytes / 1048576.0);
 		break;
 	}
 }
@@ -32814,11 +32960,29 @@ static int title_update(u32 down)
 	} else if (down & KEY_B) {
 		title_go(TITLE_PROFILES, updates_at());
 		g_title_said[0] = 0;
+	} else if (down & KEY_A && row == UP_ROWS + UP_CARD && card_ours()) {
+		if (!g_card_job) {
+			card_compare();
+		} else if (g_card_plan.current) {
+			said_good("The offline card is %s's.", g_update.release);
+		} else if (!g_card_sure) {
+			g_card_sure = 1;
+			if (g_card_plan.save_aside)
+				said_good("The release's save is of a new format. "
+					  "Yours is kept as xi.sqlite.old.");
+		} else if (card_update_now()) {
+			said_good("The offline card is %s's.%s",
+				  g_update.release,
+				  update_newer() ? " Now install the app." :
+						   "");
+		}
 	} else if (down & KEY_A && row == UP_CHECK) {
+		card_forget();
 		update_check_now();
 	} else if (down & (KEY_DLEFT | KEY_DRIGHT) && row == UP_BUILDS) {
 		g_up_testing = !g_up_testing;
 		g_up_checked = 0;
+		card_forget();
 		g_nnotes = 0;
 		update_settings_save();
 	} else if (down & (KEY_A | KEY_DLEFT | KEY_DRIGHT) &&
@@ -34162,8 +34326,9 @@ static int title_screen(void)
 static int title_pages(void)
 {
 	g_nprofiles = net_profiles(g_profiles, NET_PROFILES);
-	g_local_ok = local_available();
 	art_load();
+	card_at_start();
+	g_local_ok = local_available();
 	g_title_page = TITLE_PROFILES;
 	g_title_at = g_title_top = 0;
 #ifdef OTHER_SERVER
@@ -34199,6 +34364,7 @@ static int title_pages(void)
 			g_hc_doomed = 0;
 			g_visit_doomed = g_visit_force = -1;
 			g_up_sure = 0;
+			g_card_sure = 0;
 		}
 		if (g_title_page == TITLE_PROFILES) {
 			int r = title_profiles(down);

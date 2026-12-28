@@ -186,20 +186,26 @@ static int read_app(const char *j, const char *app, struct update_app *a)
 
 static int read_card(const char *j, const char *folder, struct update_card *c)
 {
-	char cards[4096], o[1536];
+	char cards[4096], o[1536], v[16];
 
 	if (!object(j, "cards", cards, sizeof(cards)) ||
 	    !object(cards, folder, o, sizeof(o)))
 		return 0;
 	json_str(o, "zip", c->zip, sizeof(c->zip));
 	c->zip_size = num(o, "zip_size");
+	if (!json_str(o, "zip_sha256", c->zip_sha256, sizeof(c->zip_sha256)))
+		c->zip_sha256[0] = 0;
 	json_str(o, "list", c->list, sizeof(c->list));
 	c->list_size = num(o, "list_size");
 	json_str(o, "list_sha256", c->list_sha256, sizeof(c->list_sha256));
 	c->files = num(o, "files");
 	c->bytes = num(o, "bytes");
 	json_str(o, "save", c->save, sizeof(c->save));
-	c->save_version = (int)num(o, "save_version");
+	/* a number, or a number in a string */
+	if (json_str(o, "save_version", v, sizeof(v)))
+		c->save_version = atoi(v);
+	else
+		c->save_version = (int)num(o, "save_version");
 	return c->zip[0] && c->list[0] && strlen(c->list_sha256) == 64;
 }
 

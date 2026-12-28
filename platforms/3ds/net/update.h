@@ -22,6 +22,7 @@ struct update_app {
 struct update_card {
 	char zip[256];
 	long long zip_size;
+	char zip_sha256[65]; /* "" when the channel does not say */
 	char list[256];
 	long long list_size;
 	char list_sha256[65];

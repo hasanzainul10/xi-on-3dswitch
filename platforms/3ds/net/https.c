@@ -270,7 +270,7 @@ long long https_get(struct https *h, const char *url, uint64_t from,
 		if (!ask(h, where, from, to, &a, err, errn))
 			return -1;
 		h->status = a.status;
-		ok = a.status == 200 || (a.status == 206 && to >= from);
+		ok = to >= from ? a.status == 206 : a.status == 200;
 		redirect = a.status >= 300 && a.status < 400 && a.location[0];
 		got = read_body(h, &a, ok ? sink : NULL, ctx, &stopped);
 		if (got < 0 || a.close || stopped || (!ok && !redirect))
@@ -284,6 +284,7 @@ long long https_get(struct https *h, const char *url, uint64_t from,
 			return -1;
 		}
 		if (ok) {
+			snprintf(h->url, sizeof(h->url), "%s", where);
 			h->total = a.total ? a.total : (uint64_t)got;
 			return got;
 		}

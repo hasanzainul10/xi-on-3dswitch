@@ -6,6 +6,7 @@
 #include "local.h"
 
 #include "account.h"
+#include "card.h"
 #include "../datadir.h"
 
 #include <3ds.h>
@@ -34,6 +35,9 @@ int local_available(void)
 	/* the server and the game together need a New 3DS's memory */
 	APT_CheckNew3DS(&n3ds);
 	if (!n3ds)
+		return 0;
+	/* a card half put in place by its update holds two releases' files */
+	if (card_unfinished(LOCAL_DIR))
 		return 0;
 	f = fopen(LOCAL_DIR "/xi.bundle", "rb");
 	if (!f)

@@ -445,7 +445,8 @@ TLS_3DS = ['-I' + NET_DIR,
 NET_3DS = ['platforms/3ds/net/tls_3ds.c', 'platforms/3ds/net/account.c',
            'platforms/3ds/net/session.c', 'platforms/3ds/net/xifo.c',
            'platforms/3ds/net/local.c', 'platforms/3ds/net/https.c',
-           'platforms/3ds/net/update.c']
+           'platforms/3ds/net/update.c', 'platforms/3ds/net/card.c',
+           'platforms/3ds/net/inflate.c']
 
 def local_link(folder):
     """The offline server's archives and linker flags, from link.txt in

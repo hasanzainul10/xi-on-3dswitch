@@ -98,6 +98,7 @@ import re
 import shutil
 import sqlite3
 import string
+import struct
 import subprocess
 import sys
 import tarfile
@@ -202,6 +203,10 @@ CONVERTERS = [
     ('eventactions3ds', 'evactions.pak', "NPCs' actions in events "
      '(about 390 MB, about 6 minutes)'),
 ]
+
+
+# the first word of an offline card's listing (card_listing)
+CARD_LIST_MAGIC = 'xi3ds-card'
 
 
 class Failure(Exception):
@@ -414,6 +419,47 @@ def offline_libs(server):
         z.extractall(server.lib_dir)
 
 
+def card_listing(zpath, folder):
+    """A card zip's listing, as the 3DS reads it (platforms/3ds/net/card.c).
+
+    The first line is "xi3ds-card 1 <folder> <files>". Each file has a
+    line "<sha256> <size> <offset> <packed> <method> <path>", where offset
+    is where its packed bytes start in the zip. Returns the text, as
+    bytes, and the files' unpacked size.
+    """
+    lines, total = [], 0
+    with open(zpath, 'rb') as raw, zipfile.ZipFile(zpath) as z:
+        for e in z.infolist():
+            if e.is_dir():
+                continue
+            if not e.filename.startswith(folder + '/'):
+                raise Failure(f'{zpath.name}: {e.filename} is outside '
+                              f'{folder}/.')
+            if e.compress_type not in (zipfile.ZIP_STORED,
+                                       zipfile.ZIP_DEFLATED):
+                raise Failure(f'{zpath.name}: {e.filename} is packed in a '
+                              'way the 3DS cannot unpack.')
+            if ' ' in e.filename or '\n' in e.filename:
+                raise Failure(f'{zpath.name}: {e.filename} has a space.')
+            raw.seek(e.header_offset)
+            head = raw.read(30)
+            if head[:4] != b'PK\3\4':
+                raise Failure(f'{zpath.name}: no local header for '
+                              f'{e.filename}.')
+            name_len, extra_len = struct.unpack('<HH', head[26:30])
+            start = e.header_offset + 30 + name_len + extra_len
+            h = hashlib.sha256()
+            with z.open(e) as f:
+                while block := f.read(1 << 20):
+                    h.update(block)
+            lines.append(f'{h.hexdigest()} {e.file_size} {start} '
+                         f'{e.compress_size} {e.compress_type} '
+                         f'{e.filename}\n')
+            total += e.file_size
+    head = f'{CARD_LIST_MAGIC} 1 {folder} {len(lines)}\n'
+    return (head + ''.join(lines)).encode('utf-8'), total
+
+
 def save_format(text):
     """The number in a card's save.version. A card without one is 1."""
     return text.strip() if text else '1'
@@ -431,8 +477,11 @@ def put_offline_card(root, server):
     folder = into / server.folder
     mark = folder / 'card.sha256'
     want = OFFLINE_SHA256[server.card]
+    listing = folder / 'card.list'
     if mark.exists() and mark.read_text(encoding='ascii').strip() == want:
         note(f'the offline server is already on the card ({server.folder})')
+        if not listing.exists():
+            listing.write_bytes(card_listing(card, server.folder)[0])
         return
     note('copying the offline server to the card (it takes a while)')
     saved_name = f'{server.folder}/xi.sqlite'
@@ -462,6 +511,11 @@ def put_offline_card(root, server):
         for entry in z.infolist():
             if not (keep and entry.filename == saved_name):
                 z.extract(entry, into)
+    # The app's own card update (platforms/3ds/net/card.c) compares the
+    # card's files by this listing, and its leftovers no longer apply.
+    listing.write_bytes(card_listing(card, server.folder)[0])
+    for name in ('card.update', 'card.todo', 'card.list.new'):
+        (folder / name).unlink(missing_ok=True)
     mark.write_text(want + '\n', encoding='ascii')
     if keep:
         note(f'kept the offline save on the card ({saved_name})')

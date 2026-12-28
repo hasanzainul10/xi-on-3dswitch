@@ -881,6 +881,21 @@ def converted(name, marker, label, made):
             any(DATA.glob(marker)))
 
 
+def data_format():
+    """XI_DATA_FORMAT from the app's source: the data's layout."""
+    text = (ROOT / 'platforms/3ds/data_format.h').read_text(encoding='ascii')
+    return int(re.search(r'#define XI_DATA_FORMAT (\d+)', text)[1])
+
+
+def stamp_format():
+    """data.version, which the app checks its data's layout against.
+    Written only when it changes, so the card copy stays as it was."""
+    path = DATA / 'data.version'
+    text = f'{data_format()}\n'
+    if not path.exists() or path.read_text(encoding='ascii') != text:
+        path.write_text(text, encoding='ascii')
+
+
 def convert_data(game, label, a):
     try:
         made = json.loads(MADE.read_text(encoding='utf-8'))
@@ -1373,6 +1388,7 @@ def main():
     if a.kit:
         made += f' +kit {dats_mark([game])}'
     convert_data(game, made, a)
+    stamp_format()
     make_theme(a)
 
     step(5)

@@ -15,7 +15,8 @@ make reads the release <tag>'s files (from --assets, build/3ds/offline,
 or the release itself, checked against its SHA256SUMS.txt) and writes,
 into build/3ds/update/<tag>/:
 
-  update.json   the release, its notes, the data format its app needs,
+  update.json   the release, its notes, the data format its app needs
+                (data_format.h, which the release's source must match),
                 and each app and server card with sizes and sha256
   update.sig    an ECDSA P-256 signature of update.json (r then s, 32
                 bytes each), checked with the key built into the app
@@ -48,6 +49,8 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import (
     decode_dss_signature, encode_dss_signature)
+
+from setup_3ds import data_format
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / 'build' / '3ds'
@@ -350,8 +353,9 @@ def main():
     mk.add_argument('--channel', choices=CHANNELS, default='testing')
     mk.add_argument('--notes', help='a text file of notes (default: the '
                     "release's own)")
-    mk.add_argument('--data', type=int, default=1,
-                    help='the data format the app needs')
+    mk.add_argument('--data', type=int, default=data_format(),
+                    help='the data format the app needs (default: '
+                    'XI_DATA_FORMAT in platforms/3ds/data_format.h)')
     mk.add_argument('--assets', action='append', default=[],
                     metavar='DIR', help="a folder with the release's files")
     vf = sub.add_parser('verify', help='check made channel files')

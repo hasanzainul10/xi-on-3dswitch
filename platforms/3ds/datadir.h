@@ -23,6 +23,11 @@
  * file is being opened: the list it replaces may be in use.
  */
 int data_set(const char *name);
+/*
+ * The format in the data's data.version (data_format.h), the set's when it
+ * has its own. Data made before the file came is format 1.
+ */
+int data_format(void);
 /* The set's name ("" for the main set) and how many files it has */
 const char *data_set_name(void);
 int data_set_files(void);

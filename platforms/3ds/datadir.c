@@ -116,6 +116,19 @@ char *data_path(char *out, size_t n, const char *fmt, ...)
 	return out;
 }
 
+int data_format(void)
+{
+	FILE *f = fopen(DATA_FILE("data.version"), "r");
+	int n = 1;
+
+	if (f) {
+		if (fscanf(f, "%d", &n) != 1)
+			n = 0;
+		fclose(f);
+	}
+	return n;
+}
+
 struct data_file data_file(const char *fmt, ...)
 {
 	struct data_file f;

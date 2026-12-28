@@ -46,6 +46,7 @@
 #include "chars.h"
 #include "collide.h"
 #include "datadir.h"
+#include "data_format.h"
 #include "audio.h"
 #include "sky.h"
 #include "chronicle.h"
@@ -31877,6 +31878,27 @@ static int use_set(const char *name, char *err, size_t errn)
 	return 1;
 }
 
+/* 0, with why in err, when the set's data is of another format */
+static int set_format_ok(char *err, size_t errn)
+{
+	int have = data_format();
+
+	if (have == XI_DATA_FORMAT)
+		return 1;
+	if (have < XI_DATA_FORMAT)
+		snprintf(err, errn,
+			 "This app needs newer data (format %d, the card's is "
+			 "%d). Run the builder on your PC again.",
+			 XI_DATA_FORMAT, have);
+	else
+		snprintf(err, errn,
+			 "The card's data is newer than this app (format %d, "
+			 "the app reads %d). Update the app.",
+			 have, XI_DATA_FORMAT);
+	log_line("data format %d, the app reads %d\n", have, XI_DATA_FORMAT);
+	return 0;
+}
+
 /*
  * Signs in with a profile: its data set, the loader the server names
  * kept, and whether Forever Offline's service answers. 0, with why in
@@ -31887,8 +31909,8 @@ static int profile_sign_in(struct net_profile *p, int which, char *err,
 {
 	u64 t;
 
-	if (!use_set(p->set, err, errn) || !net_ready() ||
-	    !net_signin(&g_login, p, which, err, errn)) {
+	if (!use_set(p->set, err, errn) || !set_format_ok(err, errn) ||
+	    !net_ready() || !net_signin(&g_login, p, which, err, errn)) {
 		if (g_lost)
 			snprintf(err, errn, "%s", g_lost_why);
 		g_lost = 0;

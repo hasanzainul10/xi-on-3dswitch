@@ -48,6 +48,7 @@
 #include "datadir.h"
 #include "data_format.h"
 #include "audio.h"
+#include "shadows.h"
 #include "sky.h"
 #include "chronicle.h"
 #include "progress.h"
@@ -499,6 +500,7 @@ static int make_room(u32 size, float d)
 #define NO_CAP 1e9f
 static int g_chars_first = 1;
 static int g_char_shade = 1; /* characters lit from a side (a setting) */
+static int g_shadows = SHADOWS_MIXED; /* a setting */
 static float g_cell_cap = NO_CAP;
 
 /* 1 when cells past a smaller reach were dropped, or will be */
@@ -5484,22 +5486,17 @@ static void fog(int on)
  */
 #define SUN_SHARE 0.35f
 #define MOON_SHARE 0.25f
-static void people_light(void)
+/* the light's direction in at, and its share as gear_light() takes it */
+static float people_light_from(float at[3])
 {
-	float at[3] = { 0.3f, g_up, -0.4f }, colour[3];
 	float height = sinf((vana_hour() - 6.0f) / 12.0f * 3.14159265f);
 	float share = MOON_SHARE;
 	unsigned int c[SKY_COLOURS];
 	float h[SKY_COLOURS];
 
-	if (!g_char_shade) {
-		gear_light(NULL, 0.0f, NULL);
-		return;
-	}
-	for (int i = 0; i < 3; ++i)
-		colour[i] = g_lit ? (float)(g_light.people >> (16 - 8 * i) &
-					    0xFF) / 127.5f :
-				    1.0f;
+	at[0] = 0.3f;
+	at[1] = g_up;
+	at[2] = -0.4f;
 	if (g_zone.vana_ms && sky_now(c, h)) {
 		/*
 		 * near the horizon the light turns to the south, so that it
@@ -5515,7 +5512,87 @@ static void people_light(void)
 		if (height > 0.0f)
 			share += (SUN_SHARE - MOON_SHARE) * full;
 	}
+	return share;
+}
+
+static void people_light(void)
+{
+	float at[3], colour[3], share;
+
+	if (!g_char_shade) {
+		gear_light(NULL, 0.0f, NULL);
+		return;
+	}
+	for (int i = 0; i < 3; ++i)
+		colour[i] = g_lit ? (float)(g_light.people >> (16 - 8 * i) &
+					    0xFF) / 127.5f :
+				    1.0f;
+	share = people_light_from(at);
 	gear_light(at, share, colour);
+}
+
+/*
+ * Who gets a shadow this frame. Those drawn as bodies are the first to go
+ * as the frame gets late (g_scale), but for ours. In 3D each is drawn
+ * twice, so fewer are.
+ */
+#define SHADOW_BODIES 4
+#define SHADOW_ROOM 0.5f
+
+static void step_shadows(void)
+{
+	float room = (g_scale - SHADOW_ROOM) / (1.0f - SHADOW_ROOM);
+	struct shadow_view v = { .up = g_up, .mode = g_shadows };
+
+	memcpy(v.eye, g_pos, sizeof(v.eye));
+	people_light_from(v.light);
+	v.me = g_zone.login ? g_zone.login->character : 0;
+	if (room > 0.0f) {
+		v.others = (int)ceilf(SHADOW_BODIES * room);
+		if (g_3d_on)
+			v.others /= 2;
+		if (g_target >= 0)
+			v.target = g_zone.entity[g_target].id;
+	}
+	shadows_step(&v);
+}
+
+/*
+ * The shadows, on the ground drawn before them and under the characters
+ * drawn after. They are brought SHADOW_PULL nearer the eye, which moves
+ * them on no pixel, as the ground drawn lies a little off the one walked
+ * on.
+ */
+#define SHADOW_PULL 0.99f
+
+static void draw_shadows(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *tris)
+{
+	struct shadow_quads q;
+	C3D_Mtx pull, pulled;
+
+	if (!g_shadows)
+		return;
+	Mtx_Identity(&pull);
+	Mtx_Scale(&pull, SHADOW_PULL, SHADOW_PULL, SHADOW_PULL);
+	Mtx_Multiply(&pulled, &pull, view);
+	set_pass(1);
+	tint(NO_TINT);
+	if (shadows_quads(&q)) {
+		struct pack_batch b = {
+			.flags = B_VALPHA | B_CLAMP,
+			.verts = 4 * q.count,
+			.indices = 6 * q.count,
+			.ioff = q.ioff,
+			.org = { q.org[0], q.org[1], q.org[2] },
+			.scale = q.scale,
+			.uvs = { 0.5f / 32767.0f, 0.5f / 32767.0f },
+			.uvo = { 0.5f, 0.5f },
+		};
+
+		draw_with(&b, q.geo, &pulled, q.tex, tris);
+	}
+	shadows_bodies(proj, &pulled, &g_cdraws, &g_ctris);
+	set_pass(0);
 }
 
 #define CLOUD_SPEED 3.0
@@ -6429,6 +6506,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 		if (g_chars_on) {
 			u64 t = svcGetSystemTick();
 
+			draw_shadows(&proj, &view, tris);
 			tint(g_light.people);
 			chars_draw(&proj, &view, &g_cdraws, &g_ctris);
 			anim_draw(&proj, &view, &g_cdraws, &g_ctris);
@@ -9158,6 +9236,7 @@ static void zone_pack(u16 zone, u16 room)
 		if (f) {
 			loading_screen(zone);
 			gear_clear();
+			shadows_clear();
 			furn_free();
 			ships_free();
 			memset(g_player, 0, sizeof(g_player));
@@ -9208,6 +9287,7 @@ static void scenery(u16 zone, const char *path, int ground)
 	 */
 	loading_screen(zone);
 	gear_clear();
+	shadows_clear();
 	furn_free();
 	ships_free();
 	memset(g_player, 0, sizeof(g_player));
@@ -14169,6 +14249,7 @@ enum {
 	CFG_AFTER_LOGOUT,
 	CFG_NAME_SIZE,
 	CFG_CHAR_SHADE,
+	CFG_SHADOWS,
 	CFG_NAMES, /* a row for each of the NAMES_ groups */
 	CFG_NAMES_END = CFG_NAMES + NAME_GROUPS,
 	/* a row for each of the Main log's channels (logchan.h) */
@@ -14199,8 +14280,12 @@ static const char *const cfg_label[CONFIGS] = {
 	"After logout",
 	"Name size",
 	"Character shading",
+	"Shadows",
 	[CFG_DEBUG] = "Debug log",
 };
+
+static const char *const shadow_name[SHADOWS_MODES] = { "Off", "Round",
+						       "Mixed" };
 
 /*
  * Config's first page is its sections. A section's rows are CFG_ rows;
@@ -14222,7 +14307,7 @@ static const char *const sec_name[SECTIONS] = { "Display",  "Visuals", "Names",
 static const u8 sec_display[] = { CFG_FAR,	CFG_CHAR_FAR, CFG_CHARS_FIRST,
 				  CFG_LOD,	CFG_FPS,      CFG_CHARS,
 				  CFG_MAP_CLOSE };
-static const u8 sec_visuals[] = { CFG_CHAR_SHADE };
+static const u8 sec_visuals[] = { CFG_CHAR_SHADE, CFG_SHADOWS };
 static const u8 sec_names[] = { CFG_NAME_SIZE,
 				CFG_NAMES + NAMES_PLAYERS,
 				CFG_NAMES + NAMES_PARTY,
@@ -14324,8 +14409,8 @@ static void config_save(void)
 		g_unity_chat);
 	fprintf(f, "swap_shoulders=%d\ninvert_x=%d\ninvert_y=%d\n", g_swap_lr,
 		g_invert_x, g_invert_y);
-	fprintf(f, "name_size=%d\nchar_shading=%d\n", g_name_size,
-		g_char_shade);
+	fprintf(f, "name_size=%d\nchar_shading=%d\nshadows=%d\n", g_name_size,
+		g_char_shade, g_shadows);
 	fprintf(f, "npc_text=%d\nplayer_text=%d\nlogout_title=%d\n",
 		g_npc_text_s, g_player_text_s, g_logout_title);
 	for (int k = 0; k < NAME_GROUPS; ++k)
@@ -14388,6 +14473,9 @@ static void config_load(void)
 				g_chars_first = !!v;
 			else if (!strcmp(line, "char_shading"))
 				g_char_shade = !!v;
+			else if (!strcmp(line, "shadows") && v >= 0 &&
+				 v < SHADOWS_MODES)
+				g_shadows = v;
 			else if (!strcmp(line, "music"))
 				g_music_level = v < 0 ? 0 : v > 10 ? 10 : v;
 			else if (!strcmp(line, "effects"))
@@ -14473,6 +14561,10 @@ static void config_row(int k, struct row *r)
 	case CFG_CHAR_SHADE:
 		snprintf(r->right, sizeof(r->right), "%s",
 			 g_char_shade ? "On" : "Off");
+		break;
+	case CFG_SHADOWS:
+		snprintf(r->right, sizeof(r->right), "< %s >",
+			 shadow_name[g_shadows]);
 		break;
 	case CFG_LOD:
 		snprintf(r->right, sizeof(r->right), "< %d >", (int)g_lod);
@@ -14653,6 +14745,9 @@ static void config_pad(u32 down)
 		break;
 	case CFG_CHAR_SHADE:
 		g_char_shade = !g_char_shade;
+		break;
+	case CFG_SHADOWS:
+		g_shadows = step(g_shadows, SHADOWS_MODES, dir);
 		break;
 	case CFG_CHAR_FAR:
 		n = (int)ARRAY_SIZE(g_char_far_steps);
@@ -34841,6 +34936,7 @@ static int back_to_title(void)
 	/* the GPU done with the last frame, which drew the characters */
 	title_draw("");
 	gear_clear();
+	shadows_clear();
 	furn_free();
 	ships_free();
 	memset(g_player, 0, sizeof(g_player));
@@ -35073,6 +35169,8 @@ int main(void)
 		mark[3] = svcGetSystemTick();
 		if (g_chars_on)
 			gear_pose(&proj, &view, g_dt);
+		if (g_chars_on)
+			step_shadows();
 		u64 t1 = svcGetSystemTick();
 
 		mark[4] = t0;

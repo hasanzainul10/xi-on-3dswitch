@@ -157,6 +157,20 @@ int gear_point(u32 id, int bone, const float off[3], float out[3]);
  * as last posed: 0 when it is not posed
  */
 float gear_top(u32 id);
+/*
+ * How far round it a character's body reaches, near enough for a round
+ * shadow: 0 when it is not posed
+ */
+float gear_width(u32 id);
+/* a character that gear_draw() draws this frame */
+struct gear_drawn {
+	u32 id;
+	float at[3], depth;
+	float opaque; /* 0 to 1 */
+};
+
+/* Those nearer than far, most at the most: how many. After gear_pose() */
+u32 gear_drawn(struct gear_drawn *out, u32 most, float far);
 
 /* how far from the eye characters are drawn */
 float gear_cut(void);
@@ -235,6 +249,20 @@ void gear_pose(const C3D_Mtx *proj, const C3D_Mtx *view, float dt);
  */
 #define GEAR_ALWAYS 25.0f
 void gear_reach(float scale, float far);
+/* a character and the matrix that presses it onto the ground */
+struct gear_flat {
+	u32 id;
+	C3D_Mtx to_ground;
+};
+
+/*
+ * Darkens what is behind n characters pressed flat, by dark (0 to 1) and
+ * only once where they overlap, which the stencil keeps: it must be 0.
+ * The depth test is the caller's. Blending is left as gear_draw()'s.
+ */
+void gear_draw_flat(const C3D_Mtx *proj, const C3D_Mtx *view,
+		    const struct gear_flat *who, u32 n, float dark, u32 *draws,
+		    u32 *tris);
 /* what the characters hold of the heap, in bytes, for the log */
 struct gear_heap {
 	u32 frames; /* the motions' composed frames */

@@ -2919,6 +2919,49 @@ float gear_top(u32 id)
 	return top;
 }
 
+static int by_depth(const void *a, const void *b)
+{
+	float d = *(const float *)a - *(const float *)b;
+
+	return (d > 0.0f) - (d < 0.0f);
+}
+
+/*
+ * A body's edge, by how far out most of its bones are. The farthest few
+ * are left out: some skeletons have bones that nothing hangs from, far
+ * from the body.
+ */
+#define WIDTH 1.4f
+#define WIDTH_BONES 0.8f
+#define WIDTH_LEAST 0.25f
+#define WIDTH_MOST 2.0f
+
+float gear_width(u32 id)
+{
+	static float out[MAX_BONES];
+
+	for (int i = 0; i < CHARS; ++i) {
+		const struct gchar *c = &g_char[i];
+		u32 nb;
+
+		if (!c->used || c->id != id || !c->kind || !c->rows ||
+		    !c->posed)
+			continue;
+		nb = c->kind->r->nbones;
+		nb = nb < MAX_BONES ? nb : MAX_BONES;
+		if (!nb)
+			break;
+		for (u32 k = 0; k < nb; ++k)
+			out[k] = hypotf(c->rows[3 * k].w - c->root[12],
+					c->rows[3 * k + 2].w - c->root[14]);
+		qsort(out, nb, sizeof(*out), by_depth);
+		return fminf(WIDTH_MOST,
+			     fmaxf(WIDTH_LEAST,
+				   WIDTH * out[(u32)(WIDTH_BONES * nb)]));
+	}
+	return 0.0f;
+}
+
 void gear_tint(u32 id, u32 rgb, float amount)
 {
 	u8 k = (u8)(fminf(1.0f, fmaxf(0.0f, amount)) * 255.0f);
@@ -3344,13 +3387,6 @@ void gear_reach(float scale, float far)
 	g_far = far;
 }
 
-static int by_depth(const void *a, const void *b)
-{
-	float d = *(const float *)a - *(const float *)b;
-
-	return (d > 0.0f) - (d < 0.0f);
-}
-
 /*
  * the characters past the nearest MAX_DRAWN in view are left out, and
  * those past the nearest FULL_MOST drawn as farther ones
@@ -3720,13 +3756,10 @@ static void fade_to(u32 a)
 	}
 }
 
-void gear_draw(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *draws, u32 *tris)
+static void begin_draw(const C3D_Mtx *proj, const C3D_Mtx *view)
 {
 	C3D_AttrInfo *a;
-	u32 fade = 255;
 
-	if (!g_open)
-		return;
 	C3D_BindProgram(&g_prog);
 	a = C3D_GetAttrInfo();
 	AttrInfo_Init(a);
@@ -3741,10 +3774,76 @@ void gear_draw(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *draws, u32 *tris)
 	C3D_AlphaTest(true, GPU_GREATER, 0x45);
 	g_textured = -1;
 	g_bound = NULL;
+}
+
+/* 1 when gear_draw() draws it */
+static int drawn(const struct gchar *c)
+{
+	return c->used && c->seen != OUT && c->posed;
+}
+
+u32 gear_drawn(struct gear_drawn *out, u32 most, float far)
+{
+	u32 n = 0;
+
+	for (int i = 0; i < CHARS && n < most; ++i) {
+		const struct gchar *c = &g_char[i];
+
+		if (!drawn(c) || c->hidden || c->depth >= far)
+			continue;
+		out[n].id = c->id;
+		memcpy(out[n].at, c->root + 12, sizeof(out[n].at));
+		out[n].depth = c->depth;
+		out[n++].opaque = (float)opacity(c) / 255.0f;
+	}
+	return n;
+}
+
+void gear_draw_flat(const C3D_Mtx *proj, const C3D_Mtx *view,
+		    const struct gear_flat *who, u32 n, float dark, u32 *draws,
+		    u32 *tris)
+{
+	if (!g_open)
+		return;
+	begin_draw(proj, view);
+	/* the texture's alpha is only tested: the darkness is the constant's */
+	C3D_BlendingColor((u32)(255.0f * dark) << 24);
+	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ZERO,
+		       GPU_ONE_MINUS_CONSTANT_ALPHA, GPU_ZERO, GPU_ONE);
+	C3D_StencilTest(true, GPU_EQUAL, 0, 0xFF, 0xFF);
+	C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_INCR);
+	for (u32 k = 0; k < n; ++k) {
+		const struct gchar *c = NULL;
+		C3D_Mtx flat;
+
+		for (int i = 0; i < CHARS && !c; ++i)
+			if (g_char[i].id == who[k].id && drawn(&g_char[i]))
+				c = &g_char[i];
+		if (!c)
+			continue;
+		Mtx_Multiply(&flat, view, &who[k].to_ground);
+		C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_view, &flat);
+		for (int s = 0; s < SLOTS; ++s)
+			if (c->kind->piece[s])
+				draw_piece(c, c->kind->piece[s], 2, draws,
+					   tris);
+	}
+	C3D_StencilTest(false, GPU_ALWAYS, 0, 0xFF, 0);
+	C3D_StencilOp(GPU_STENCIL_KEEP, GPU_STENCIL_KEEP, GPU_STENCIL_KEEP);
+	fade_to(255);
+}
+
+void gear_draw(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *draws, u32 *tris)
+{
+	u32 fade = 255;
+
+	if (!g_open)
+		return;
+	begin_draw(proj, view);
 	for (int i = 0; i < CHARS; ++i) {
 		const struct gchar *c = &g_char[i];
 
-		if (!c->used || c->seen == OUT || !c->posed)
+		if (!drawn(c))
 			continue;
 		if (opacity(c) != fade) {
 			fade = opacity(c);

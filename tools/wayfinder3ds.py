@@ -85,12 +85,15 @@ def fold(s):
 
 
 def zone_ids(lsb):
-    """Each zone folder's name (lower case) to its number."""
+    """Each zone folder's name to its number. A folder has the zone's name
+    in lower case, with an underscore for any run of punctuation:
+    Vunkerl_Inlet_[S] is vunkerl_inlet_s."""
     out = {}
     text = open(os.path.join(lsb, 'sql', 'zone_settings.sql'),
                 encoding='utf-8', errors='replace').read()
     for m in re.finditer(r"VALUES \((\d+),'[^']*',\d+,'([^']+)'\)", text):
-        out[m.group(2).lower()] = int(m.group(1))
+        name = re.sub(r'[^a-z0-9]+', '_', m.group(2).lower()).strip('_')
+        out[name] = int(m.group(1))
     return out
 
 

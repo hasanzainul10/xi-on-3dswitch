@@ -2748,22 +2748,31 @@ without what it lacks.
 once, keeps only the zone and script files `wayfinder3ds.py` reads
 (about 4,000 files, 12 MB, in `build/3ds/lsb/server`), and makes
 `way.bin` and `places.bin`. Without the quest guides, `way.bin` has the
-routes but no step's place. The walk grids below are not made by the
-setup: they need LandSandBoat's navmeshes, 360 MB.
+routes but no step's place. It also downloads LandSandBoat's navmeshes
+once (360 MB) and makes the walk grids below.
 
 **Along the ground.** The first leg, the one walked now, follows the
 ground. `tools/walkgrid3ds.py` reads LandSandBoat's navmeshes
-(xiNavmeshes, Detour's polygons of where a character can walk) and fills
-each zone's walkable polygons into a grid of 2-unit squares seen from
-above, `walk/<zone>.wg` (296 zones, 3.2 MB; levels over each other fall
-into one). `waygrid.c` reads the zone's grid at 4 units a square and
-finds the path by A* on a thread of its own, on the New 3DS's third
-core, so that no frame waits; the path is pulled straight between
-squares that see each other. The map draws it, and the pin's line gives
-its length and the way to its first turn ("875' NW" where the straight
-line was 795' W, in Buburimu toward Tahrongi Canyon). Until the path is
-found, and in a zone with no grid, the leg is straight. The legs after
-it stay straight until we are in their zone.
+(xiNavmeshes, Detour's polygons of where a character can walk) and lays
+a grid of 2-unit squares over each zone, `walk/<zone>.wg` (296 zones,
+30 MB). Each square has its floors, so a bridge and the road under it
+are two, and each floor has its height and which of the eight floors
+round it one can walk to. Two floors are joined only when the straight
+line between them stays on the navmesh, so a path does not cross a
+cliff or a wall. Parts of the mesh that join nothing and hold no NPC or
+zone line, such as cliff tops, are left out.
+
+`waygrid.c` finds the path by A* on a thread of its own, on the New
+3DS's third core, so that no frame waits. A step beside an edge or up a
+steep slope costs more, so the path keeps to open ground and takes a
+narrow way only when the way round is much longer. It is then pulled
+straight where the straight line costs no more. The map draws it, and
+the pin's line gives its length and the way to its first turn. Until
+the path is found, and in a zone with no grid, the leg is straight. The
+legs after it stay straight until we are in their zone.
+
+A grid of the older version (`XW3G0001`) still reads. It has no heights,
+so its paths may cross cliffs: run the setup again for new ones.
 
 Not yet: chocobos, Warp, and the Recall spells. On the PC
 the route from Port Jeuno to Monberaux in Upper Jeuno went through

@@ -17856,8 +17856,7 @@ static void way_update(const struct chr_area *a, const struct chr_entry *e,
 	}
 	/* the first leg on foot, along the ground (waygrid.h) */
 	if (g_nway && g_way[0].how == WAY_WALK)
-		waygrid_ask(g_zone.zone, g_me[0], g_me[2], g_way[0].to_x,
-			    g_way[0].to_z);
+		waygrid_ask(g_zone.zone, g_me, g_way[0].to_x, g_way[0].to_z);
 }
 
 /* the compass point from us to x, z: north is +z */

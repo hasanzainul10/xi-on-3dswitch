@@ -102,40 +102,42 @@ int local_ask(const char *request, char *reply, size_t n, void (*wait)(void))
 	return got > 0;
 }
 
-#define OLD_ID "(SELECT id FROM accounts WHERE login='player')"
-#define ACC_OF "(SELECT id FROM accounts WHERE login='%s')"
-#define NEXT_ID "(SELECT MAX(id)+1 FROM accounts WHERE login<>'player')"
+/*
+ * The id the login server will give the next account it makes: the same
+ * rule as LOGIN_CREATE in its auth_session.cpp. Ids from 21000000 are
+ * Forever Offline's bots.
+ */
+#define NEXT_ID                                               \
+	"(SELECT MAX(1000, COALESCE(MAX(id), 0) + 1) FROM " \
+	"accounts WHERE id < 21000000)"
 
 void local_keep_save(const char *path)
 {
 	char user[64] = { 0 }, password[64] = { 0 };
-	char sql[256];
+	char sql[320];
 	int have;
 
 	if (started)
 		return;
 	have = account_load(path, user, sizeof(user), password,
 			    sizeof(password));
+	memset(password, 0, sizeof(password));
+	if (have && (strncmp(user, "player", 6) || !user[6]))
+		return;
 	/*
-	 * Without a password for "player", its characters go to the account
-	 * made in its place (the next number after the others), or to the
-	 * one named "playerxxxx" that took over.
+	 * The characters of "player" go to the account named "playerxxxx"
+	 * that took over. Where the database has none, as without an account
+	 * file or with a save put back from a copy, they wait under the id
+	 * the sign-in's new account will get. "player" itself must stay:
+	 * a trigger deletes an account's characters with it, and its id
+	 * counts for the next one.
 	 */
-	if (have && strncmp(user, "player", 6))
-		return;
-	if (have && !strcmp(user, "player"))
-		return;
-	if (have)
-		snprintf(sql, sizeof(sql),
-			 "UPDATE chars SET accid=" ACC_OF
-			 " WHERE accid=" OLD_ID,
-			 user);
-	else
-		snprintf(sql, sizeof(sql),
-			 "UPDATE chars SET accid=" NEXT_ID
-			 " WHERE accid=" OLD_ID);
+	snprintf(sql, sizeof(sql),
+		 "UPDATE chars SET accid=COALESCE("
+		 "(SELECT id FROM accounts WHERE login='%s')," NEXT_ID ")"
+		 " WHERE accid=(SELECT id FROM accounts WHERE login='player')",
+		 user);
 	local_sql(sql, NULL, NULL);
-	local_sql("DELETE FROM accounts WHERE login='player'", NULL, NULL);
 }
 
 int local_started(void)

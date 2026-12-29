@@ -1,10 +1,10 @@
 /*
- * The cross hotbar: four layers of eight actions, used by holding ZL or
- * ZR (a layer each), or by tapping one and holding it again (two more),
- * then pressing a D-pad or face button. This file keeps the slots, the
- * named presets of them, the macros and their file, and parses macro
- * lines. zone_main.c draws the bar, binds slots from its menus and does
- * the actions.
+ * The cross hotbar: six layers of eight actions, used by holding ZL, ZR
+ * or R (a layer each), or by tapping one and holding it again (three
+ * more), then pressing a D-pad or face button. This file keeps the
+ * slots, the named presets of them, the macros and their file, and
+ * parses macro lines. zone_main.c draws the bar, binds slots from its
+ * menus and does the actions.
  */
 #ifndef HOTBAR_H
 #define HOTBAR_H
@@ -93,7 +93,7 @@ int hb_macro_has_lib(const struct hotbar *h, const struct hb_lib *l);
  * The layer held (0 to HB_LAYERS - 1), or -1, from the buttons held and
  * pressed this frame and the time in milliseconds. A trigger pressed
  * within HB_TWICE_MS of letting it go is the doubled layer. R counts
- * only with r_ok, as menus page with it.
+ * only with r_ok, as most menus page with it.
  */
 #define HB_TWICE_MS 250
 int hb_layer(uint32_t held, uint32_t down, uint64_t now, int r_ok);

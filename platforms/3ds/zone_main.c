@@ -22699,16 +22699,19 @@ static struct hb_slot menu_slot(void)
 
 /*
  * The cross hotbar (hotbar.c): ZL or ZR held and a D-pad or face button
- * uses a slot, or, over a list of what can go in one, sets it. R held
- * uses R's two layers, set on the Hotbar page only. The slots show over
- * the world (crossbar(), rbar()) and are kept in HOTBAR_FILE.
+ * uses a slot, or, over a list of what can go in one, sets it. So does
+ * R, with two layers of its own; bind_paging() keeps it paging those
+ * lists too. The slots show over the world (crossbar(), rbar()) and are
+ * kept in HOTBAR_FILE.
  */
 #define HOTBAR_FILE "sdmc:/3ds/xinet/hotbar.cfg"
 static struct hotbar g_hb;
 static int g_hb_layer = -1; /* the layer held, or -1 */
 /* the Hotbar page's tab, and the macro its Edit page shows */
 enum { HB_TAB_BARS, HB_TAB_MACROS, HB_TAB_PRESETS, HB_TAB_LIBRARY, HB_TABS };
-static int g_hb_tab, g_hb_bar, g_hb_edit, g_hb_moving = -1;
+static int g_hb_tab, g_hb_bar, g_hb_edit;
+/* the slot picked up on the Bars tab, or -1, and its layer */
+static int g_hb_moving = -1, g_hb_moving_bar;
 
 static void hotbar_save(void)
 {
@@ -23609,6 +23612,21 @@ static struct hb_slot bind_source(void)
 }
 
 /*
+ * Whether the page open lists what can go in a slot, whichever row its
+ * cursor is on. bind_source() is no test: it copies a library macro.
+ */
+static int bind_page(void)
+{
+	if (g_main)
+		return (g_main == MAIN_ITEMS && g_drop_slot < 0) ||
+		       (g_main == MAIN_HOTBAR && g_hb_tab == HB_TAB_MACROS) ||
+		       g_main == MAIN_LIB_JOB || g_main == MAIN_LIB_TEXT;
+	return g_menu && !choosing_kind() &&
+	       (g_menu_list == DO_MAGIC || g_menu_list == DO_SKILL ||
+		g_menu_list == DO_ABILITY);
+}
+
+/*
  * A button pressed with a layer held: the slot used, or set from the
  * page open. 1 when the buttons were the hotbar's.
  */
@@ -23640,7 +23658,7 @@ static int hotbar_press(u32 down)
 
 /*
  * The Hotbar page (Main Menu): Bars, one layer's eight slots, to move
- * and empty; Macros, to write and delete, and set with ZL or ZR held;
+ * and empty; Macros, to write and delete, and set with a layer held;
  * Presets, to load, copy, link to a job and delete. SELECT goes through
  * them.
  */
@@ -23709,7 +23727,7 @@ static void hotbar_row(int k, struct row *r)
 			 hb_kind_name[s->kind < HB_KINDS ? s->kind : 0]);
 		if (s->kind == HB_ITEM)
 			r->icon = s->id;
-		if (k == g_hb_moving)
+		if (k == g_hb_moving && g_hb_bar == g_hb_moving_bar)
 			r->colour = UI_GOLD;
 		return;
 	}
@@ -23829,7 +23847,7 @@ static void page_lib_text(void)
 			ui_print(LIST_X + 16, y, l->line[i], UI_GOLD);
 			y += 17;
 		}
-	ui_print(12, 218, keys_named("Y: add  ZL/ZR+button: set  B: back"),
+	ui_print(12, 218, keys_named("Y: add  ZL/ZR/R+button: set  B: back"),
 		 UI_GREY);
 	ui_show(1);
 }
@@ -24102,7 +24120,7 @@ static void page_hotbar(void)
 				     "All jobs");
 		page_list(title, "", hotbar_rows(), g_main_at, g_main_top,
 			  hotbar_row, "None.",
-			  "A: read  Y: add  ZL/ZR+button: set  B: back");
+			  "A: read  Y: add  ZL/ZR/R+: set  B: back");
 		job_icon(g_lib_job >= LIB_BASICS ? 0 : g_lib_job,
 			 UI_W - 12 - 20, 4, 20);
 		return;
@@ -24132,9 +24150,11 @@ static void page_hotbar(void)
 		snprintf(corner, sizeof(corner), "%d of %d", g_hb.nmacros,
 			 HB_MACROS);
 	keys = g_hb_tab == HB_TAB_BARS ?
+		       g_hb_moving < 0 ?
 		       "A: move  Y: empty  L/R: bar  SELECT: tab" :
+		       "A: put it here  L/R: bar  SELECT: tab" :
 	       g_hb_tab == HB_TAB_MACROS ?
-		       "A: edit  Y: delete  ZL/ZR+: set  SELECT: tab" :
+		       "A: edit  Y: del  ZL/ZR/R: set  SELECT: tab" :
 		       "A: load or name  Y: delete  Left/Right: job";
 	page_list(title, corner, hotbar_rows(), g_main_at, g_main_top,
 		  hotbar_row, "", keys);
@@ -24190,19 +24210,20 @@ static void bars_pad(u32 down)
 	if (down & (KEY_L | KEY_R)) {
 		g_hb_bar = (g_hb_bar + (down & KEY_R ? 1 : HB_LAYERS - 1)) %
 			   HB_LAYERS;
-		g_hb_moving = -1;
+		s = hb_slot(&g_hb, g_hb_bar, g_main_at);
 	}
 	if (down & KEY_Y) {
 		s->kind = HB_EMPTY;
 		g_hb_moving = -1;
 		hotbar_save();
 	}
-	/* A picks a slot up, and A on another puts it there, swapping */
+	/* A picks a slot up, and A on another, of any bar, swaps the two */
 	if (down & KEY_A && g_hb_moving < 0) {
 		g_hb_moving = g_main_at;
+		g_hb_moving_bar = g_hb_bar;
 	} else if (down & KEY_A) {
-		t = *hb_slot(&g_hb, g_hb_bar, g_hb_moving);
-		*hb_slot(&g_hb, g_hb_bar, g_hb_moving) = *s;
+		t = *hb_slot(&g_hb, g_hb_moving_bar, g_hb_moving);
+		*hb_slot(&g_hb, g_hb_moving_bar, g_hb_moving) = *s;
 		*s = t;
 		g_hb_moving = -1;
 		hotbar_save();
@@ -29591,18 +29612,80 @@ static int kb_touches(u32 down)
 	return 1;
 }
 
+/* R held this long on a page that sets slots no longer pages it */
+#define R_PAGE_MS 500
+
+/*
+ * R on a page that sets slots (binds): it pages the list as it is let
+ * go, unless a button was pressed with it. For R's doubled layer the
+ * tap before has paged already, so the cursor goes back to the entry it
+ * was on, and forward again if no slot was set. Returns down, with R
+ * taken out or put in.
+ */
+static u32 bind_paging(u32 down, int binds)
+{
+	static u64 pressed;
+	static int waiting, tapped, back;
+	static int from[2], to[2];
+	static u32 was_page;
+	int *at = g_main ? &g_main_at : &g_menu_at;
+	int *top = g_main ? &g_main_top : &g_menu_top;
+	u32 page = g_main ? (u32)g_main << 16 | (u32)g_hb_tab :
+			    0x80000000u | (u32)g_menu_list << 16 |
+				    (u32)(g_magic_kind + 1);
+
+	if (!binds || page != was_page)
+		waiting = tapped = back = 0;
+	was_page = page;
+	if (!binds)
+		return down;
+	if (down & KEY_R) {
+		down &= ~(u32)KEY_R;
+		waiting = 1;
+		pressed = osGetTime();
+		back = tapped && g_hb_layer == 5;
+		if (back) {
+			to[0] = *at;
+			to[1] = *top;
+			*at = from[0];
+			*top = from[1];
+			g_main ? show_main() : show_menu();
+		}
+		tapped = 0;
+	}
+	if (down & ~(u32)KEY_TOUCH)
+		waiting = tapped = 0;
+	if (!waiting || keys_held() & KEY_R)
+		return down;
+	waiting = 0;
+	if (back) {
+		*at = to[0];
+		*top = to[1];
+		g_main ? show_main() : show_menu();
+	}
+	if (osGetTime() - pressed < R_PAGE_MS) {
+		from[0] = *at;
+		from[1] = *top;
+		tapped = !back;
+		down |= KEY_R;
+	}
+	return down;
+}
+
 static void keys(u32 down)
 {
 	int hotbar = g_net && g_walking;
-	/* menus and lists page with R */
-	int r_ok = !g_hp_page && !g_main && !g_menu && !g_ev_page && !g_shop &&
-		   !g_bags && !g_mog && ev_state() != EV_ASK && !kb_is_open() &&
-		   !g_gmap_list && !g_wf && !g_st_open;
+	int clear = !g_hp_page && !g_ev_page && !g_shop && !g_bags && !g_mog &&
+		   ev_state() != EV_ASK && !kb_is_open() && !g_gmap_list &&
+		   !g_wf && !g_st_open;
+	int binds = clear && bind_page();
+	/* the other menus and lists page with R */
+	int r_ok = clear && ((!g_main && !g_menu) || binds);
 
 	g_hb_layer = hotbar ? hb_layer(keys_held(), down, osGetTime(), r_ok) :
 			      -1;
 	if (hotbar)
-		pad(down);
+		pad(bind_paging(down, binds));
 	if (g_touch_held && !(keys_held() & KEY_TOUCH))
 		g_touch_held = 0;
 	cmd_press();

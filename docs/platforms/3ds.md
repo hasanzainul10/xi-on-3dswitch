@@ -1475,20 +1475,23 @@ shows only while ZL or ZR is held. The setting is kept in `xizone.cfg`.
 
 R holds two more layers, R and Rx2 (R tapped, then held). They show only
 while R is held, at the right of the top screen above the crossbar, by
-the R button, with their slots' names above them, over the status icons. R counts only when
-no menu, list or keyboard is open, since those page with L and R. So
-R's slots are set on the Hotbar page's Bars, where L and R reach all six
-layers.
+the R button, with their slots' names above them, over the status
+icons. Most menus page with L and R, so there R shows no bar.
 
 To set a slot, open a list (Magic, Abilities, Weapon Skills, Items, or
 the Hotbar page's Macros), put the cursor on an entry, hold a layer and
 press the button. Items are kept by item number, so a slot finds the
 item wherever it is in the inventory.
 
+On those lists R both pages and sets. It pages when it is let go, unless
+a button was pressed with it or it was held for half a second. Tapped,
+then held for Rx2, it puts the cursor back on the entry it was on before
+the tap, so that entry is the one set.
+
 The Main Menu's Hotbar page has three tabs, changed with SELECT:
 
 - Bars: one layer's eight slots (L and R change the layer). A picks a
-  slot up and A on another swaps them. Y empties one.
+  slot up and A on another, of any layer, swaps them. Y empties one.
 - Macros: up to 40, of six lines each. A on a line types it on the
   system keyboard; Y builds it from lists instead: what it does, then
   which spell, ability, item or gear (from what we know and hold),
@@ -1506,10 +1509,10 @@ The Main Menu's Hotbar page has three tabs, changed with SELECT:
 - Library: ready-made macros by job, from slashmacros.com, with each
   job's icon. The grid opens at our job; A lists its macros (the job's,
   then those for any job), A again reads one, Y copies it among ours,
-  and ZL or ZR held with a button copies it and sets it on the bar.
+  and a layer held with a button copies it and sets it on the bar.
   The grid's last cell, Basics, holds our own one-line macros for the
   plain commands (attack, check, follow, assist, target).
-- Presets: up to 16 named sets of all four layers. A loads one, and A
+- Presets: up to 16 named sets of all six layers. A loads one, and A
   on the one loaded renames it. Left and right link it to a job, and it
   loads when that job comes in. The last row copies the loaded preset
   into a new one.

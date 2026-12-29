@@ -606,7 +606,7 @@ static void draw_picture(struct picture *p, float w, float h)
 	C3D_CullFace(GPU_CULL_NONE);
 	buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);
-	BufInfo_Add(buf, p->vbuf, VERTEX, 3, 0x210);
+	BufInfo_Add(buf, p->vbuf, VERTEX, 4, 0x2130);
 
 	/* a draw for each run of quads of one image and one way of drawing */
 	for (u32 i = 1; i <= p->n; ++i) {

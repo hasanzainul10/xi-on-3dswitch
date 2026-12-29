@@ -92,7 +92,7 @@
 	 GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |        \
 	 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO))
 /*
- * 16-bit x, y, z and an unused fourth, 16-bit u, v, then RGBA bytes. The
+ * 16-bit x, y, z, two bytes of normal, 16-bit u, v, then RGBA bytes. The
  * attributes fill the stride exactly: the PICA200 finds each one from the
  * sizes of those before it.
  */
@@ -155,6 +155,8 @@ enum { B_ATEST = 1, B_BLEND = 2, B_CLAMP = 4 };
  * grass laid over the ground hides the edges of the dirt under it so.
  */
 enum { B_VALPHA = 8, B_ALPHA2X = 16, B_ALPHA4X = 32 };
+/* a pack's batch whose vertices have normals (an older pack's have none) */
+#define B_NORMALS 64
 /* how far toward the eye blended ground is drawn, as a share (draw_with) */
 #define GROUND_PULL 0.996f
 
@@ -184,7 +186,7 @@ static C3D_Tex *g_tex;
 
 static DVLB_s *g_dvlb;
 static shaderProgram_s g_prog;
-static int g_u_proj, g_u_view, g_u_uv, g_u_place;
+static int g_u_proj, g_u_view, g_u_uv, g_u_place, g_u_side, g_u_high, g_u_lit;
 
 static float g_pos[3], g_yaw, g_pitch, g_up; /* g_up: +1 or -1 on y */
 static float g_far = 240.0f, g_lod = 64.0f, g_speed = 8.0f;
@@ -502,6 +504,7 @@ static int g_chars_first = 1;
 static int g_char_shade = 1; /* characters lit from a side (a setting) */
 static int g_shadows = SHADOWS_MIXED; /* a setting */
 static int g_lamp_glows = 1; /* lamps' and fires' light (a setting) */
+static int g_area_shade = 1; /* the zone lit from a side (a setting) */
 static float g_cell_cap = NO_CAP;
 
 /* 1 when cells past a smaller reach were dropped, or will be */
@@ -744,6 +747,11 @@ static int load_shader(void)
 	g_u_uv = shaderInstanceGetUniformLocation(g_prog.vertexShader, "uvxf");
 	g_u_place =
 		shaderInstanceGetUniformLocation(g_prog.vertexShader, "place");
+	g_u_side =
+		shaderInstanceGetUniformLocation(g_prog.vertexShader, "side");
+	g_u_high =
+		shaderInstanceGetUniformLocation(g_prog.vertexShader, "high");
+	g_u_lit = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lit");
 	return 1;
 }
 
@@ -752,9 +760,10 @@ static void set_attributes(void)
 	C3D_AttrInfo *a = C3D_GetAttrInfo();
 
 	AttrInfo_Init(a);
-	AttrInfo_AddLoader(a, 0, GPU_SHORT, 4);
+	AttrInfo_AddLoader(a, 0, GPU_SHORT, 3);
 	AttrInfo_AddLoader(a, 1, GPU_SHORT, 2);
 	AttrInfo_AddLoader(a, 2, GPU_UNSIGNED_BYTE, 4);
+	AttrInfo_AddLoader(a, 3, GPU_UNSIGNED_BYTE, 2);
 }
 
 /*
@@ -2182,6 +2191,41 @@ static void read_near(float x, float z)
 static const float *g_anchor;
 #define ANCHOR_STEP 16.0f
 
+/*
+ * The light on the zone while its cells and doors are drawn (area_light):
+ * toward it, and its share of the brightness, 0 for none
+ */
+static float g_area_to[3], g_area_share;
+
+/*
+ * The shader's light, for a piece turned about the up axis. As the game
+ * lights a zone: the ambient light, which every face has, and the sun's
+ * by how much a face looks at it. Between them they keep the brightness
+ * the zone's tint gives (tools/sky3ds.py counts half the sun's).
+ */
+static void area_turn(float turn)
+{
+	float s = sinf(turn), c = cosf(turn), k = 2.0f * g_area_share;
+	float x = g_area_to[0] * c - g_area_to[2] * s;
+	float z = g_area_to[0] * s + g_area_to[2] * c;
+	float up = -g_area_to[1];
+
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_side, k * x / 63.0f, k * z / 63.0f,
+		      0.0f, 0.0f);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_high, 2.0f * k * up, -k * up,
+		      1.0f - g_area_share, 0.0f);
+}
+
+/* whether the vertices drawn next are lit by it */
+static void area_lit(int on)
+{
+	static int lit;
+
+	if (on != lit)
+		C3D_BoolUnifSet(GPU_VERTEX_SHADER, g_u_lit, on);
+	lit = on;
+}
+
 /* geo: where the pack's geometry would start, for the batch's cell */
 /* a batch with its own texture (NULL for none) */
 static void draw_with(const struct pack_batch *b, const u8 *geo,
@@ -2232,9 +2276,11 @@ static void draw_with(const struct pack_batch *b, const u8 *geo,
 		set_combiner(mode);
 		g_comb = mode;
 	}
+	/* the sea has no texture */
+	area_lit(g_area_share > 0.0f && textured && b->flags & B_NORMALS);
 	C3D_AlphaTest(b->flags & B_ATEST ? true : false, GPU_GREATER, 0x60);
 	BufInfo_Init(buf);
-	BufInfo_Add(buf, geo + b->voff, VERTEX, 3, 0x210);
+	BufInfo_Add(buf, geo + b->voff, VERTEX, 4, 0x2130);
 	C3D_DrawElements(GPU_TRIANGLES, b->indices, C3D_UNSIGNED_SHORT,
 			 geo + b->ioff);
 	*tris += b->indices / 3;
@@ -5024,6 +5070,7 @@ static void draw_doors(const C3D_Mtx *view, int pass, u32 *tris)
 		Mtx_Translate(&mv, h[0], h[1], h[2], true);
 		Mtx_RotateY(&mv, door->turn * *a, true);
 		Mtx_Translate(&mv, -h[0], -h[1], -h[2], true);
+		area_turn(door->turn * *a);
 		for (u32 k = 0; k < door->count; ++k) {
 			const struct pack_batch *b =
 				&g_batches[door->first + k];
@@ -5032,6 +5079,7 @@ static void draw_doors(const C3D_Mtx *view, int pass, u32 *tris)
 				continue;
 			draw_batch(b, g_door_mem - g_door_lo, &mv, tris);
 		}
+		area_turn(0.0f);
 	}
 }
 
@@ -5514,6 +5562,27 @@ static float people_light_from(float at[3])
 			share += (SUN_SHARE - MOON_SHARE) * full;
 	}
 	return share;
+}
+
+/* the zone's cells and doors, drawn next, lit as the characters are */
+static void area_light(void)
+{
+	float len;
+
+	if (!g_area_shade)
+		return;
+	g_area_share = people_light_from(g_area_to);
+	len = sqrtf(g_area_to[0] * g_area_to[0] + g_area_to[1] * g_area_to[1] +
+		    g_area_to[2] * g_area_to[2]);
+	for (int i = 0; i < 3; ++i)
+		g_area_to[i] /= len;
+	area_turn(0.0f);
+}
+
+static void area_light_end(void)
+{
+	g_area_share = 0.0f;
+	area_lit(0);
 }
 
 static void people_light(void)
@@ -6765,6 +6834,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 		set_pass(pass);
 		tint(g_light.world);
 		fog(1);
+		area_light();
 		g_anchor = anchor;
 		for (u32 i = 0; !town_hidden() && i < g_head->ncell; ++i) {
 			const struct pack_cell *c = &g_cells[i];
@@ -6800,6 +6870,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 		g_anchor = NULL;
 		if (!g_zone.in_mog_house)
 			draw_doors(&view, pass, tris);
+		area_light_end();
 		if (!pass && !g_zone.in_mog_house)
 			draw_flocks(&view, tris);
 		if (!pass && g_zone.in_mog_house)
@@ -6899,7 +6970,7 @@ static void shape(const C3D_Mtx *view, const u8 *vertices, int n,
 	C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
 	C3D_TexEnvColor(env, colour);
 	BufInfo_Init(buf);
-	BufInfo_Add(buf, vertices, VERTEX, 3, 0x210);
+	BufInfo_Add(buf, vertices, VERTEX, 4, 0x2130);
 	C3D_DrawArrays(GPU_TRIANGLES, 0, n);
 }
 
@@ -14578,6 +14649,7 @@ enum {
 	CFG_CHAR_SHADE,
 	CFG_SHADOWS,
 	CFG_GLOWS,
+	CFG_AREA_SHADE,
 	CFG_NAMES, /* a row for each of the NAMES_ groups */
 	CFG_NAMES_END = CFG_NAMES + NAME_GROUPS,
 	/* a row for each of the Main log's channels (logchan.h) */
@@ -14610,6 +14682,7 @@ static const char *const cfg_label[CONFIGS] = {
 	"Character shading",
 	"Shadows",
 	"Lamp glows",
+	"Area shading",
 	[CFG_DEBUG] = "Debug log",
 };
 
@@ -14637,7 +14710,7 @@ static const u8 sec_display[] = { CFG_FAR,	CFG_CHAR_FAR, CFG_CHARS_FIRST,
 				  CFG_LOD,	CFG_FPS,      CFG_CHARS,
 				  CFG_MAP_CLOSE };
 static const u8 sec_visuals[] = { CFG_CHAR_SHADE, CFG_SHADOWS,
-				  CFG_GLOWS };
+				  CFG_GLOWS, CFG_AREA_SHADE };
 static const u8 sec_names[] = { CFG_NAME_SIZE,
 				CFG_NAMES + NAMES_PLAYERS,
 				CFG_NAMES + NAMES_PARTY,
@@ -14741,7 +14814,8 @@ static void config_save(void)
 		g_invert_x, g_invert_y);
 	fprintf(f, "name_size=%d\nchar_shading=%d\nshadows=%d\n", g_name_size,
 		g_char_shade, g_shadows);
-	fprintf(f, "lamp_glows=%d\n", g_lamp_glows);
+	fprintf(f, "lamp_glows=%d\narea_shading=%d\n", g_lamp_glows,
+		g_area_shade);
 	fprintf(f, "npc_text=%d\nplayer_text=%d\nlogout_title=%d\n",
 		g_npc_text_s, g_player_text_s, g_logout_title);
 	for (int k = 0; k < NAME_GROUPS; ++k)
@@ -14809,6 +14883,8 @@ static void config_load(void)
 				g_shadows = v;
 			else if (!strcmp(line, "lamp_glows"))
 				g_lamp_glows = !!v;
+			else if (!strcmp(line, "area_shading"))
+				g_area_shade = !!v;
 			else if (!strcmp(line, "music"))
 				g_music_level = v < 0 ? 0 : v > 10 ? 10 : v;
 			else if (!strcmp(line, "effects"))
@@ -14902,6 +14978,10 @@ static void config_row(int k, struct row *r)
 	case CFG_GLOWS:
 		snprintf(r->right, sizeof(r->right), "%s",
 			 g_lamp_glows ? "On" : "Off");
+		break;
+	case CFG_AREA_SHADE:
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_area_shade ? "On" : "Off");
 		break;
 	case CFG_LOD:
 		snprintf(r->right, sizeof(r->right), "< %d >", (int)g_lod);
@@ -15088,6 +15168,9 @@ static void config_pad(u32 down)
 		break;
 	case CFG_GLOWS:
 		g_lamp_glows = !g_lamp_glows;
+		break;
+	case CFG_AREA_SHADE:
+		g_area_shade = !g_area_shade;
 		break;
 	case CFG_CHAR_FAR:
 		n = (int)ARRAY_SIZE(g_char_far_steps);

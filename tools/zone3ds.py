@@ -33,8 +33,9 @@ Pack layout, little-endian:
   each cell: min[3], max[3] (floats), the near list's first batch and
     count, the far list's
   each batch: texture (~0 none), flags (1 alpha test, 2 blended,
-    4 clamped), vertices, indices, vertex offset, index offset, then
-    floats: origin[3], position scale, uv scale[2], uv offset[2]
+    4 clamped, 64 with normals), vertices, indices, vertex offset,
+    index offset, then floats: origin[3], position scale, uv scale[2],
+    uv offset[2]
   "XZ3P0003" goes on: after the batches, the doors' leaves: how many,
     then each one's tag (4 letters), hinge (x, y, z), which way it
     turns (1 or -1), its first batch and how many (batches no cell
@@ -43,9 +44,9 @@ Pack layout, little-endian:
     where it rests, and in place of the turn how far up or down its
     other floor is.
   then the texture data and the geometry. A vertex is 16 bytes: x, y, z
-  and an unused fourth, then u, v, as 16-bit integers (origin plus scale
-  times them), then RGBA bytes. Offsets are from the start of their
-  data.
+  as 16-bit integers (origin plus scale times them), its normal in two
+  bytes (normal_bytes; 0 in a batch without flag 64), u, v as 16-bit
+  integers, then RGBA bytes. Offsets are from the start of their data.
 """
 import argparse
 import math
@@ -59,6 +60,8 @@ DXT1, DXT2, DXT3, DXT4, DXT5 = (struct.unpack('<I', s)[0] for s in (
     b'DXT1', b'DXT2', b'DXT3', b'DXT4', b'DXT5'))
 D3DPT_TRIANGLELIST, D3DPT_TRIANGLESTRIP = 4, 5
 MAX_TEX = 256
+# a batch's flag: its vertices have normals
+NORMALS = 64
 
 
 class Reader:
@@ -254,6 +257,41 @@ def transform(m, x, y, z):
             x * m[2] + y * m[6] + z * m[10] + m[14])
 
 
+def cofactors(m):
+    """The matrix that turns normals as m turns places, mirrors too."""
+    a, b, c = m[0:3], m[4:7], m[8:11]
+
+    def cross(p, q):
+        return (p[1] * q[2] - p[2] * q[1], p[2] * q[0] - p[0] * q[2],
+                p[0] * q[1] - p[1] * q[0])
+
+    rows = cross(b, c), cross(c, a), cross(a, b)
+    side = -1.0 if sum(x * y for x, y in zip(a, rows[0])) < 0 else 1.0
+    return tuple(tuple(side * x for x in row) for row in rows)
+
+
+def normal_bytes(turn, x, y, z):
+    """A vertex's normal, turned by cofactors()' matrix, as two bytes.
+
+    They are x and z on an equal-area map of the sphere, 128 plus 63
+    times them. Straight up (-y) is its middle and straight down its
+    edge, 2 from there, where a normal is the least exact.
+    """
+    n = [x * turn[0][i] + y * turn[1][i] + z * turn[2][i] for i in range(3)]
+    size = math.sqrt(sum(v * v for v in n))
+    if not size:
+        return 128, 128
+    up = -n[1] / size
+    k = math.sqrt(2.0 / max(1.0 + up, 1e-6)) / size
+    p = [n[0] * k, n[2] * k]
+    far = math.hypot(*p)
+    if up < -0.999 and far < 1.0:
+        p = [1.98, 0.0]
+    elif far > 1.98:
+        p = [v * 1.98 / far for v in p]
+    return tuple(128 + round(63 * v) for v in p)
+
+
 def triangles(prim, count):
     """Vertex indices of a list's or a strip's triangles."""
     if prim == D3DPT_TRIANGLELIST:
@@ -307,7 +345,11 @@ def cell_grids(boxes):
 
 
 class Batch:
-    """Triangles of one cell, texture and material, with shared vertices."""
+    """Triangles of one cell, texture and material, with shared vertices.
+
+    A vertex is (place, u, v, colour), and its normal's bytes if it has
+    one.
+    """
 
     def __init__(self):
         self.index = {}
@@ -343,10 +385,11 @@ class Batch:
         uvo = [(a + b) / 2 for a, b in zip(ulo, uhi)]
         uvs = [max((b - a) / 2 / 32767, 1e-6) for a, b in zip(ulo, uhi)]
         vb = bytearray()
-        for p, u, v, c in self.verts:
-            vb += struct.pack('<3h2x2h4B',
+        for p, u, v, c, *normal in self.verts:
+            vb += struct.pack('<3h2B2h4B',
                               *(quantize(p[i], org[i], scale)
                                 for i in range(3)),
+                              *(normal[0] if normal else (0, 0)),
                               quantize(u, uvo[0], uvs[0]),
                               quantize(v, uvo[1], uvs[1]), *c)
         ib = struct.pack(f'<{3 * len(self.tris)}H',
@@ -385,11 +428,14 @@ def material(iflags, sflags):
 
 def vertices(data, world, tri):
     out = []
+    turn = cofactors(world)
     for i in tri:
         x, y, z = struct.unpack_from('<3f', data, i * 36)
         b, g, r, a = data[i * 36 + 24:i * 36 + 28]
         u, v = struct.unpack_from('<2f', data, i * 36 + 28)
-        out.append((transform(world, x, y, z), u, v, (r, g, b, a)))
+        normal = normal_bytes(turn, *struct.unpack_from('<3f', data,
+                                                        i * 36 + 12))
+        out.append((transform(world, x, y, z), u, v, (r, g, b, a), normal))
     return tuple(out)
 
 
@@ -721,7 +767,7 @@ def convert(dump, out, cell_size, leaves=(), zone_number=None):
     for lo, hi, lists in cell_table:
         head += struct.pack('<6f4I', *lo, *hi, *lists)
     for b in batch_table:
-        head += struct.pack('<6I8f', *b)
+        head += struct.pack('<6I8f', b[0], b[1] | NORMALS, *b[2:])
     if leaves:
         head += struct.pack('<I', len(door_table))
         for d in door_table:

@@ -314,7 +314,7 @@ void tags_draw(void)
 		       GPU_ONE_MINUS_SRC_ALPHA);
 	buf = C3D_GetBufInfo();
 	BufInfo_Init(buf);
-	BufInfo_Add(buf, g_vbuf, VERTEX, 3, 0x210);
+	BufInfo_Add(buf, g_vbuf, VERTEX, 4, 0x2130);
 	C3D_DrawArrays(GPU_TRIANGLES, g_drawn * 6, (g_quads - g_drawn) * 6);
 	g_drawn = g_quads;
 	C3D_AlphaTest(false, GPU_ALWAYS, 0);

@@ -1236,6 +1236,15 @@ of time. Many follow the time of day and are out at noon. They cast no
 light on walls or characters. Config's "Lamp glows" turns them off and
 frees their memory. A zone without the file has no glows.
 
+The sun by day and the moon by night light the zone from a side, as in
+the game: every face gets the ambient light, and the sun's by how much
+it looks at it. The shares are the characters', and a face half turned to
+the light keeps the brightness the zone's tint gives. The zone's vertex
+shader does it, from the normals tools/zone3ds.py puts in the two spare
+bytes of each vertex. It skips this for what has none, such as the sea,
+the effects and packs made before the normals, which draw flat. Config's
+"Area shading" turns it off.
+
 The sea is a mesh the game builds itself, with no texture and colours
 of their own, not 0x80 for full: Selbina's (36, 97, 90). The PC client
 draws it as that colour times the light, not doubled as the zone's

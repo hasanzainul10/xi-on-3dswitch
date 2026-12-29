@@ -3,11 +3,22 @@
 ; plus its xyz (a batch's scale and origin, or 1 and 0 when modelView
 ; holds them). uvxf is the texture scale (xy) and offset (zw). Vertex
 ; colours go from bytes to 0..1.
+;
+; With lit on, the sun or moon lights them from a side. innrm is the
+; normal on an equal-area map of the sphere, up at its middle
+; (tools/zone3ds.py's normal_bytes): along it (x, z) times sqrt(a), and
+; up 2a - 1, where a is 1 less a quarter of its distance squared. side
+; and high are the light's parts for those (area_turn), high.z what a
+; face turned away from it gets.
 
-.fvec projection[4], modelView[4], uvxf, place
+.fvec projection[4], modelView[4], uvxf, place, side, high
+.bool lit
 
 .constf one(1.0, 1.0, 1.0, 1.0)
 .constf inv255(0.00392157, 0.00392157, 0.00392157, 0.00392157)
+
+; the map's middle, and a quarter over its scale squared, below 0
+.constf nmap(-128.0, -0.0000629882, 0.0, 1.0)
 
 .out outpos position
 .out outtc0 texcoord0
@@ -16,6 +27,7 @@
 .alias inpos v0
 .alias intex v1
 .alias inclr v2
+.alias innrm v3
 
 .proc main
 	mul r0.xyz, place.wwww, inpos
@@ -34,6 +46,25 @@
 
 	mul r2, uvxf, intex
 	add outtc0, uvxf.zwzw, r2
-	mul outclr, inv255, inclr
+	mul r2, inv255, inclr
+	ifu lit
+		add r3.xy, nmap.xx, innrm.xy
+		mul r4.xy, r3.xy, r3.xy
+		add r4.x, r4.x, r4.y
+		mul r4.x, nmap.y, r4.x
+		add r4.x, nmap.w, r4.x
+		rsq r4.y, r4.x
+		mul r4.y, r4.x, r4.y
+		mul r3.xy, side.xy, r3.xy
+		add r3.x, r3.x, r3.y
+		mul r3.x, r4.y, r3.x
+		mul r3.y, high.x, r4.x
+		add r3.y, high.y, r3.y
+		add r3.x, r3.x, r3.y
+		max r3.x, nmap.z, r3.x
+		add r3.x, high.z, r3.x
+		mul r2.xyz, r2.xyz, r3.xxx
+	.end
+	mov outclr, r2
 	end
 .end

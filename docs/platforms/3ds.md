@@ -1,5 +1,8 @@
 # New 3DS: is there room for the game?
 
+To install and play, read the [player's manual](3ds-manual.md). This page is
+for developers.
+
 There is no 3DS port yet. This page records the measurements that decide
 whether one can work. The target is the New 3DS and New 2DS XL. An app there
 gets about 178 MB in the `.cia` memory mode, or 124 MB as a `.3dsx`. The

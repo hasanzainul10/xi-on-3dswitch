@@ -47,3 +47,19 @@ for the description, including when you open a PR with `gh pr create`.
 - Report only tests you ran and what they showed. Say what you did not
   test.
 - About 300 words at most, unless the change needs more.
+
+## 3DS player's manual
+
+[docs/platforms/3ds-manual.md](docs/platforms/3ds-manual.md) is for people
+who play on the 3DS. Update it in the same commit when a change alters what
+they see or do:
+
+- installing, the builder's pages, or updating from the app
+- the Sign in page, profiles, or the menus after signing in
+- buttons, the hotbar, Config, or the offline server settings
+- any of the four ways to play: regular online, Forever Offline online,
+  Forever Offline on the 3DS, LandSandBoat on the 3DS
+
+Take new Azahar screenshots for `docs/images/3ds/` when a pictured page
+looks different. They must show no real account, password, address or
+player name. If you cannot take them, say so in the handoff.

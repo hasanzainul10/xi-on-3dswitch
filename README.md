@@ -49,6 +49,7 @@ Find your device, then follow its guide. Each guide goes from nothing to the tit
 | **Android** (ARM64) | Experimental, tested on a Pixel Fold | Debug APK | [Android](docs/platforms/android.md) |
 | **PS4** | Experimental | Jailbroken console, fake PKG (branch `port/ps4`) | [PS4](docs/platforms/ps4.md) |
 | **Nintendo Switch** | Experimental | Homebrew `.nro` for a console running Atmosphère | [Switch](docs/platforms/switch.md) |
+| **Nintendo 3DS** (New 3DS only) | Experimental, for testing | Homebrew app and data, made on your PC by the builder | [3DS](docs/platforms/3ds-manual.md) |
 
 Every device needs two things: your own copy of the game (a `FINAL FANTASY XI` folder from a
 [supported version](docs/new-client-version.md#supported-builds), with `FFXiMain.dll` and `ROM` in

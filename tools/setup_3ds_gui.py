@@ -40,7 +40,8 @@ ZONE_CHOICES = [
     ('none', 'None (use the packs already made)'),
     ('custom', 'These zones:'),
 ]
-PAGES = [('server', 'Server'), ('game', 'Game files'),
+SERVER_HINT = 'its address, as your launcher uses it'
+PAGES = [('game', 'Game files'), ('server', 'Server'),
          ('overlays', 'Overlays'), ('card', 'Card and options'),
          ('summary', 'Summary')]
 # The servers the launcher knows (launcher/ui/main.js PRESETS), and ours,
@@ -76,6 +77,27 @@ def same_folder(a, b):
                               os.path.normcase(os.path.normpath(b)))
 
 
+def site(server):
+    """The server's domain: play.name.com and server.name.com are one."""
+    host = (server or '').split(':')[0].lower()
+    return '.'.join(host.split('.')[-2:])
+
+
+def server_of(folder, hints, kit_game):
+    """(provider, address, what says so) for a game folder. hints are
+    ss.server_hints()'s. The source is '' when nothing names a server."""
+    if same_folder(folder, kit_game):
+        return 'xifo', '', 'the game its kit plays'
+    if not hints:
+        return 'lsb', '', ''
+    server, path = hints[0]
+    source = f"from this install's {path.name}"
+    for key, p in PRESETS.items():
+        if p['server'] and site(p['server']) == site(server):
+            return key, server, source
+    return 'lsb', server, source
+
+
 class App:  # pylint: disable=too-many-instance-attributes
     """The setup window."""
 
@@ -84,7 +106,11 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.q = queue.Queue()
         self.saved = s3.load_saved()
         self.busy = False
-        self.server_auto = ''
+        # True while the server is the one the game folder says, so that
+        # another folder may change it. One the player chose stays.
+        self.follows = 'provider' not in self.saved
+        self.filling = False
+        self.seen = None
         self.pack_boxes = []
         root.title(TITLE)
         root.minsize(760, 640)
@@ -96,7 +122,7 @@ class App:  # pylint: disable=too-many-instance-attributes
 
         nav = ttk.Frame(frm)
         nav.grid(row=0, column=0, rowspan=2, sticky='ns', padx=(0, 12))
-        self.page = tk.StringVar(value='server')
+        self.page = tk.StringVar(value=PAGES[0][0])
         for n, (key, title) in enumerate(PAGES):
             ttk.Radiobutton(nav, text=f'{n + 1}  {title}', value=key,
                             variable=self.page, style='Toolbutton',
@@ -112,8 +138,8 @@ class App:  # pylint: disable=too-many-instance-attributes
             page.grid(row=0, column=0, sticky='nsew')
             page.columnconfigure(1, weight=1)
             self.pages[key] = page
-        self.server_page(self.pages['server'])
         self.game_page(self.pages['game'])
+        self.server_page(self.pages['server'])
         self.overlays_page(self.pages['overlays'])
         self.card_page(self.pages['card'])
         self.summary_page(self.pages['summary'])
@@ -185,8 +211,8 @@ class App:  # pylint: disable=too-many-instance-attributes
         ttk.Entry(page, textvariable=self.server).grid(
             row=row, column=1, columnspan=2, sticky='ew', **pad)
         row += 1
-        self.server_info = self.hint(page, 'its address, as your launcher '
-                                     'uses it', row)
+        self.server_info = self.hint(page, SERVER_HINT, row)
+        self.server.trace_add('write', self.server_written)
         row += 1
         vers = ttk.Frame(page)
         vers.grid(row=row, column=1, columnspan=2, sticky='w', **pad)
@@ -226,16 +252,6 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.kit_info = self.hint(self.kit_row, "XI: Forever Offline's "
                                   'folder: its game, server address and '
                                   'version come from it', 1)
-        row += 1
-
-        ttk.Label(page, text='This PC').grid(row=row, column=0, sticky='nw',
-                                             pady=(12, 4), padx=10)
-        self.pc = ttk.Label(page, text='checking...', wraplength=420,
-                            justify='left')
-        self.pc.grid(row=row, column=1, sticky='w', pady=(12, 4), padx=10)
-        self.fix = ttk.Button(page, text='Install', command=self.install)
-        self.fix.grid(row=row, column=2, sticky='e', pady=(12, 4), padx=10)
-        self.fix.grid_remove()
 
     def game_page(self, page):
         pad = {'padx': 10, 'pady': 4}
@@ -244,19 +260,28 @@ class App:  # pylint: disable=too-many-instance-attributes
                                                  sticky='w', **pad)
         self.game = tk.StringVar(value=self.saved.get('game') or
                                  ss.registry_game() or '')
-        self.game_entry = ttk.Entry(page, textvariable=self.game)
-        self.game_entry.grid(row=1, column=1, sticky='ew', **pad)
-        self.game_browse = ttk.Button(page, text='Browse...',
-                                      command=self.pick_game)
-        self.game_browse.grid(row=1, column=2, **pad)
+        ttk.Entry(page, textvariable=self.game).grid(
+            row=1, column=1, sticky='ew', **pad)
+        ttk.Button(page, text='Browse...', command=self.pick_game).grid(
+            row=1, column=2, **pad)
         self.game_info = self.hint(page, 'the FINAL FANTASY XI folder, with '
                                    'FFXiMain.dll and ROM in it', 2)
         self.game.trace_add('write', lambda *_: self.root.after(
             400, self.game_changed, self.game.get()))
         self.other_game = ''
+        self.follow_info = self.hint(page, '', 3)
         self.hint(page, "The 3DS draws with this game's models, maps and "
-                  "menus. A server's own files go over it on the next "
+                  "menus. A server's own files go over it on the Overlays "
                   'page.', 4)
+
+        ttk.Label(page, text='This PC').grid(row=5, column=0, sticky='nw',
+                                             pady=(12, 4), padx=10)
+        self.pc = ttk.Label(page, text='checking...', wraplength=420,
+                            justify='left')
+        self.pc.grid(row=5, column=1, sticky='w', pady=(12, 4), padx=10)
+        self.fix = ttk.Button(page, text='Install', command=self.install)
+        self.fix.grid(row=5, column=2, sticky='e', pady=(12, 4), padx=10)
+        self.fix.grid_remove()
 
     def overlays_page(self, page):
         pad = {'padx': 10, 'pady': 4}
@@ -409,10 +434,10 @@ class App:  # pylint: disable=too-many-instance-attributes
                                    ('Forever Offline', self.offline_fo.get()))
                    if on]
         rows = [
+            ('game', 'Game', self.game.get().strip() or '(none)'),
             ('server', 'Plays on', PRESETS[p]['name']),
             ('server', 'Server', f'{server} (client '
              f'{self.version.get().strip()})'),
-            ('game', 'Game', self.game.get().strip() or '(none)'),
             ('overlays', 'DAT overlays',
              '\n'.join(self.dats.get(0, 'end')) or 'None'),
             ('card', 'SD card', self.card.get().strip() or '(none)'),
@@ -457,8 +482,8 @@ class App:  # pylint: disable=too-many-instance-attributes
         if key == 'summary':
             self.summary()
         last = key == 'summary'
-        self.back.configure(state='disabled' if key == 'server' else
-                            'normal')
+        self.back.configure(state='disabled' if key == PAGES[0][0]
+                            else 'normal')
         if not self.busy:
             self.go.configure(text='Build and install' if last else 'Next')
 
@@ -500,8 +525,28 @@ class App:  # pylint: disable=too-many-instance-attributes
 
     # ---- where it plays -------------------------------------------------
 
+    def server_written(self, *_):
+        """Any change of the address makes the line under it untrue."""
+        self.server_info.configure(text=SERVER_HINT, foreground=GRAY)
+        if not self.filling:
+            self.follows = False
+
+    def fill_server(self, server):
+        """Sets the address without it counting as the player's."""
+        self.filling = True
+        self.server.set(server)
+        self.filling = False
+
     def provider_picked(self):
-        """The preset's server, versions and set in the fields."""
+        """The player chose the server."""
+        self.follows = False
+        self.other_server()
+        if self.seen and self.seen[0] == self.game.get():
+            self.identified(*self.seen)
+
+    def other_server(self, given=''):
+        """The preset's server, versions and set in the fields. given is
+        the address to use over the preset's."""
         key = self.provider.get()
         p = PRESETS[key]
         server, version = p['server'], p['version']
@@ -513,8 +558,7 @@ class App:  # pylint: disable=too-many-instance-attributes
                 server = xifo_kit.lan_address()
             except OSError:
                 server = '127.0.0.1'
-        self.server.set(server)
-        self.server_auto = server
+        self.fill_server(given or server)
         self.version.set(version)
         self.loader.set(p['loader'])
         self.data_set.set(p['set'] if any(s3.MAIN.glob('*.pak')) else '')
@@ -524,9 +568,6 @@ class App:  # pylint: disable=too-many-instance-attributes
     def provider_shown(self):
         """The parts of the pages that depend on the server."""
         key = self.provider.get()
-        state = ['disabled'] if key == 'xifo' else ['!disabled']
-        self.game_entry.state(state)
-        self.game_browse.state(state)
         shown, hidden = [self.kit_row], self.dats_parts
         if key != 'xifo':
             shown, hidden = hidden, shown
@@ -552,7 +593,8 @@ class App:  # pylint: disable=too-many-instance-attributes
             if not same_folder(here, kit_game):
                 self.other_game = self.other_game or here
                 self.game.set(kit_game)
-        elif self.other_game and same_folder(here, kit_game):
+        elif self.other_game and (not here or
+                                  same_folder(here, kit_game)):
             self.game.set(self.other_game)
             self.other_game = ''
 
@@ -670,11 +712,14 @@ class App:  # pylint: disable=too-many-instance-attributes
 
     def _identify(self, folder):
         if not folder:
+            self.post(self.identified, folder, None,
+                      'the FINAL FANTASY XI folder, with FFXiMain.dll and '
+                      'ROM in it', None)
             return
         if not ss.is_game(folder):
             self.post(self.identified, folder, False,
                       'not a FINAL FANTASY XI folder: it needs FFXiMain.dll, '
-                      'FFXi.dll and ROM', [])
+                      'FFXi.dll and ROM', None)
             return
         try:
             text, ok = f'game version {ss.identify(folder)}: supported', True
@@ -688,23 +733,54 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.post(self.identified, folder, ok, text, ss.server_hints(folder))
 
     def identified(self, folder, ok, text, hints):
+        """Says what the folder is. hints is None when it is no game."""
         if folder != self.game.get():
             return
+        self.seen = folder, ok, text, hints
         found = kit_settings(self.kit.get().strip())
-        if (ok and found and self.provider.get() != 'xifo' and
-                same_folder(folder, found[0])):
+        kit_game = found[0] if found else ''
+        self.follow_info.configure(text='')
+        if hints is not None:
+            self.repoint(*server_of(folder, hints, kit_game))
+        if (ok and self.provider.get() != 'xifo' and
+                same_folder(folder, kit_game)):
             text += ("; XI: Forever Offline's kit has changed this game, "
                      'and its changes would show for this server too')
             ok = None
         self.game_info.configure(text=text, foreground={
-            True: 'green', False: '#b91c1c', None: '#b45309'}[ok])
-        if (hints and self.provider.get() == 'lsb' and
-                self.server.get() in ('', self.server_auto)):
-            self.server_auto = hints[0][0]
-            self.server.set(self.server_auto)
-            self.server_info.configure(
-                text=f'found in your launcher: {hints[0][1]}',
-                foreground='green')
+            True: 'green', False: '#b91c1c', None: '#b45309'}[ok]
+                                 if folder else GRAY)
+
+    def repoint(self, key, server, source):
+        """Sets the server the game folder says, unless the player chose
+        another. Forever Offline plays only the kit's game, so any other
+        folder leaves it."""
+        now = self.provider.get()
+        if self.follows or (now == 'xifo' and key != 'xifo'):
+            if key != now:
+                self.other_game = ''
+                self.provider.set(key)
+                self.other_server(server)
+            elif key != 'xifo' and server != self.server.get():
+                self.fill_server(server)
+        elif key == now and not self.server.get().strip():
+            self.fill_server(server)
+        self.follows = (key == self.provider.get() and
+                        (key == 'xifo' or server == self.server.get()))
+        name = PRESETS[self.provider.get()]['name']
+        if not self.follows:
+            text, color = f'Plays on: {name}, as you chose', GRAY
+            if source:
+                there = server or PRESETS[key]['name']
+                text += f'. This game is set up for {there}'
+                color = '#b45309'
+        elif source:
+            text, color = f'Plays on: {name} ({source})', 'green'
+            self.server_info.configure(text=source, foreground='green')
+        else:
+            text, color = ('No server is named in this folder: choose it on '
+                           'the next page'), GRAY
+        self.follow_info.configure(text=text, foreground=color)
 
     # ---- the server's own files -----------------------------------------
 

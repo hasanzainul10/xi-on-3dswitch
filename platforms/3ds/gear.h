@@ -247,4 +247,11 @@ void gear_heap(struct gear_heap *h);
 u32 heap_largest(void);
 /* how many characters the last gear_pose() posed */
 u32 gear_posed(void);
+/*
+ * The light gear_draw() draws in: at points toward it, strength is how
+ * much brighter than colour the side facing it is, and how much darker
+ * the other. colour's 1 is the textures' own light. at NULL draws the
+ * textures as they are.
+ */
+void gear_light(const float at[3], float strength, const float colour[3]);
 void gear_draw(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *draws, u32 *tris);

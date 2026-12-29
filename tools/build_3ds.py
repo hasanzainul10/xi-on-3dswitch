@@ -253,6 +253,7 @@ def zone(pack=None, chars=None, char=None, offline=False):
                             ('platforms/3ds/chars.c', flags),
                             ('platforms/3ds/anim.c', flags),
                             ('platforms/3ds/gear.c', flags),
+                            ('platforms/3ds/normals.c', flags),
                             ('platforms/3ds/homepoint.c', flags),
                             ('platforms/3ds/event.c', flags),
                             ('platforms/3ds/charcopy.c', flags),

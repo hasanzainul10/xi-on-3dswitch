@@ -498,6 +498,7 @@ static int make_room(u32 size, float d)
 #define CAP_ROOM (13u << 20)
 #define NO_CAP 1e9f
 static int g_chars_first = 1;
+static int g_char_shade = 1; /* characters lit from a side (a setting) */
 static float g_cell_cap = NO_CAP;
 
 /* 1 when cells past a smaller reach were dropped, or will be */
@@ -5476,6 +5477,47 @@ static void fog(int on)
 	g_fog_sent = 1;
 }
 
+/*
+ * The characters' light, from the sun or the moon where sky_extras()
+ * places them, or from above where there is no sky. The game lights
+ * them so too. The light's share (its strength) is set by eye.
+ */
+#define SUN_SHARE 0.35f
+#define MOON_SHARE 0.25f
+static void people_light(void)
+{
+	float at[3] = { 0.3f, g_up, -0.4f }, colour[3];
+	float height = sinf((vana_hour() - 6.0f) / 12.0f * 3.14159265f);
+	float share = MOON_SHARE;
+	unsigned int c[SKY_COLOURS];
+	float h[SKY_COLOURS];
+
+	if (!g_char_shade) {
+		gear_light(NULL, 0.0f, NULL);
+		return;
+	}
+	for (int i = 0; i < 3; ++i)
+		colour[i] = g_lit ? (float)(g_light.people >> (16 - 8 * i) &
+					    0xFF) / 127.5f :
+				    1.0f;
+	if (g_zone.vana_ms && sky_now(c, h)) {
+		/*
+		 * near the horizon the light turns to the south, so that it
+		 * does not jump from the setting sun to the rising moon
+		 */
+		float full = fminf(1.0f, 4.0f * fabsf(height));
+		float across =
+			cosf((vana_hour() - 6.0f) / 12.0f * 3.14159265f);
+
+		at[0] = (height < 0.0f ? -across : across) * full;
+		at[1] = g_up * (0.4f + 0.6f * fabsf(height));
+		at[2] = -0.8f;
+		if (height > 0.0f)
+			share += (SUN_SHARE - MOON_SHARE) * full;
+	}
+	gear_light(at, share, colour);
+}
+
 #define CLOUD_SPEED 3.0
 
 static void sky_extras(const C3D_Mtx *view)
@@ -6390,6 +6432,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			tint(g_light.people);
 			chars_draw(&proj, &view, &g_cdraws, &g_ctris);
 			anim_draw(&proj, &view, &g_cdraws, &g_ctris);
+			people_light();
 			gear_draw(&proj, &view, &g_cdraws, &g_ctris);
 			perf_add(PERF_CHARS, svcGetSystemTick() - t);
 			perf_split();
@@ -14125,6 +14168,7 @@ enum {
 	CFG_PLAYER_TEXT,
 	CFG_AFTER_LOGOUT,
 	CFG_NAME_SIZE,
+	CFG_CHAR_SHADE,
 	CFG_NAMES, /* a row for each of the NAMES_ groups */
 	CFG_NAMES_END = CFG_NAMES + NAME_GROUPS,
 	/* a row for each of the Main log's channels (logchan.h) */
@@ -14154,6 +14198,7 @@ static const char *const cfg_label[CONFIGS] = {
 	"Player text moves on",
 	"After logout",
 	"Name size",
+	"Character shading",
 	[CFG_DEBUG] = "Debug log",
 };
 
@@ -14163,6 +14208,7 @@ static const char *const cfg_label[CONFIGS] = {
  */
 enum {
 	SEC_DISPLAY,
+	SEC_VISUALS,
 	SEC_NAMES,
 	SEC_CONTROLS,
 	SEC_SOUND,
@@ -14170,11 +14216,13 @@ enum {
 	SEC_OTHER,
 	SECTIONS
 };
-static const char *const sec_name[SECTIONS] = { "Display", "Names", "Controls",
-						"Sound",   "Log",   "Other" };
+static const char *const sec_name[SECTIONS] = { "Display",  "Visuals", "Names",
+						"Controls", "Sound",   "Log",
+						"Other" };
 static const u8 sec_display[] = { CFG_FAR,	CFG_CHAR_FAR, CFG_CHARS_FIRST,
 				  CFG_LOD,	CFG_FPS,      CFG_CHARS,
 				  CFG_MAP_CLOSE };
+static const u8 sec_visuals[] = { CFG_CHAR_SHADE };
 static const u8 sec_names[] = { CFG_NAME_SIZE,
 				CFG_NAMES + NAMES_PLAYERS,
 				CFG_NAMES + NAMES_PARTY,
@@ -14191,6 +14239,7 @@ static const struct {
 	int n;
 } g_sec[SECTIONS] = {
 	[SEC_DISPLAY] = { sec_display, ARRAY_SIZE(sec_display) },
+	[SEC_VISUALS] = { sec_visuals, ARRAY_SIZE(sec_visuals) },
 	[SEC_NAMES] = { sec_names, ARRAY_SIZE(sec_names) },
 	[SEC_CONTROLS] = { sec_controls, ARRAY_SIZE(sec_controls) },
 	[SEC_SOUND] = { sec_sound, ARRAY_SIZE(sec_sound) },
@@ -14275,7 +14324,8 @@ static void config_save(void)
 		g_unity_chat);
 	fprintf(f, "swap_shoulders=%d\ninvert_x=%d\ninvert_y=%d\n", g_swap_lr,
 		g_invert_x, g_invert_y);
-	fprintf(f, "name_size=%d\n", g_name_size);
+	fprintf(f, "name_size=%d\nchar_shading=%d\n", g_name_size,
+		g_char_shade);
 	fprintf(f, "npc_text=%d\nplayer_text=%d\nlogout_title=%d\n",
 		g_npc_text_s, g_player_text_s, g_logout_title);
 	for (int k = 0; k < NAME_GROUPS; ++k)
@@ -14336,6 +14386,8 @@ static void config_load(void)
 				g_char_far = (float)v;
 			else if (!strcmp(line, "chars_first"))
 				g_chars_first = !!v;
+			else if (!strcmp(line, "char_shading"))
+				g_char_shade = !!v;
 			else if (!strcmp(line, "music"))
 				g_music_level = v < 0 ? 0 : v > 10 ? 10 : v;
 			else if (!strcmp(line, "effects"))
@@ -14417,6 +14469,10 @@ static void config_row(int k, struct row *r)
 	case CFG_CHARS_FIRST:
 		snprintf(r->right, sizeof(r->right), "%s",
 			 g_chars_first ? "On" : "Off");
+		break;
+	case CFG_CHAR_SHADE:
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_char_shade ? "On" : "Off");
 		break;
 	case CFG_LOD:
 		snprintf(r->right, sizeof(r->right), "< %d >", (int)g_lod);
@@ -14594,6 +14650,9 @@ static void config_pad(u32 down)
 	case CFG_CHARS_FIRST:
 		g_chars_first = !g_chars_first;
 		g_cell_cap = NO_CAP;
+		break;
+	case CFG_CHAR_SHADE:
+		g_char_shade = !g_char_shade;
 		break;
 	case CFG_CHAR_FAR:
 		n = (int)ARRAY_SIZE(g_char_far_steps);
@@ -31890,6 +31949,10 @@ static void title_pose(void)
 /* the character over the top screen's picture */
 static void title_scene(void)
 {
+	/* over the viewer's shoulder */
+	static const float to_light[3] = { 0.6f, -0.7f,
+					   TITLE_EYE_Z < 0.0f ? -0.6f : 0.6f };
+	static const float colour[3] = { 1.0f, 1.0f, 1.0f };
 	C3D_Mtx proj, view;
 	u32 draws = 0, tris = 0;
 
@@ -31900,6 +31963,7 @@ static void title_scene(void)
 	C3D_CullFace(GPU_CULL_NONE);
 	set_pass(0);
 	fog(0);
+	gear_light(g_char_shade ? to_light : NULL, SUN_SHARE, colour);
 	gear_draw(&proj, &view, &draws, &tris);
 	C3D_BindProgram(&g_prog);
 	set_attributes();

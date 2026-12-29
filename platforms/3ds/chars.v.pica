@@ -2,10 +2,16 @@
 ; skinning. A vertex holds its position in each bone's space with the
 ; weight applied (w is the weight), and the first uniform of each bone's
 ; matrix in bones[] (slot times 3). The world position is A.a + B.b.
+;
+; The last two bytes of inidx are the normal in the first bone's space, a
+; point on an unfolded octahedron (normals.c), and both 0 for none. light
+; points toward the light, as long as its share of the brightness. A side
+; facing across it has colour as it is, so the whole keeps its brightness.
 
-.fvec projection[4], modelView[4], bones[84]
+.fvec projection[4], modelView[4], bones[84], light, colour
 
-.constf one(1.0, 1.0, 1.0, 1.0)
+; a byte to -1..1 (times x, plus y), one and zero: only one register is left
+.constf k(0.00787401575, -1.00787401575, 1.0, 0.0)
 
 .out outpos position
 .out outtc0 texcoord0
@@ -26,7 +32,7 @@
 	dp4 r1.y, bones[a0.y+1], inb
 	dp4 r1.z, bones[a0.y+2], inb
 	add r0.xyz, r0, r1
-	mov r0.w, one
+	mov r0.w, k.z
 
 	dp4 r1.x, modelView[0], r0
 	dp4 r1.y, modelView[1], r0
@@ -39,6 +45,32 @@
 	dp4 outpos.w, projection[3], r1
 
 	mov outtc0, intex
-	mov outclr, one
+
+	mul r2.xy, k.xx, inidx.zw
+	add r2.xy, k.yy, r2.xy
+	max r3.xy, r2.xy, -r2.xy
+	add r3.x, r3.x, r3.y
+	add r2.z, k.z, -r3.x
+	; past the fold, z is under 0 and x and y are folded back
+	max r3.x, k.w, -r2.z
+	sge r4.xy, k.ww, r2.xy
+	mul r4.xy, r3.xx, r4.xy
+	add r2.xy, r2.xy, -r3.xx
+	add r2.xy, r2.xy, r4.xy
+	add r2.xy, r2.xy, r4.xy
+
+	dp3 r1.x, bones[a0.x], r2
+	dp3 r1.y, bones[a0.x+1], r2
+	dp3 r1.z, bones[a0.x+2], r2
+	dp3 r3.x, r1, r1
+	rsq r3.x, r3.x
+	dp3 r3.y, light, r1
+	mul r3.x, r3.x, r3.y
+	min r3.y, k.z, inidx.z
+	mul r3.x, r3.x, r3.y
+	add r3.x, k.z, r3.x
+	mul r3.xyz, colour.xyz, r3.xxx
+	mov r3.w, k.z
+	mov outclr, r3
 	end
 .end

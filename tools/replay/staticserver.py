@@ -996,7 +996,9 @@ class ZoneSession:
             log('zone', f'mount {p[0x0C]}' if on else 'dismount')
             self.buffs = [b for b in getattr(self, 'buffs', None) or []
                           if b != 252] + ([252] if on else [])
-            self.queue += [self.char_status(), self.effect_times()]
+            # entity status 5 is on a chocobo, 85 on any other mount
+            self.set_status((85 if p[0x0C] else 5) if on else 0)
+            self.queue.append(self.effect_times())
         elif t == 0x110:
             para, mode = struct.unpack_from('<i', p, 8)[0], p[14]
             log('zone', f'fishing mode {mode} para {para}')

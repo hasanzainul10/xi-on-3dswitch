@@ -27,6 +27,7 @@
  */
 #include "datadir.h"
 #include "gear.h"
+#include "normals.h"
 #include "iolock.h"
 #include "page.h"
 
@@ -75,6 +76,8 @@
 #define GALKA_SCALE 0.96f
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PIECE_TEXTURES 24
+#define NORMALS_DONE 0xFFFFFFFFu
+#define NORMALS_RETRY 120 /* frames, when there was no memory for them */
 
 struct gear_tex {
 	u32 hash, format, width, height, levels, offset, bytes;
@@ -93,6 +96,8 @@ struct piece {
 	struct piece *next;
 	u32 drawn; /* the frame it was last drawn in */
 	float size; /* piece_size() */
+	/* the frame to work its normals out from, or NORMALS_DONE */
+	u32 normals;
 	/* the textures, shared (a gear file has three, a model up to 22) */
 	u16 tex[PIECE_TEXTURES]; /* each one's place in g_tex, plus one */
 };
@@ -253,7 +258,7 @@ static struct kind g_kind[KINDS];
 static struct gchar g_char[CHARS];
 static DVLB_s *g_dvlb;
 static shaderProgram_s g_prog;
-static int g_u_proj, g_u_view, g_u_bones, g_open;
+static int g_u_proj, g_u_view, g_u_bones, g_u_light, g_u_colour, g_open;
 static u32 g_tick;
 static u32 g_posed; /* how many gear_pose() posed */
 static float g_reach = 1.0f, g_far = 80.0f; /* gear_reach() */
@@ -635,12 +640,73 @@ static void drop_reads(void)
 	}
 }
 
+/*
+ * The piece whose normals the reader works out, as a large one takes
+ * longer than a frame can spare. The piece stays until they are done
+ * (still_drawn(), drop_normals()).
+ */
+enum { JOB_NONE, JOB_ASKED, JOB_DONE, JOB_FAILED };
+static struct {
+	u32 state; /* __atomic */
+	struct piece *piece;
+	struct normal_group *group;
+	struct normal_run *run;
+	float *rest;
+	u32 ngroups, nwhole, nruns, nbones;
+} g_job;
+
+static void do_normals(void)
+{
+	s32 prio = 0x30;
+	int ok;
+
+	if (__atomic_load_n(&g_job.state, __ATOMIC_ACQUIRE) != JOB_ASKED)
+		return;
+	/* below the main thread, which has the same core on an old 3DS */
+	svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+	svcSetThreadPriority(CUR_THREAD_HANDLE, prio + 2);
+	ok = piece_normals(g_job.group, g_job.ngroups, g_job.nwhole, g_job.run,
+			   g_job.nruns, g_job.rest, g_job.nbones);
+	for (u32 i = 0; ok && i < g_job.ngroups; ++i)
+		GSPGPU_FlushDataCache(g_job.group[i].verts,
+				      g_job.group[i].nverts * VERTEX);
+	svcSetThreadPriority(CUR_THREAD_HANDLE, prio);
+	__atomic_store_n(&g_job.state, ok ? JOB_DONE : JOB_FAILED,
+			 __ATOMIC_RELEASE);
+}
+
+/* a finished job's memory given back: 0 while it is under way */
+static int end_normals(void)
+{
+	u32 state = __atomic_load_n(&g_job.state, __ATOMIC_ACQUIRE);
+
+	if (state == JOB_ASKED)
+		return 0;
+	if (state == JOB_NONE)
+		return 1;
+	g_job.piece->normals = state == JOB_DONE ? NORMALS_DONE :
+						   g_tick + NORMALS_RETRY;
+	free(g_job.group);
+	free(g_job.run);
+	free(g_job.rest);
+	memset(&g_job, 0, sizeof(g_job));
+	return 1;
+}
+
+/* no job left: before the pieces are freed */
+static void drop_normals(void)
+{
+	while (!end_normals())
+		svcSleepThread(1000000);
+}
+
 static void battle_reader(void *arg)
 {
 	(void)arg;
 	while (!__atomic_load_n(&g_battle_quit, __ATOMIC_ACQUIRE)) {
 		LightEvent_Wait(&g_battle_event);
 		do_reads();
+		do_normals();
 		for (int race = 1; race <= BODIES; ++race)
 			for (int kind = 0; kind < 256; ++kind) {
 				char path[160];
@@ -2086,7 +2152,7 @@ static int piece_in_use(const struct piece *p)
 /* 1 to keep p, which no kind uses: the GPU may draw it yet */
 static int still_drawn(const struct piece *p, int *left)
 {
-	if (p->drawn + GPU_FRAMES <= g_tick)
+	if (p->drawn + GPU_FRAMES <= g_tick && p != g_job.piece)
 		return 0;
 	*left = 1;
 	return 1;
@@ -2555,6 +2621,10 @@ int gear_open(void)
 						    "modelView");
 	g_u_bones =
 		shaderInstanceGetUniformLocation(g_prog.vertexShader, "bones");
+	g_u_light =
+		shaderInstanceGetUniformLocation(g_prog.vertexShader, "light");
+	g_u_colour = shaderInstanceGetUniformLocation(g_prog.vertexShader,
+						      "colour");
 	printf("gear: %lu pieces, %lu models\n", g_npieces, g_nmodels);
 	g_open = 1;
 	return 1;
@@ -2956,6 +3026,7 @@ int gear_busy(u32 id)
 void gear_clear(void)
 {
 	drop_reads();
+	drop_normals();
 	for (int i = 0; i < CHARS; ++i) {
 		free(g_char[i].rows);
 		memset(&g_char[i], 0, sizeof(g_char[i]));
@@ -3316,6 +3387,138 @@ static const u8 g_held[GEAR_MOTIONS] = {
 	[GEAR_CAST] = 1,
 };
 
+/* gear_light()'s: g_shaded is 0 for the textures as they are */
+static int g_shaded;
+static C3D_FVec g_light_to, g_light_colour;
+static GPU_TEVSCALE g_light_scale;
+
+void gear_light(const float at[3], float strength, const float colour[3])
+{
+	float len, most, scale;
+
+	g_shaded = at != NULL;
+	g_light_to = FVec4_New(0.0f, 0.0f, 0.0f, 0.0f);
+	g_light_colour = FVec4_New(1.0f, 1.0f, 1.0f, 1.0f);
+	g_light_scale = GPU_TEVSCALE_1;
+	if (!at)
+		return;
+	len = sqrtf(at[0] * at[0] + at[1] * at[1] + at[2] * at[2]);
+	len = len > 0.0f ? strength / len : 0.0f;
+	g_light_to = FVec4_New(at[0] * len, at[1] * len, at[2] * len, 0.0f);
+	/* a vertex's colour stops at 1, so the combiner scales it up */
+	most = fmaxf(colour[0], fmaxf(colour[1], colour[2]));
+	most *= 1.0f + strength;
+	scale = most > 2.0f ? 4.0f : most > 1.0f ? 2.0f : 1.0f;
+	g_light_scale = most > 2.0f ? GPU_TEVSCALE_4 :
+			most > 1.0f ? GPU_TEVSCALE_2 :
+				      GPU_TEVSCALE_1;
+	g_light_colour = FVec4_New(colour[0] / scale, colour[1] / scale,
+				   colour[2] / scale, 1.0f);
+}
+
+/* each bone's place with the skeleton at rest, 3 rows of 4 */
+static void rest_rows(const struct race *r, float *out)
+{
+	for (u32 k = 0; k < r->nbones; ++k) {
+		const float *p = out + 12 * r->parents[k];
+		float *o = out + 12 * k, l[12];
+
+		local_of(l, r->rest + 10 * k);
+		if (!k) {
+			memcpy(o, l, sizeof(l));
+			continue;
+		}
+		for (int i = 0; i < 12; ++i) {
+			const float *row = p + (i & ~3);
+
+			o[i] = row[0] * l[i & 3] + row[1] * l[4 + (i & 3)] +
+			       row[2] * l[8 + (i & 3)] +
+			       ((i & 3) == 3 ? row[3] : 0.0f);
+		}
+	}
+}
+
+/* asks for a piece's normals: 0 with no memory for it */
+static int ask_normals(struct piece *p, const struct race *r)
+{
+	u32 n = p->count[0] + p->count[1] + p->count[2];
+	u32 ngroups = 0, nwhole = 0, nruns = 0;
+	struct normal_group *group = malloc((n + 1) * sizeof(*group));
+	struct normal_run *run = malloc((p->count[0] + 1) * sizeof(*run));
+	float *rest = malloc(12 * r->nbones * sizeof(*rest));
+
+	if (!group || !run || !rest) {
+		free(group);
+		free(run);
+		free(rest);
+		return 0;
+	}
+	for (u32 i = 0; i < n; ++i) {
+		const struct gear_batch *b = &p->batch[i];
+
+		if (!(b->flags & SAME_GROUP)) {
+			struct normal_group *g = &group[ngroups++];
+
+			g->verts = (u8 *)p->geo + b->voff;
+			g->nverts = b->verts;
+			g->slots = p->geo + b->soff;
+		}
+		if (i >= p->count[0] || !ngroups)
+			continue;
+		nwhole = ngroups;
+		run[nruns].index = (const u16 *)(p->geo + b->ioff);
+		run[nruns].count = b->indices;
+		run[nruns++].group = ngroups - 1;
+	}
+	rest_rows(r, rest);
+	g_job.piece = p;
+	g_job.group = group;
+	g_job.run = run;
+	g_job.rest = rest;
+	g_job.ngroups = ngroups;
+	g_job.nwhole = nwhole;
+	g_job.nruns = nruns;
+	g_job.nbones = r->nbones;
+	__atomic_store_n(&g_job.state, JOB_ASKED, __ATOMIC_RELEASE);
+	if (g_battle_reader)
+		LightEvent_Signal(&g_battle_event);
+	else
+		do_normals();
+	return 1;
+}
+
+/*
+ * The normals of one piece in view that has none, the nearest
+ * character's first, asked for once the last one is done. Until then a
+ * piece is lit the same all over.
+ */
+static void next_normals(void)
+{
+	struct piece *next = NULL;
+	const struct gchar *of = NULL;
+
+	if (!end_normals() || !g_shaded)
+		return;
+	for (int i = 0; i < CHARS; ++i) {
+		const struct gchar *c = &g_char[i];
+
+		if (!c->used || c->seen == OUT || (of && c->depth >= of->depth))
+			continue;
+		for (int s = 0; s < SLOTS; ++s) {
+			struct piece *p = c->kind->piece[s];
+
+			if (!p || p->normals == NORMALS_DONE ||
+			    p->normals > g_tick)
+				continue;
+			next = p;
+			of = c;
+			break;
+		}
+	}
+	if (next && !ask_normals(next, of->kind->r))
+		next->normals = g_tick + NORMALS_RETRY;
+}
+
 void gear_pose(const C3D_Mtx *proj, const C3D_Mtx *view, float dt)
 {
 	C3D_Mtx pv;
@@ -3395,6 +3598,7 @@ void gear_pose(const C3D_Mtx *proj, const C3D_Mtx *view, float dt)
 		c->posed = 1;
 		++g_posed;
 	}
+	next_normals();
 }
 
 u32 gear_posed(void)
@@ -3417,6 +3621,13 @@ static void set_combiner(int textured)
 	C3D_TexEnvSrc(env, C3D_Both,
 		      textured ? GPU_TEXTURE0 : GPU_PRIMARY_COLOR, 0, 0);
 	C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+	if (!g_shaded)
+		return;
+	if (textured) {
+		C3D_TexEnvSrc(env, C3D_RGB, GPU_TEXTURE0, GPU_PRIMARY_COLOR, 0);
+		C3D_TexEnvFunc(env, C3D_RGB, GPU_MODULATE);
+	}
+	C3D_TexEnvScale(env, C3D_RGB, g_light_scale);
 }
 
 /* a group's bones and vertices, before the first of its batches drawn */
@@ -3525,6 +3736,8 @@ void gear_draw(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *draws, u32 *tris)
 	AttrInfo_AddLoader(a, 3, GPU_UNSIGNED_BYTE, 4);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_proj, proj);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_view, view);
+	*C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, g_u_light, 1) = g_light_to;
+	*C3D_FVUnifWritePtr(GPU_VERTEX_SHADER, g_u_colour, 1) = g_light_colour;
 	C3D_AlphaTest(true, GPU_GREATER, 0x45);
 	g_textured = -1;
 	g_bound = NULL;

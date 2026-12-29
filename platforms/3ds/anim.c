@@ -73,6 +73,7 @@ static C3D_Tex *g_tex;
 static DVLB_s *g_dvlb;
 static shaderProgram_s g_prog;
 static int g_u_proj, g_u_view, g_u_bones;
+static int g_u_light, g_u_colour;
 static float *g_time; /* each character's, in frames */
 static float g_shift[3]; /* added to every root (anim_place) */
 /*
@@ -192,6 +193,10 @@ int anim_load(void)
 						    "modelView");
 	g_u_bones =
 		shaderInstanceGetUniformLocation(g_prog.vertexShader, "bones");
+	g_u_light =
+		shaderInstanceGetUniformLocation(g_prog.vertexShader, "light");
+	g_u_colour = shaderInstanceGetUniformLocation(g_prog.vertexShader,
+						      "colour");
 	printf("animated: %lu characters, %lu batches, %lu textures\n",
 	       g_head->nchar, g_head->nbatch, g_head->ntex);
 	return 1;
@@ -458,6 +463,9 @@ void anim_draw(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *draws, u32 *tris)
 	AttrInfo_AddLoader(a, 3, GPU_UNSIGNED_BYTE, 4);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_proj, proj);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_view, view);
+	/* no light of its own: the textures as they are */
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_light, 0.0f, 0.0f, 0.0f, 0.0f);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_colour, 1.0f, 1.0f, 1.0f, 1.0f);
 	C3D_AlphaTest(true, GPU_GREATER, 0x45);
 	/* the zone and chars.c set their own in between */
 	g_textured = -1;

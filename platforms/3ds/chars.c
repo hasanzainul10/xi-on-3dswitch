@@ -42,6 +42,7 @@ static C3D_Tex *g_tex;
 static DVLB_s *g_dvlb;
 static shaderProgram_s g_prog;
 static int g_u_proj, g_u_view, g_u_bones;
+static int g_u_light, g_u_colour;
 static int g_comb; /* the combiner set: 1 textured, 0 not, -1 not known */
 
 static void *read_all(const char *path, size_t *size, int linear)
@@ -125,6 +126,10 @@ int chars_load(void)
 						    "modelView");
 	g_u_bones =
 		shaderInstanceGetUniformLocation(g_prog.vertexShader, "bones");
+	g_u_light =
+		shaderInstanceGetUniformLocation(g_prog.vertexShader, "light");
+	g_u_colour = shaderInstanceGetUniformLocation(g_prog.vertexShader,
+						      "colour");
 	printf("characters: %lu batches, %lu textures\n", g_head->nbatch,
 	       g_head->ntex);
 	return 1;
@@ -189,6 +194,9 @@ void chars_draw(const C3D_Mtx *proj, const C3D_Mtx *view, u32 *draws, u32 *tris)
 	set_attributes();
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_proj, proj);
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_view, view);
+	/* no light of its own: the textures as they are */
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_light, 0.0f, 0.0f, 0.0f, 0.0f);
+	C3D_FVUnifSet(GPU_VERTEX_SHADER, g_u_colour, 1.0f, 1.0f, 1.0f, 1.0f);
 	g_comb = -1;
 	for (u32 i = 0; i < g_head->nbatch; ++i) {
 		draw_batch(&g_batches[i], tris);

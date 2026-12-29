@@ -7,9 +7,12 @@
 
 #include <3ds.h>
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "iolock.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -67,12 +70,18 @@ static void read_line(struct hotbar *h, char *line, int *line_at)
 	}
 }
 
-void hb_load(struct hotbar *h, const char *path)
+int hb_load(struct hotbar *h, const char *path)
 {
-	FILE *f = fopen(path, "r");
-	char line[HB_LINE + 16];
-	int line_at = 0;
+	FILE *f = io_fopen(path, "r");
+	char line[HB_LINE + 16], part[128];
+	int line_at = 0, there = 1;
 
+	if (!f && errno == ENOENT) {
+		/* a save cut short between its remove and its rename */
+		snprintf(part, sizeof(part), "%s.new", path);
+		f = io_fopen(part, "r");
+		there = f || errno != ENOENT;
+	}
 	memset(h, 0, sizeof(*h));
 	while (f && fgets(line, sizeof(line), f)) {
 		line[strcspn(line, "\r\n")] = 0;
@@ -84,12 +93,17 @@ void hb_load(struct hotbar *h, const char *path)
 		preset_empty(&h->preset[h->npresets++], "Hotbar 1");
 	if (h->current < 0 || h->current >= h->npresets)
 		h->current = 0;
+	return f ? 1 : there ? -1 : 0;
 }
 
 int hb_save(const struct hotbar *h, const char *path)
 {
-	FILE *f = fopen(path, "w");
+	char part[128];
+	FILE *f;
+	int bad;
 
+	snprintf(part, sizeof(part), "%s.new", path);
+	f = io_fopen(part, "w");
 	if (!f)
 		return 0;
 	fprintf(f, "current=%d\n", h->current);
@@ -112,8 +126,14 @@ int hb_save(const struct hotbar *h, const char *path)
 		for (int i = 0; i < HB_LINES; ++i)
 			fprintf(f, "line=%s\n", h->macro[k].line[i]);
 	}
-	fclose(f);
-	return 1;
+	bad = ferror(f);
+	if (fclose(f) || bad) {
+		remove(part);
+		return 0;
+	}
+	/* the card's rename does not replace a file */
+	remove(path);
+	return !rename(part, path);
 }
 
 struct hb_slot *hb_slot(struct hotbar *h, int layer, int slot)
@@ -175,6 +195,76 @@ void hb_macro_delete(struct hotbar *h, int k)
 				else
 					--t->id;
 			}
+}
+
+static int same_macro(const struct hb_macro *a, const struct hb_macro *b)
+{
+	for (int i = 0; i < HB_LINES; ++i)
+		if (strcmp(a->line[i], b->line[i]))
+			return 0;
+	return !strcmp(a->name, b->name);
+}
+
+static int same_slots(const struct hb_preset *a, const struct hb_preset *b)
+{
+	for (int l = 0; l < HB_LAYERS; ++l)
+		for (int s = 0; s < HB_SLOTS; ++s)
+			if (a->slot[l][s].kind != b->slot[l][s].kind ||
+			    (a->slot[l][s].kind &&
+			     a->slot[l][s].id != b->slot[l][s].id))
+				return 0;
+	return 1;
+}
+
+int hb_merge(struct hotbar *to, const struct hotbar *from)
+{
+	static const struct hb_preset none;
+	int at[HB_MACROS], left = 0;
+
+	for (int k = 0; k < from->nmacros; ++k) {
+		int i = 0;
+
+		while (i < to->nmacros &&
+		       !same_macro(&to->macro[i], &from->macro[k]))
+			++i;
+		if (i >= HB_MACROS) {
+			at[k] = -1;
+			++left;
+			continue;
+		}
+		if (i == to->nmacros)
+			to->macro[to->nmacros++] = from->macro[k];
+		at[k] = i;
+	}
+	for (int k = 0; k < from->npresets; ++k) {
+		struct hb_preset p = from->preset[k];
+		int i = 0;
+
+		for (int l = 0; l < HB_LAYERS; ++l)
+			for (int s = 0; s < HB_SLOTS; ++s) {
+				struct hb_slot *t = &p.slot[l][s];
+
+				if (t->kind != HB_MACRO)
+					continue;
+				if (t->id < from->nmacros && at[t->id] >= 0)
+					t->id = (uint16_t)at[t->id];
+				else
+					t->kind = HB_EMPTY;
+			}
+		if (same_slots(&p, &none))
+			continue;
+		while (i < to->npresets &&
+		       (strcmp(to->preset[i].name, p.name) ||
+			!same_slots(&to->preset[i], &p)))
+			++i;
+		if (i < to->npresets)
+			continue;
+		if (to->npresets < HB_PRESETS)
+			to->preset[to->npresets++] = p;
+		else
+			++left;
+	}
+	return left;
 }
 
 int hb_lib_load(const char *path, struct hb_lib *out, int most)

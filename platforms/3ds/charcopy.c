@@ -1970,7 +1970,7 @@ int charcopy_import(const char *name, int charid, int mode, char *report,
 	char path[96], *text;
 	static const char *const mode_name[] = { "replace", "merge", "new" };
 	const char *end;
-	int root = -1, ok = 0, made = 0;
+	int root = -1, ok = 0, made = 0, id = 0;
 
 	if (mode < CHARCOPY_REPLACE || mode > CHARCOPY_NEW)
 		mode = CHARCOPY_REPLACE;
@@ -2026,6 +2026,7 @@ out:
 		}
 	}
 	if (p) {
+		id = p->charid;
 		free(p->items);
 		free(p->item_info);
 		free(p->had);
@@ -2033,5 +2034,5 @@ out:
 	free(p);
 	free(t.n);
 	free(text);
-	return ok;
+	return ok ? id : 0;
 }

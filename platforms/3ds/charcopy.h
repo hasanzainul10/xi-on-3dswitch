@@ -38,8 +38,8 @@ int charcopy_list(char names[][20], int most);
  * one transaction, after a copy of the database is kept in
  * CHARCOPY_DIR/backup.sqlite. CHARCOPY_NEW makes a character on
  * charid's account instead, named as in the snapshot. Only before the
- * servers start. 1 when done; report says what came and what was left
- * out.
+ * servers start. Returns the id of the character written, or 0; report
+ * says what came and what was left out.
  */
 int charcopy_import(const char *name, int charid, int mode, char *report,
 		    size_t n);

@@ -9366,6 +9366,8 @@ static int g_unity_chat = 1;
 static int profile_sign_in(struct net_profile *p, int which, char *err,
 			   size_t errn);
 
+static void hotbar_enter(void);
+
 /* signs in again with the profile and character last used */
 static int net_start(void)
 {
@@ -9383,6 +9385,7 @@ static int net_start(void)
 		return 0;
 	}
 	g_zone.unity_chat_on = (u8)g_unity_chat;
+	hotbar_enter();
 	printf("in the zone server's hands\n");
 	return 1;
 }
@@ -16339,6 +16342,8 @@ static int job_points_pad(u32 down)
 	return 1;
 }
 
+static void hotbar_copy_out(void);
+
 /*
  * Status's "Copy for offline": saves us for the offline card's server
  * page (charcopy.h). The currencies come only when asked, so the first
@@ -16356,7 +16361,8 @@ static void copy_for_offline(void)
 		say_long("Getting the currencies. Press A again to save.");
 		return;
 	}
-	charcopy_save(&g_zone, line, sizeof(line));
+	if (charcopy_save(&g_zone, line, sizeof(line)))
+		hotbar_copy_out();
 	say_long(line);
 }
 
@@ -22701,11 +22707,17 @@ static struct hb_slot menu_slot(void)
  * The cross hotbar (hotbar.c): ZL or ZR held and a D-pad or face button
  * uses a slot, or, over a list of what can go in one, sets it. So does
  * R, with two layers of its own; bind_paging() keeps it paging those
- * lists too. The slots show over the world (crossbar(), rbar()) and are
- * kept in HOTBAR_FILE.
+ * lists too. The slots show over the world (crossbar(), rbar()).
+ *
+ * Each character keeps its own in HOTBAR_DIR, read as it enters the
+ * world (hotbar_enter()). HOTBAR_FILE is the one used without a sign-in,
+ * and what a character with none of its own starts from.
  */
 #define HOTBAR_FILE "sdmc:/3ds/xinet/hotbar.cfg"
+#define HOTBAR_DIR "sdmc:/3ds/xinet/hotbars"
 static struct hotbar g_hb;
+static char g_hb_path[96] = HOTBAR_FILE; /* "" when it must not be written */
+static u8 g_hb_job; /* the job hotbar_job() last saw */
 static int g_hb_layer = -1; /* the layer held, or -1 */
 /* the Hotbar page's tab, and the macro its Edit page shows */
 enum { HB_TAB_BARS, HB_TAB_MACROS, HB_TAB_PRESETS, HB_TAB_LIBRARY, HB_TABS };
@@ -22715,8 +22727,8 @@ static int g_hb_moving = -1, g_hb_moving_bar;
 
 static void hotbar_save(void)
 {
-	if (!hb_save(&g_hb, HOTBAR_FILE))
-		log_line("hotbar: %s not written\n", HOTBAR_FILE);
+	if (g_hb_path[0] && !hb_save(&g_hb, g_hb_path))
+		log_line("hotbar: %s not written\n", g_hb_path);
 }
 
 static int bit_of(const u8 *bits, int nbits, int id)
@@ -22879,6 +22891,185 @@ static void macro_stop(void)
 		g_target = g_st_was;
 	g_st_open = 0;
 	g_run = -1;
+}
+
+/* the letters and digits of s, as a file's name has them */
+static void hotbar_plain(char *to, size_t n, const char *s)
+{
+	size_t k = 0;
+
+	for (; *s && k + 1 < n; ++s)
+		if (isalnum((unsigned char)*s))
+			to[k++] = *s;
+	to[k] = 0;
+}
+
+/*
+ * A character's file name in HOTBAR_DIR, without its ".cfg". A PC's
+ * address changes with its network, so it is left out. The servers inside
+ * this console are named, as their character ids start alike.
+ */
+static void hotbar_key(char *key, size_t n, const char *server,
+		       const char *name, u32 id)
+{
+	char plain[20];
+	int own = !strcmp(server, LOCAL_SERVER);
+
+	hotbar_plain(plain, sizeof(plain), name);
+	snprintf(key, n, "%s%s%s_%lu", own ? LOCAL_SERVER : "", own ? "_" : "",
+		 plain, (unsigned long)id);
+}
+
+/* the note of which character a visit's sign-in is, at home */
+static void visit_note_path(char *path, size_t n, const char *login)
+{
+	char plain[36];
+
+	hotbar_plain(plain, sizeof(plain), login);
+	snprintf(path, n, HOTBAR_DIR "/%s.visit", plain);
+}
+
+static void visit_note(const char *login, const char *home, const char *name,
+		       u32 id)
+{
+	char path[96], key[48];
+	FILE *f;
+
+	mkdir(HOTBAR_DIR, 0777);
+	visit_note_path(path, sizeof(path), login);
+	hotbar_key(key, sizeof(key), home, name, id);
+	f = io_fopen(path, "w");
+	if (!f) {
+		log_line("hotbar: %s not written\n", path);
+		return;
+	}
+	fprintf(f, "%s\n", key);
+	fclose(f);
+}
+
+/* on a visit, key becomes the home character's, when its note is there */
+static void visit_home_key(char *key, size_t n)
+{
+	char path[96], login[64], password[64], line[48] = "";
+	FILE *f;
+
+	net_account_path(g_profile, path, sizeof(path));
+	if (!account_load(path, login, sizeof(login), password,
+			  sizeof(password)))
+		return;
+	memset(password, 0, sizeof(password));
+	visit_note_path(path, sizeof(path), login);
+	f = io_fopen(path, "r");
+	if (!f)
+		return;
+	if (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (line[0])
+			snprintf(key, n, "%s", line);
+	}
+	fclose(f);
+}
+
+/*
+ * The hotbar of the character entering the world. One with no file of
+ * its own starts from the hotbar copied with it (hotbar_copy_out()), or
+ * from HOTBAR_FILE.
+ */
+static void hotbar_enter(void)
+{
+	const char *name = "";
+	char key[48], plain[20], path[96];
+	int got;
+
+	macro_stop();
+	g_hb_moving = -1;
+	g_hb_job = 0;
+	for (int k = 0; k < g_login.ncharacters; ++k)
+		if (g_login.characters[k].id == g_login.character)
+			name = g_login.characters[k].name;
+	hotbar_key(key, sizeof(key), g_profiles[g_profile].server, name,
+		   g_login.character);
+	if (g_profiles[g_profile].home[0])
+		visit_home_key(key, sizeof(key));
+	mkdir(HOTBAR_DIR, 0777);
+	snprintf(g_hb_path, sizeof(g_hb_path), HOTBAR_DIR "/%s.cfg", key);
+	got = hb_load(&g_hb, g_hb_path);
+	if (got > 0)
+		return;
+	if (got < 0) {
+		log_line("hotbar: %s not read, so not kept\n", g_hb_path);
+		g_hb_path[0] = 0;
+		hb_load(&g_hb, HOTBAR_FILE);
+		return;
+	}
+	hotbar_plain(plain, sizeof(plain), name);
+	snprintf(path, sizeof(path), CHARCOPY_DIR "/%s.hotbar", plain);
+	got = hb_load(&g_hb, path);
+	if (!got)
+		got = hb_load(&g_hb, HOTBAR_FILE);
+	/* one that would not open is tried again at the next sign-in */
+	if (got < 0)
+		g_hb_path[0] = 0;
+	log_line("hotbar: a new one for %s\n", key);
+	hotbar_save();
+}
+
+/* our hotbar beside our snapshot (charcopy_save()) */
+static void hotbar_copy_out(void)
+{
+	char plain[20], path[96];
+
+	hotbar_plain(plain, sizeof(plain),
+		     g_zone.entity[g_zone.self_index].name);
+	snprintf(path, sizeof(path), CHARCOPY_DIR "/%s.hotbar", plain);
+	if (!hb_save(&g_hb, path))
+		log_line("hotbar: %s not written\n", path);
+}
+
+/*
+ * The hotbar saved with snapshot from, put onto the offline character
+ * just copied onto, as how says (charcopy_import()). Adds what came to
+ * the report said.
+ */
+static void hotbar_copy_in(const char *from, const char *name, u32 id, int how,
+			   char *said, size_t n)
+{
+	struct hotbar *came = calloc(1, sizeof(*came));
+	struct hotbar *own = calloc(1, sizeof(*own));
+	char key[48], path[96], bak[104];
+	size_t at = strlen(said);
+	int got = 0, left = 0;
+
+	snprintf(path, sizeof(path), CHARCOPY_DIR "/%s.hotbar", from);
+	if (!came || !own || hb_load(came, path) <= 0)
+		goto out;
+	mkdir(HOTBAR_DIR, 0777);
+	hotbar_key(key, sizeof(key), LOCAL_SERVER, name, id);
+	snprintf(path, sizeof(path), HOTBAR_DIR "/%s.cfg", key);
+	if (how == CHARCOPY_MERGE) {
+		got = hb_load(own, path);
+		if (!got)
+			got = hb_load(own, HOTBAR_FILE);
+		if (got >= 0) {
+			left = hb_merge(own, came);
+			got = hb_save(own, path);
+		}
+	} else {
+		snprintf(bak, sizeof(bak), "%s.bak", path);
+		if (how == CHARCOPY_REPLACE && hb_load(own, path) > 0)
+			hb_save(own, bak);
+		got = hb_save(came, path);
+	}
+	if (got <= 0)
+		snprintf(said + at, n - at, " Its hotbar could not be copied.");
+	else if (left)
+		snprintf(said + at, n - at,
+			 " Its hotbar came too, but %d had no room.", left);
+	else
+		snprintf(said + at, n - at, " Its hotbar came too.");
+out:
+	free(came);
+	free(own);
 }
 
 /* entity i may be picked for a sub-target of kind ("stpc"...) */
@@ -23498,12 +23689,12 @@ static void macro_tick(void)
 /* a job come in: the preset linked to it, if the current one is not */
 static void hotbar_job(void)
 {
-	static u8 job;
+	u8 job = g_zone.stats.job;
 	char line[64];
 
-	if (g_zone.stats.job == job)
+	if (job == g_hb_job)
 		return;
-	job = g_zone.stats.job;
+	g_hb_job = job;
 	if (!job || g_hb.preset[g_hb.current].job == job)
 		return;
 	for (int k = 0; k < g_hb.npresets; ++k)
@@ -32609,6 +32800,8 @@ static int title_fo(void)
 
 	if (g_title_page == TITLE_UPDATE)
 		return !strcmp(update_app(), "offline-fo");
+	if (g_title_page == TITLE_SERVER)
+		return profile_fo(g_sv_back);
 	if (g_title_page != TITLE_PROFILES)
 		return g_xifo || profile_fo(g_profile);
 	if (k < g_nprofiles)
@@ -32753,6 +32946,9 @@ static void page_card(struct top_card *c, const char *title)
 	if (g_title_page == TITLE_UPDATE) {
 		c->kind = "APP";
 		c->colour = 0x3C5A8CFFu;
+	} else if (g_title_page == TITLE_SERVER) {
+		c->kind = "THIS 3DS";
+		c->colour = 0x2E8C56FFu;
 	} else {
 		c->kind = profile_kind(g_profile, &c->colour);
 	}
@@ -32794,6 +32990,49 @@ static void title_path(char *s, size_t n, const char *title)
 	}
 }
 
+/* how much of s one row w wide holds, broken at a space where it can be */
+static int small_row(const char *s, float w)
+{
+	char t[64];
+	int n = 0, space = 0;
+
+	while (s[n] && n < (int)sizeof(t) - 1) {
+		t[n] = s[n];
+		t[n + 1] = 0;
+		if (ui_small_width(t) > w)
+			return space ? space : n;
+		if (s[n++] == ' ')
+			space = n;
+	}
+	return s[n] && space ? space : n;
+}
+
+/* what was said, on a box from y down as tall as it needs; the box's foot */
+static float title_say(const char *said, float y, float right, u32 bar,
+		       u32 ink)
+{
+	enum { SAY_ROWS = 3, SAY_H = 12 };
+	char row[SAY_ROWS][300];
+	float w = right - 36, foot;
+	int n = 0;
+
+	while (*said && n < SAY_ROWS) {
+		int k = small_row(said, w);
+
+		if (n == SAY_ROWS - 1)
+			k = (int)strlen(said);
+		snprintf(row[n], sizeof(row[n]), "%.*s", k, said);
+		fit_small(row[n++], sizeof(row[0]), w);
+		said += k;
+	}
+	foot = y + 6 + n * SAY_H;
+	ui_fill(16, y, right, foot, 0x00000090u);
+	ui_fill(16, y, 19, foot, bar);
+	for (int k = 0; k < n; ++k)
+		ui_print_small(26, y + 3 + k * SAY_H, row[k], ink);
+	return foot;
+}
+
 /*
  * The top screen of the sign-in pages: the app's band (the art of the
  * lit profile's game, the release), the game's logo, a card saying what
@@ -32808,6 +33047,7 @@ static void title_top(const char *doing, const char *title)
 	/* the middle of the words: the screen's, or left of the character */
 	float mid = g_title_me ? 144.0f : UI_TOP_W / 2.0f;
 	float right = g_title_me ? 2 * mid - 16 : UI_TOP_W - 16;
+	float foot = 206;
 	struct top_card c = { 0 };
 	char s[300];
 
@@ -32864,15 +33104,12 @@ static void title_top(const char *doing, const char *title)
 			   g_title_good ? 0x5AD28CFFu :
 					  BAD_COLOUR;
 
-		snprintf(s, sizeof(s), "%s", doing[0] ? doing : g_title_said);
-		fit_small(s, sizeof(s), right - 36);
-		ui_fill(16, 186, right, 206, 0x00000090u);
-		ui_fill(16, 186, 19, 206, tone);
-		ui_print_small(26, 190, s, doing[0] ? UI_WHITE : tone);
+		foot = title_say(doing[0] ? doing : g_title_said, 182, right,
+				 tone, doing[0] ? UI_WHITE : tone);
 	}
 	title_path(s, sizeof(s), title);
 	fit_small(s, sizeof(s), right - 16);
-	ui_print_small(16, 216, s, POL_PALE);
+	ui_print_small(16, foot > 212 ? foot + 1 : 216, s, POL_PALE);
 }
 
 static void title_draw(const char *doing)
@@ -32935,6 +33172,9 @@ static void title_draw(const char *doing)
 			title = "Delete a character";
 			hint = "A twice: delete  B: back";
 		}
+		break;
+	case TITLE_SERVER:
+		where = g_profiles[g_sv_back].label;
 		break;
 	case TITLE_UPDATE:
 		where = update_app();
@@ -34421,6 +34661,10 @@ static void visit_play(const struct visit *v)
 	g_profiles[k] = p;
 	net_account_path(k, path, sizeof(path));
 	account_save(path, v->login, v->password);
+	for (int i = 0; i < g_nxchars; ++i)
+		if (g_xchars[i].id == v->id)
+			visit_note(v->login, p.home, g_xchars[i].name,
+				   (u32)v->id);
 	net_profiles_save(g_profiles, g_nprofiles);
 	log_line("profile %s for a visit, at %s\n", p.label, p.server);
 	g_visit_direct = 0;
@@ -34593,6 +34837,7 @@ static void visit_travel(void)
 		json_str(v, "fingerprint", got.pin, sizeof(got.pin));
 	}
 	said_good("%s has arrived in %s.", got.name, got.world);
+	got.id = g_xchars[g_vi_char].id;
 	visit_play(&got);
 	memset(&got, 0, sizeof(got));
 }
@@ -34808,6 +35053,7 @@ static void title_visit(u32 down)
 static void title_server_copy(u32 down, int row, int dir)
 {
 	int id = g_svc[g_sv_char].id;
+	const char *name = "";
 
 	if (row == SV_COPY_FROM && dir && g_cc_n) {
 		g_cc_at = (g_cc_at + g_cc_n + dir) % g_cc_n;
@@ -34821,10 +35067,17 @@ static void title_server_copy(u32 down, int row, int dir)
 		}
 		g_cc_ask = 0;
 		title_draw("Copying...");
-		g_title_good = charcopy_import(g_cc_names[g_cc_at], id,
-					       g_cc_how, g_title_said,
-					       sizeof(g_title_said));
+		id = charcopy_import(g_cc_names[g_cc_at], id, g_cc_how,
+				     g_title_said, sizeof(g_title_said));
+		g_title_good = id != 0;
 		sv_db_read();
+		for (int k = 0; k < g_sv_nchars; ++k)
+			if (g_svc[k].id == id)
+				name = g_svc[k].name;
+		if (name[0])
+			hotbar_copy_in(g_cc_names[g_cc_at], name, (u32)id,
+				       g_cc_how, g_title_said,
+				       sizeof(g_title_said));
 		cc_pick();
 	}
 }
@@ -35047,6 +35300,7 @@ static int title_chars(u32 down)
 		if (net_enter(&g_login, &g_zone, &g_huffman, g_title_at, err,
 			      sizeof(err))) {
 			g_zone.unity_chat_on = (u8)g_unity_chat;
+			hotbar_enter();
 			g_profiles[g_profile].character = g_title_at;
 			return 1;
 		}

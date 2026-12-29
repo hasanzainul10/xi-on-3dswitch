@@ -1517,8 +1517,21 @@ The Main Menu's Hotbar page has three tabs, changed with SELECT:
   loads when that job comes in. The last row copies the loaded preset
   into a new one.
 
-All of it is kept in `sdmc:/3ds/xinet/hotbar.cfg` as `name=value`
-lines, written on each change.
+Each character has its own, all of it (bars, macros, presets), in
+`sdmc:/3ds/xinet/hotbars/<name>_<id>.cfg` as `name=value` lines, written
+on each change. The offline apps' files start with `local_` or
+`local-fo_`. The name holds no server address, as a PC's changes with
+the Wi-Fi, so the same name and id on two servers share a file.
+
+- A character with no file starts from the hotbar saved by Copy for
+  offline under the same name, else from `sdmc:/3ds/xinet/hotbar.cfg`,
+  the one every character shared before. That one is only read.
+- Copy for offline writes `sdmc:/3ds/xi-characters/<name>.hotbar` beside
+  the character. Copying in as a new character uses it. Replace uses it
+  too and keeps the old file as `.bak`. Merge keeps the character's own
+  and adds the copied presets and macros after them, as far as there is
+  room (16 presets, 40 macros). The report on the page says which.
+- A visit to another world uses the home character's file.
 
 A sub-target, as the game's, is picked when a run of a macro first
 meets one: the run pauses, a line over the top screen names the one

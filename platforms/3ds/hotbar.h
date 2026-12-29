@@ -65,9 +65,20 @@ struct hotbar {
 	int nmacros;
 };
 
-/* Reads path; with no file, one empty preset. */
-void hb_load(struct hotbar *h, const char *path);
+/*
+ * Reads path; with no file, one empty preset. 1 when read, 0 when there
+ * is no such file, -1 when it is there and could not be opened: do not
+ * save over it then.
+ */
+int hb_load(struct hotbar *h, const char *path);
+/* Writes path whole or leaves it as it was: 1 when written. */
 int hb_save(const struct hotbar *h, const char *path);
+/*
+ * Adds from's presets and macros after to's, without those to has or
+ * empty presets. Slots follow their macros to their new places. Returns
+ * how many had no room.
+ */
+int hb_merge(struct hotbar *to, const struct hotbar *from);
 
 struct hb_slot *hb_slot(struct hotbar *h, int layer, int slot);
 

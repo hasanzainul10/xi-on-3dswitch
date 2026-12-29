@@ -183,7 +183,7 @@ class Session:
                  '--huffman', a.huffman, '--zone', str(first_zone),
                  '--bind', ip, '--public-ip', ip],
                 stdout=f, stderr=subprocess.STDOUT, cwd=ROOT)
-        env = {'FFXI_ZONE_DUMP': self.dumps}
+        env = {'FFXI_ZONE_DUMP': self.dumps, 'SDL_AUDIO_DRIVER': 'dummy'}
         if a.hidden:
             env['FFXI_HIDDEN'] = '1'
         if k:
@@ -192,6 +192,10 @@ class Session:
             replay.wait_server(self.server, log)
             data = os.path.join(self.dumps, 'data')
             os.makedirs(data, exist_ok=True)
+            # An install in Program Files is read-only to the game, which
+            # stops at the lobby when it cannot write its USER folder.
+            user = os.path.join(self.dumps, 'user')
+            os.makedirs(user, exist_ok=True)
             port = open_port(a.control_port + k)
             opts = SimpleNamespace(control_port=port,
                                    client=a.client, game=a.game,
@@ -199,7 +203,8 @@ class Session:
                                                 for x in ('--dats', d)])
             self.client, self.ctl = replay.launch(
                 opts, data, os.path.join(self.dumps, 'client.log'),
-                ['--server', ip, '--user', 'dump', '--pass', 'dump'], env)
+                ['--server', ip, '--user', 'dump', '--pass', 'dump',
+                 '--user-dir', user], env)
             replay.through_lobby(self.ctl)
         except BaseException:
             self.close()

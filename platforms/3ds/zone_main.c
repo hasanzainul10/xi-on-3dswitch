@@ -4042,7 +4042,7 @@ static int world_fx(u16 model)
 		return 0;
 	if (!g_world_fx[model]) {
 		data_path(path, sizeof(path), "world/%u.rfx", model);
-		f = fopen(path, "rb");
+		f = io_fopen(path, "rb");
 		g_world_fx[model] = f ? 1 : 2;
 		if (f)
 			fclose(f);
@@ -8846,6 +8846,11 @@ static u32 g_changes; /* the zone changes taken */
 static u64 g_waited; /* when the wait for a zone was last logged */
 static u32 g_moved; /* the times the server put us somewhere (0x065) */
 static int g_pack_zone = -1; /* the zone the pack is for */
+/* its pack could not be read: how often it was tried again, and when next */
+#define PACK_TRIES 5
+#define PACK_AGAIN_MS 2000
+static int g_pack_tries;
+static u64 g_pack_again;
 /* where each entity was told to stand, and the height it is drawn at */
 /*
  * Where each other entity is drawn: between the places the server last
@@ -9600,6 +9605,9 @@ static void zone_pack(u16 zone, u16 room)
 	char path[64];
 	FILE *f;
 
+	io_idle_rest();
+	g_pack_tries = 0;
+	g_pack_again = 0;
 	/* out of the Mog House, the town's pack still read */
 	if (!room && !g_room_in && g_pack_zone == zone) {
 		g_pack_room = 0;
@@ -9621,7 +9629,7 @@ static void zone_pack(u16 zone, u16 room)
 	g_pack_room = room;
 	if (room) {
 		data_path(path, sizeof(path), "zones/mh%u.xz3", room);
-		f = fopen(path, "rb");
+		f = io_fopen(path, "rb");
 		if (f)
 			fclose(f);
 		else
@@ -9661,7 +9669,7 @@ static void zone_pack(u16 zone, u16 room)
 	f = io_fopen(path, "rb");
 	if (f)
 		fclose(f);
-	if (!f && g_pack_zone < 0) {
+	if (!f && g_pack_zone < 0 && errno == ENOENT) {
 		log_line("zone %u: no pack, the first map stays\n", zone);
 		g_pack_zone = zone;
 		return;
@@ -9717,12 +9725,27 @@ static void scenery(u16 zone, const char *path, int ground)
 			heap_free_kb());
 	} else {
 		FILE *f = fopen(path, "rb");
+		int there = f || errno != ENOENT;
 
 		log_line("zone %u: no pack (%s)\n", zone,
-			 f ? "not read" : "not on the card");
+			 there ? "not read" : "not on the card");
 		if (f)
 			fclose(f);
+		if (ground && there && g_pack_tries < PACK_TRIES)
+			g_pack_again = osGetTime() + PACK_AGAIN_MS;
 	}
+}
+
+/* the zone's pack asked for again, when the card refused it */
+static void pack_again(void)
+{
+	char path[64];
+
+	g_pack_again = 0;
+	++g_pack_tries;
+	data_path(path, sizeof(path), "zones/z%d.xz3", g_pack_zone);
+	scenery((u16)g_pack_zone, path, 1);
+	g_unsettled = 1;
 }
 
 /*
@@ -10453,7 +10476,7 @@ static int g_ui;
 #define ICON_CELLS ((ICON_TEX / ICON_PX) * (ICON_TEX / ICON_PX))
 #define ICON_BYTES (ICON_PX * ICON_PX * 2)
 static C3D_Tex g_icon_tex;
-static FILE *g_icon_file;
+static struct io_idle g_icon_file;
 static u16 *g_icon_index;
 static u32 g_nicons, g_icon_tick;
 static u16 g_icon_item[ICON_CELLS];
@@ -10464,8 +10487,8 @@ static void load_item_icons(const char *path)
 	u8 head[16];
 	u32 n, px;
 
-	g_icon_file = fopen(path, "rb");
-	if (!g_icon_file || fread(head, 1, 16, g_icon_file) != 16 ||
+	if (!io_idle_open(&g_icon_file, path) ||
+	    io_idle_read(&g_icon_file, 0, head, 16) != 16 ||
 	    memcmp(head, "XI3C0001", 8))
 		goto fail;
 	memcpy(&n, head + 8, 4);
@@ -10473,7 +10496,7 @@ static void load_item_icons(const char *path)
 	g_icon_index = malloc(4 * (size_t)n);
 	/* read again for another data set, the texture stays */
 	if (px != ICON_PX || !g_icon_index ||
-	    fread(g_icon_index, 4, n, g_icon_file) != n ||
+	    io_idle_read(&g_icon_file, 16, g_icon_index, 4 * n) != 4 * n ||
 	    (!g_icon_tex.data &&
 	     !C3D_TexInit(&g_icon_tex, ICON_TEX, ICON_TEX, GPU_RGBA4)))
 		goto fail;
@@ -10486,9 +10509,7 @@ static void load_item_icons(const char *path)
 fail:
 	free(g_icon_index);
 	g_icon_index = NULL;
-	if (g_icon_file)
-		fclose(g_icon_file);
-	g_icon_file = NULL;
+	io_idle_shut(&g_icon_file);
 }
 
 /* where item's icon is in the file's icons, or -1 (index: 2 words each) */
@@ -10529,9 +10550,8 @@ static int icon_cell(u16 item)
 	}
 	at = icon_place(item);
 	if (at < 0 ||
-	    fseek(g_icon_file, 16 + 4 * (long)g_nicons + (long)at * ICON_BYTES,
-		  SEEK_SET) ||
-	    fread(icon, 1, ICON_BYTES, g_icon_file) != ICON_BYTES)
+	    io_idle_read(&g_icon_file, 16 + 4 * g_nicons + (u32)at * ICON_BYTES,
+			 icon, ICON_BYTES) != ICON_BYTES)
 		return -1;
 	/* its four tiles into the cell's: rows of tiles count from below */
 	x = (u32)cell % cols * ICON_PX;
@@ -13359,6 +13379,9 @@ static void net_frame(float dt)
 	if (g_zone.logged_in &&
 	    ((int)g_zone.zone != g_pack_zone || g_zone.mog_room != g_pack_room))
 		zone_pack(g_zone.zone, g_zone.mog_room);
+	else if (g_pack_again && !g_event_area && !g_room_in &&
+		 osGetTime() >= g_pack_again)
+		pack_again();
 	/* the camera to our character once, when the server first says where */
 	if (!g_placed && g_zone.logged_in) {
 		/*
@@ -35325,9 +35348,7 @@ static void free_tables(void)
 	free(g_gear_bin);
 	g_gear_bin = NULL;
 	g_gear_row = 0;
-	if (g_icon_file)
-		fclose(g_icon_file);
-	g_icon_file = NULL;
+	io_idle_shut(&g_icon_file);
 	free(g_icon_index);
 	g_icon_index = NULL;
 	g_nicons = 0;
@@ -35498,6 +35519,7 @@ int main(void)
 		float dt = (now - last) / 1000.0f;
 
 		last = now;
+		io_idle_tick();
 		hidScanInput();
 		down = keys_down();
 		/*

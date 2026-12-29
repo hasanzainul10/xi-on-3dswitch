@@ -10,6 +10,7 @@
 #include "../datadir.h"
 
 #include <3ds.h>
+#include <errno.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -111,6 +112,20 @@ int local_ask(const char *request, char *reply, size_t n, void (*wait)(void))
 	"(SELECT MAX(1000, COALESCE(MAX(id), 0) + 1) FROM " \
 	"accounts WHERE id < 21000000)"
 
+/*
+ * Whether the account file is there but the card refuses to open it. It
+ * must not count as missing, or a new account would take its place.
+ */
+static int account_refused(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+
+	if (!f)
+		return errno != ENOENT;
+	fclose(f);
+	return 0;
+}
+
 void local_keep_save(const char *path)
 {
 	char user[64] = { 0 }, password[64] = { 0 };
@@ -122,6 +137,8 @@ void local_keep_save(const char *path)
 	have = account_load(path, user, sizeof(user), password,
 			    sizeof(password));
 	memset(password, 0, sizeof(password));
+	if (!have && account_refused(path))
+		return;
 	if (have && (strncmp(user, "player", 6) || !user[6]))
 		return;
 	/*
@@ -300,6 +317,8 @@ int local_account(const char *path, char *user, size_t usern, char *password,
 
 	if (account_load(path, user, usern, password, passwordn))
 		return 1;
+	if (account_refused(path))
+		return 0;
 	/* the first offline game: a name and a password no one types */
 	snprintf(user, usern, "player");
 	if (passwordn < 2 * sizeof(random) + 1)

@@ -13,6 +13,7 @@
  * vertex colour that multiplies the texel, as the game's sheets have it.
  * A quad with no image is its colour alone.
  */
+#include "iolock.h"
 #include "ui.h"
 
 #include <citro3d.h>
@@ -54,7 +55,7 @@ struct sheet {
 	int ok;
 };
 
-static FILE *g_file;
+static struct io_idle g_file;
 static DatFile g_dat;
 static UiFont g_font;
 static struct image g_image[IMAGES];
@@ -95,9 +96,9 @@ static u32 rd32(const u8 *p)
 static int read_pak(void)
 {
 	u8 head[HEAD + FONT_WIDTHS], row[24];
-	u32 dat_at, dat_size, n;
+	u32 at = sizeof(head), dat_at, dat_size, n;
 
-	if (fread(head, 1, sizeof(head), g_file) != sizeof(head) ||
+	if (io_idle_read(&g_file, 0, head, sizeof(head)) != sizeof(head) ||
 	    memcmp(head, UI_MAGIC, 8))
 		return 0;
 	dat_at = rd32(head + 8);
@@ -109,8 +110,9 @@ static int read_pak(void)
 	for (u32 i = 0; i < n && g_nimages < IMAGES; ++i) {
 		struct image *im = &g_image[g_nimages++];
 
-		if (fread(row, 1, sizeof(row), g_file) != sizeof(row))
+		if (io_idle_read(&g_file, at, row, sizeof(row)) != sizeof(row))
 			return 0;
+		at += sizeof(row);
 		memset(im, 0, sizeof(*im));
 		memcpy(im->name, row, 8);
 		im->name[8] = 0;
@@ -122,8 +124,8 @@ static int read_pak(void)
 	}
 	g_dat.data = malloc(dat_size);
 	g_dat.size = dat_size;
-	return g_dat.data && !fseek(g_file, dat_at, SEEK_SET) &&
-	       fread(g_dat.data, 1, dat_size, g_file) == dat_size;
+	return g_dat.data &&
+	       io_idle_read(&g_file, dat_at, g_dat.data, dat_size) == dat_size;
 }
 
 int ui_open(const char *path, int u_proj, int u_view, int u_uv, int u_place)
@@ -132,8 +134,7 @@ int ui_open(const char *path, int u_proj, int u_view, int u_uv, int u_place)
 	g_u_view = u_view;
 	g_u_uv = u_uv;
 	g_u_place = u_place;
-	g_file = fopen(path, "rb");
-	if (!g_file)
+	if (!io_idle_open(&g_file, path))
 		return 0;
 	if (!read_pak())
 		goto fail;
@@ -145,8 +146,7 @@ int ui_open(const char *path, int u_proj, int u_view, int u_uv, int u_place)
 		goto fail;
 	return 1;
 fail:
-	fclose(g_file);
-	g_file = NULL;
+	io_idle_shut(&g_file);
 	free(g_dat.data);
 	g_dat.data = NULL;
 	g_nimages = 0;
@@ -174,16 +174,11 @@ int ui_reopen(const char *path)
 	g_nsheets = 0;
 	for (int i = 0; i < 3; ++i)
 		g_pic[i].n = 0;
-	if (g_file)
-		fclose(g_file);
 	free(g_dat.data);
 	g_dat.data = NULL;
-	g_file = fopen(path, "rb");
-	if (g_file && read_pak())
+	if (io_idle_open(&g_file, path) && read_pak())
 		return 1;
-	if (g_file)
-		fclose(g_file);
-	g_file = NULL;
+	io_idle_shut(&g_file);
 	free(g_dat.data);
 	g_dat.data = NULL;
 	g_nimages = kept;
@@ -210,10 +205,9 @@ static C3D_Tex *texture(const char *name, const struct image **out)
 		im->failed = 1;
 		return NULL;
 	}
-	if (fseek(g_file, im->offset, SEEK_SET) ||
-	    fread(im->tex->data, 1,
-		  im->bytes < im->tex->size ? im->bytes : im->tex->size,
-		  g_file) == 0) {
+	if (!io_idle_read(&g_file, im->offset, im->tex->data,
+			  im->bytes < im->tex->size ? im->bytes :
+						      im->tex->size)) {
 		C3D_TexDelete(im->tex);
 		free(im->tex);
 		im->tex = NULL;

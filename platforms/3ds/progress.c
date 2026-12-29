@@ -116,7 +116,8 @@ struct obs {
 };
 enum { O_GAINED = 1, O_HAVE = 2, O_CURRENT = 4, O_COMPLETED = 8 };
 
-static FILE *g_file;
+static struct io_idle g_steps;
+static int g_loaded;
 static u32 g_nmaps, g_counts[5], g_strings_at, g_strings_size;
 static u8 *g_index;
 static u32 *g_wants[5]; /* key items, items, events, zone-ins, patterns */
@@ -134,38 +135,36 @@ static const char *text_at(u32 at)
 int prog_load(const char *path)
 {
 	u8 head[36];
-	u32 n;
+	u32 at = sizeof(head), size;
 
-	if (g_file)
+	if (g_loaded)
 		return 1;
-	g_file = fopen(path, "rb");
-	if (!g_file)
+	if (!io_idle_open(&g_steps, path))
 		return 0;
-	if (fread(head, 1, sizeof(head), g_file) != sizeof(head) ||
+	if (io_idle_read(&g_steps, 0, head, sizeof(head)) != sizeof(head) ||
 	    memcmp(head, "XC3T0001", 8)) {
-		fclose(g_file);
-		g_file = NULL;
+		io_idle_shut(&g_steps);
 		return 0;
 	}
+	g_loaded = 1;
 	memcpy(&g_nmaps, head + 8, 4);
 	memcpy(g_counts, head + 12, sizeof(g_counts));
 	memcpy(&g_strings_at, head + 32, 4);
 	for (int i = 0; i < 5; ++i) {
 		g_wants[i] = malloc(4 * (g_counts[i] + 1));
 		if (g_wants[i])
-			n = (u32)fread(g_wants[i], 4, g_counts[i], g_file);
+			at += (u32)io_idle_read(&g_steps, at, g_wants[i],
+						4 * g_counts[i]);
 	}
 	g_index = malloc((size_t)MAP_ROW * g_nmaps);
 	if (g_index)
-		n = (u32)fread(g_index, MAP_ROW, g_nmaps, g_file);
-	(void)n;
-	fseek(g_file, 0, SEEK_END);
-	g_strings_size = (u32)ftell(g_file) - g_strings_at;
+		io_idle_read(&g_steps, at, g_index, (size_t)MAP_ROW * g_nmaps);
+	size = io_idle_size(&g_steps);
+	g_strings_size = size > g_strings_at ? size - g_strings_at : 0;
 	g_strings = malloc(g_strings_size + 1);
 	if (g_strings) {
-		fseek(g_file, g_strings_at, SEEK_SET);
-		if (fread(g_strings, 1, g_strings_size, g_file) !=
-		    g_strings_size)
+		if (io_idle_read(&g_steps, g_strings_at, g_strings,
+				 g_strings_size) != g_strings_size)
 			g_strings_size = 0;
 		g_strings[g_strings_size] = 0;
 	}
@@ -445,7 +444,7 @@ void prog_event(u16 zone, u16 event, const u32 num[8])
 {
 	struct obs *o;
 
-	if (!g_file || g_of == 0xFFFFFFFFu ||
+	if (!g_loaded || g_of == 0xFFFFFFFFu ||
 	    !wanted(2, (u32)zone << 16 | event))
 		return;
 	o = obs_new();
@@ -463,7 +462,7 @@ void prog_zonein(u16 zone, u16 event)
 {
 	struct obs *o;
 
-	if (!g_file || g_of == 0xFFFFFFFFu || !event ||
+	if (!g_loaded || g_of == 0xFFFFFFFFu || !event ||
 	    !wanted(3, (u32)zone << 16 | event))
 		return;
 	o = obs_new();
@@ -484,7 +483,7 @@ void prog_chat(const char *line)
 	struct obs *o;
 	u32 now = (u32)time(NULL);
 
-	if (!g_file || g_of == 0xFFFFFFFFu || !g_counts[4])
+	if (!g_loaded || g_of == 0xFFFFFFFFu || !g_counts[4])
 		return;
 	/* a control byte and digits ending it go, the others are spaces */
 	while (len && line[len - 1] >= '0' && line[len - 1] <= '9')
@@ -806,7 +805,7 @@ void prog_tick(const struct xi_zone *z)
 {
 	u32 who = z->login ? z->login->character : 0;
 
-	if (!g_file || !who)
+	if (!g_loaded || !who)
 		return;
 	if (who != g_of) {
 		obs_load(who);
@@ -911,7 +910,7 @@ static struct mapping *mapping_read(int kind, int which, u16 id)
 		return NULL;
 	}
 	io_lock();
-	if (fseek(g_file, at, SEEK_SET) || fread(m->blob, 1, n, g_file) != n) {
+	if (io_idle_read(&g_steps, at, m->blob, n) != n) {
 		io_unlock();
 		mapping_free(m);
 		return NULL;
@@ -1477,7 +1476,7 @@ int prog_steps(const struct xi_zone *z, const struct chr_area *a,
 		if (g_cache[i].stamp == g_stamp && g_cache[i].id == e->id &&
 		    g_cache[i].kind == a->kind && g_cache[i].which == a->which)
 			c = i;
-	if (c < 0 && g_file) {
+	if (c < 0 && g_loaded) {
 		m = mapping_read(a->kind, a->which, e->id);
 		if (!m)
 			return 0;
@@ -1511,7 +1510,7 @@ static void tick_to(const struct chr_area *a, const struct chr_entry *e,
 {
 	struct obs *o;
 
-	if (!g_file || g_of == 0xFFFFFFFFu)
+	if (!g_loaded || g_of == 0xFFFFFFFFu)
 		return;
 	o = obs_new();
 	if (!o)

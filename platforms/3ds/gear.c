@@ -220,7 +220,7 @@ struct model {
 	struct model *next;
 };
 
-static FILE *g_pak, *g_mpak, *g_upak, *g_apak;
+static FILE *g_pak, *g_mpak;
 static u32 *g_index, g_npieces, *g_mindex, g_nmodels, *g_uindex, g_nmounts;
 /*
  * A mount is a model of mounts.pak (tools/mounts3ds.py), numbered from
@@ -432,9 +432,12 @@ static struct read g_reads[READS];
 /*
  * The extra files, which only the reader opens: each race's extra
  * motions (race/<r>.xe) and the actions events play (race/<r>.xv,
- * tools/eventmotions3ds.py), set 0 and set 1
+ * tools/eventmotions3ds.py), set 0 and set 1. The mounts and the events'
+ * own actions come after them, one file each.
  */
 #define SETS 2
+#define SET_MOUNTS 2
+#define SET_PAK 3
 /*
  * The last two kept open. The 3DS refuses an open past a few dozen files,
  * and a town's races would hold one each.
@@ -464,8 +467,14 @@ static FILE *extra_file(int set, int race)
 	g_extra_next = (i + 1) % EXTRA_OPEN;
 	if (g_extra_open[i].f)
 		fclose(g_extra_open[i].f);
-	data_path(path, sizeof(path), "race/%d.%s", race, g_set_tail[set]);
-	g_extra_open[i].f = fopen(path, "rb");
+	if (set == SET_MOUNTS)
+		data_path(path, sizeof(path), "mounts.pak");
+	else if (set == SET_PAK)
+		data_path(path, sizeof(path), "evactions.pak");
+	else
+		data_path(path, sizeof(path), "race/%d.%s", race,
+			  g_set_tail[set]);
+	g_extra_open[i].f = io_fopen(path, "rb");
 	g_extra_open[i].set = set;
 	g_extra_open[i].race = race;
 	return g_extra_open[i].f;
@@ -513,9 +522,9 @@ static void do_read(struct read *r)
 {
 	FILE *f = r->from == FROM_PIECES ? g_pak :
 		  r->from == FROM_MODELS ? g_mpak :
-		  r->from == FROM_MOUNTS ? g_upak :
+		  r->from == FROM_MOUNTS ? extra_file(SET_MOUNTS, 0) :
 		  r->from == FROM_PAK_ACTION ?
-					   g_apak :
+					   extra_file(SET_PAK, 0) :
 					   extra_file(r->from == FROM_ACTION,
 						      r->race);
 
@@ -1440,8 +1449,9 @@ static struct model *load_model(u32 number)
 		if (m->number == number)
 			return m;
 	if (number >= MOUNT_MODEL)
-		e = g_upak ? find(g_uindex, g_nmounts, number - MOUNT_MODEL) :
-			     NULL;
+		e = g_nmounts ? find(g_uindex, g_nmounts,
+				     number - MOUNT_MODEL) :
+				NULL;
 	else
 		e = g_mpak ? find(g_mindex, g_nmodels, number) : NULL;
 	if (!e) {
@@ -2461,6 +2471,13 @@ static struct kind *model_kind(int model, const float *at)
 	return k;
 }
 
+static void shut(FILE **f)
+{
+	if (*f)
+		fclose(*f);
+	*f = NULL;
+}
+
 /* a pak of models: its file, with its index and count; NULL when none */
 static FILE *open_models(const char *path, u32 **index, u32 *count)
 {
@@ -2485,6 +2502,7 @@ static int open_data(void)
 	char path[160];
 	u8 *t, head[16];
 	size_t size = 0, n;
+	FILE *f;
 
 	data_path(path, sizeof(path), "tables.bin");
 	t = read_all(path, &size, 0);
@@ -2514,7 +2532,8 @@ static int open_data(void)
 	data_path(path, sizeof(path), "model.pak");
 	g_mpak = open_models(path, &g_mindex, &g_nmodels);
 	data_path(path, sizeof(path), "mounts.pak");
-	g_upak = open_models(path, &g_uindex, &g_nmounts);
+	f = open_models(path, &g_uindex, &g_nmounts);
+	shut(&f);
 	/* which models share a race file (tools/families3ds.py) */
 	data_path(path, sizeof(path), "families.bin");
 	free(g_family);
@@ -2526,18 +2545,19 @@ static int open_data(void)
 			g_nfamily = 0;
 	}
 	data_path(path, sizeof(path), "evactions.pak");
-	g_apak = fopen(path, "rb");
-	if (g_apak && fread(head, 1, 12, g_apak) == 12 &&
+	f = io_fopen(path, "rb");
+	if (f && fread(head, 1, 12, f) == 12 &&
 	    !memcmp(head, "XEAP0001", 8)) {
 		memcpy(&g_nactions, head + 8, 4);
 		g_aindex = malloc(PAK_ENTRY * (size_t)g_nactions);
 		if (!g_aindex || fread(g_aindex, PAK_ENTRY, g_nactions,
-				       g_apak) != g_nactions) {
+				       f) != g_nactions) {
 			free(g_aindex);
 			g_aindex = NULL;
 			g_nactions = 0;
 		}
 	}
+	shut(&f);
 	data_path(path, sizeof(path), "mounts.bin");
 	t = read_all(path, &size, 0);
 	if (t && size >= 12 && !memcmp(t, "XM3S0003", 8)) {
@@ -2552,19 +2572,15 @@ static int open_data(void)
 	return 1;
 }
 
-static void shut(FILE **f)
-{
-	if (*f)
-		fclose(*f);
-	*f = NULL;
-}
-
 static void close_data(void)
 {
 	shut(&g_pak);
 	shut(&g_mpak);
-	shut(&g_upak);
-	shut(&g_apak);
+	/* the reader's, of the data set let go */
+	io_lock();
+	for (int i = 0; i < EXTRA_OPEN; i++)
+		shut(&g_extra_open[i].f);
+	io_unlock();
 	free(g_index);
 	g_index = NULL;
 	free(g_mindex);

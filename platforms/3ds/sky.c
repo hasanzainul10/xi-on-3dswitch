@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "datadir.h"
+#include "iolock.h"
 #include "sky.h"
 
 #define RECORD_1 76
@@ -29,7 +30,7 @@ int sky_zone(int zone)
 	g_sky = NULL;
 	g_count = 0;
 	data_path(path, sizeof(path), "zones/%d.sky", zone);
-	f = fopen(path, "rb");
+	f = io_fopen(path, "rb");
 	if (!f)
 		return 0;
 	if (fread(head, sizeof(head), 1, f) == 1 &&

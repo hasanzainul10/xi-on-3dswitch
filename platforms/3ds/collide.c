@@ -12,6 +12,7 @@
 
 #include "collide.h"
 #include "datadir.h"
+#include "iolock.h"
 
 #define CACHED 24
 #define UNIT (1.0f / 32.0f)
@@ -76,7 +77,7 @@ int col_file(const char *path, float up)
 
 	forget();
 	g_up = up;
-	g_file = fopen(path, "rb");
+	g_file = io_fopen(path, "rb");
 	if (!g_file)
 		return 0;
 	if (fread(head, sizeof(head), 1, g_file) != 1 ||

@@ -36,6 +36,7 @@
 
 #include "datadir.h"
 #include "event.h"
+#include "iolock.h"
 
 #define ZONE_ACTOR 0x7FFFFFF0u
 #define FIRST_NPC_ID 0x01000000u /* a player's id is under it */
@@ -90,7 +91,7 @@
 #define NO_ACTION 0x78787878u /* "xxxx": load the files, play nothing */
 
 /* the set of an event file and its dialogue in use */
-static FILE *g_evt, *g_msg;
+static struct io_idle *g_evt, *g_msg; /* NULL when none */
 static uint32_t g_blocks, *g_block_at, *g_block_size;
 static uint32_t g_lines, *g_line_at, g_msg_size;
 
@@ -100,11 +101,12 @@ static uint32_t g_lines, *g_line_at, g_msg_size;
  */
 #define SETS 2
 static struct ev_set {
-	FILE *evt, *msg;
+	struct io_idle *evt, *msg;
 	uint32_t blocks, *block_at, *block_size;
 	uint32_t lines, *line_at, msg_size;
 } g_set[SETS];
 static int g_nsets, g_now;
+static struct io_idle g_evt_file[SETS], g_msg_file[SETS];
 
 static struct {
 	uint32_t id, level, job, race;
@@ -295,20 +297,25 @@ static void use_set(int k)
 	g_msg_size = g_set[k].msg_size;
 }
 
+static void shut_set(void)
+{
+	if (g_evt)
+		io_idle_shut(g_evt);
+	if (g_msg)
+		io_idle_shut(g_msg);
+	free(g_block_at);
+	free(g_block_size);
+	free(g_line_at);
+	g_evt = g_msg = NULL;
+	g_block_at = g_block_size = g_line_at = NULL;
+	g_blocks = g_lines = 0;
+}
+
 static void close_zone(void)
 {
 	for (int k = 0; k < g_nsets; ++k) {
 		use_set(k);
-		if (g_evt)
-			fclose(g_evt);
-		if (g_msg)
-			fclose(g_msg);
-		g_evt = g_msg = NULL;
-		free(g_block_at);
-		free(g_block_size);
-		free(g_line_at);
-		g_block_at = g_block_size = g_line_at = NULL;
-		g_blocks = g_lines = 0;
+		shut_set();
 	}
 	use_set(0);
 	g_nsets = 0;
@@ -319,20 +326,19 @@ static int read_blocks(void)
 	uint8_t w[4];
 	uint32_t at;
 
-	if (fread(w, 4, 1, g_evt) != 1)
+	if (io_idle_read(g_evt, 0, w, 4) != 4)
 		return 0;
 	g_blocks = rd32(w);
 	if (g_blocks > 4096)
 		return 0;
 	g_block_at = malloc(4 * g_blocks + 4);
 	g_block_size = malloc(4 * g_blocks + 4);
-	if (!g_block_at || !g_block_size)
+	if (!g_block_at || !g_block_size ||
+	    io_idle_read(g_evt, 4, g_block_size, 4 * g_blocks) != 4 * g_blocks)
 		return 0;
 	at = 4 + 4 * g_blocks;
 	for (uint32_t i = 0; i < g_blocks; ++i) {
-		if (fread(w, 4, 1, g_evt) != 1)
-			return 0;
-		g_block_size[i] = rd32(w);
+		g_block_size[i] = rd32((uint8_t *)&g_block_size[i]);
 		g_block_at[i] = at;
 		at += g_block_size[i];
 	}
@@ -343,7 +349,7 @@ static int read_lines(void)
 {
 	uint8_t w[8];
 
-	if (fread(w, 8, 1, g_msg) != 1)
+	if (io_idle_read(g_msg, 0, w, 8) != 8)
 		return 0;
 	g_msg_size = rd32(w) & 0x0FFFFFFF;
 	for (int i = 4; i < 8; ++i)
@@ -352,8 +358,8 @@ static int read_lines(void)
 	if (!g_lines || g_lines > 0x40000)
 		return 0;
 	g_line_at = malloc(4 * g_lines + 4);
-	if (!g_line_at || fseek(g_msg, 4, SEEK_SET) ||
-	    fread(g_line_at, 4, g_lines, g_msg) != g_lines)
+	if (!g_line_at ||
+	    io_idle_read(g_msg, 4, g_line_at, 4 * g_lines) != 4 * g_lines)
 		return 0;
 	for (uint32_t i = 0; i < g_lines; ++i)
 		g_line_at[i] = rd32((uint8_t *)&g_line_at[i]) ^ 0x80808080u;
@@ -369,15 +375,15 @@ static int open_set(int zone, const char *tail, int k)
 	use_set(k);
 	g_nsets = k + 1;
 	data_path(path, sizeof(path), "zones/%d%s.msg", zone, tail);
-	g_msg = fopen(path, "rb");
+	g_msg = io_idle_open(&g_msg_file[k], path) ? &g_msg_file[k] : NULL;
 	if (g_msg && !read_lines()) {
-		fclose(g_msg);
+		io_idle_shut(g_msg);
 		g_msg = NULL;
 	}
 	data_path(path, sizeof(path), "zones/%d%s.evt", zone, tail);
-	g_evt = fopen(path, "rb");
+	g_evt = io_idle_open(&g_evt_file[k], path) ? &g_evt_file[k] : NULL;
 	if (g_evt && !read_blocks()) {
-		fclose(g_evt);
+		io_idle_shut(g_evt);
 		g_evt = NULL;
 	}
 	return g_evt && g_msg;
@@ -395,16 +401,7 @@ int ev_zone(int zone)
 	ok = open_set(zone, "", 0);
 	/* a zone with no second set: what was opened of it is let go */
 	if (ok && !open_set(zone, "_2", 1)) {
-		if (g_evt)
-			fclose(g_evt);
-		if (g_msg)
-			fclose(g_msg);
-		free(g_block_at);
-		free(g_block_size);
-		free(g_line_at);
-		g_evt = g_msg = NULL;
-		g_block_at = g_block_size = g_line_at = NULL;
-		g_blocks = g_lines = 0;
+		shut_set();
 		g_nsets = 1;
 	}
 	use_set(0);
@@ -433,7 +430,7 @@ static int read_line(int n, uint8_t *out, int size)
 		return -1;
 	if (len > (uint32_t)size)
 		len = size;
-	if (fseek(g_msg, 4 + at, SEEK_SET) || fread(out, 1, len, g_msg) != len)
+	if (io_idle_read(g_msg, 4 + at, out, len) != len)
 		return -1;
 	for (uint32_t i = 0; i < len; ++i)
 		out[i] ^= 0x80;
@@ -2207,10 +2204,11 @@ static uint8_t *read_block(uint32_t i)
 {
 	uint8_t *b;
 
-	if (g_block_size[i] < 16 || fseek(g_evt, g_block_at[i], SEEK_SET))
+	if (g_block_size[i] < 16)
 		return NULL;
 	b = malloc(g_block_size[i]);
-	if (b && fread(b, g_block_size[i], 1, g_evt) != 1) {
+	if (b && io_idle_read(g_evt, g_block_at[i], b, g_block_size[i]) !=
+			 g_block_size[i]) {
 		free(b);
 		b = NULL;
 	}
@@ -2286,8 +2284,8 @@ static struct side *side_of(uint32_t who)
 	for (uint32_t i = 0; i < g_blocks; ++i) {
 		uint8_t *b;
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1 || rd32(head) != who)
+		if (io_idle_read(g_evt, g_block_at[i], head, 4) != 4 ||
+		    rd32(head) != who)
 			continue;
 		b = read_block(i);
 		n = g_block_size[i];
@@ -2499,8 +2497,8 @@ static int find_event(uint32_t actor_id, uint16_t id, int any)
 	for (uint32_t i = 0; i < g_blocks; ++i) {
 		uint8_t *b;
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1 || rd32(head) != actor_id)
+		if (io_idle_read(g_evt, g_block_at[i], head, 4) != 4 ||
+		    rd32(head) != actor_id)
 			continue;
 		b = read_block(i);
 		if (b && event_in(b, g_block_size[i], id, any, &pc, &len)) {
@@ -2535,8 +2533,7 @@ static int find_named(uint32_t npc, uint16_t id)
 	for (uint32_t i = 0; name[0] && i < g_blocks; ++i) {
 		uint32_t actor_id;
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1)
+		if (io_idle_read(g_evt, g_block_at[i], head, 4) != 4)
 			continue;
 		actor_id = rd32(head);
 		if (actor_id != npc && actor_id != ZONE_ACTOR &&
@@ -2694,8 +2691,7 @@ static void start_parts(uint16_t id)
 		uint8_t *b;
 		int k = -1, ends = 0, at;
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1)
+		if (io_idle_read(g_evt, g_block_at[i], head, 4) != 4)
 			continue;
 		who = rd32(head);
 		if (who == mine || who == ZONE_ACTOR)

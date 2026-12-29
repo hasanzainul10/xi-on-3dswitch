@@ -2364,13 +2364,14 @@ static int load_flocks(int zone)
 }
 
 /*
- * Footstep dust (tools/effects3ds.py's dust.bin): as the game's footstep
- * generator makes it, a square of the dust sprite flat on the ground at
- * our feet, growing DUST_GROW a tick from nothing, spinning up to
+ * Rings on water we run through (tools/effects3ds.py's dust.bin): as the
+ * game's generator for water makes them, a square of the ring sprite flat
+ * at our feet, growing DUST_GROW a tick from nothing, spinning up to
  * DUST_SPIN a tick either way and kept DUST_LIFE ticks (60 a second),
  * faded by the file's curve (0.5 is opaque). One every DUST_EVERY seconds
  * we run. Each has two squares of its own in linear memory, one drawn
- * while the other is written.
+ * while the other is written. Other ground has effects of its own in the
+ * game, which are not drawn.
  */
 #define DUSTS 24
 #define DUST_LIFE 72.0f
@@ -2455,7 +2456,15 @@ static float dust_alpha(float part)
 	return 0.0f;
 }
 
-/* a dust at our feet now and then while we run */
+/* whether the floor under our feet is in water */
+static int in_water(void)
+{
+	int kind = col_surface(g_me[0], g_me[1] + STEP_UP * g_up, g_me[2]);
+
+	return kind == COL_SHALLOW || kind == COL_WATER;
+}
+
+/* a ring at our feet now and then while we run in water */
 static void step_dust(float dt, int running)
 {
 	float side, c = cosf(g_me_yaw), s = sinf(g_me_yaw);
@@ -2468,6 +2477,8 @@ static void step_dust(float dt, int running)
 	if (g_dust_wait > 0.0f)
 		return;
 	g_dust_wait = DUST_EVERY;
+	if (!in_water())
+		return;
 	g_dust_side = !g_dust_side;
 	side = g_dust_side ? DUST_SIDE : -DUST_SIDE;
 	for (int i = 0; i < DUSTS; ++i) {

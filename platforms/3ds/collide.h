@@ -36,9 +36,10 @@ int col_map(float x, float y, float z);
 
 /*
  * The kind of the highest surface no higher than x, y, z (collision3ds.py:
- * 9 water): -1 where there is none, -2 when the zone's collision is from
- * before it kept them.
+ * 8 shallow water, 9 water): -1 where there is none, -2 when the zone's
+ * collision is from before it kept them.
  */
+#define COL_SHALLOW 8
 #define COL_WATER 9
 int col_surface(float x, float y, float z);
 

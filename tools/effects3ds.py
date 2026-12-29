@@ -25,11 +25,12 @@ vertex numbers are 16 bits each, after a 16-bit word.
     the 16-bit indices), then its routes (32 bits) and each route's
     points (32 bits) and points (x, y, z floats)
 
-Footstep dust: file 0 holds the effects every zone shares, among them
-the dust sprite, "asi1": a 1x1 square (chunk type 0x1F) and its texture
-(0x20, named "asi0    asi1    "). A zone's footstep generator (the 0x05
-chunks in its "fefs" folder; i800 in Mhaura) lays the square flat, grows
-it 0.008 a tick from nothing, spins it slowly, keeps it 72 ticks and
+Rings on water: file 0 holds the effects every zone shares, among them
+the ring sprite, "asi1": a 1x1 square (chunk type 0x1F) and its texture
+(0x20, named "asi0    asi1    "). A zone's "fefs" folder holds the
+footstep generators (0x05). The second character of a name is the kind of
+ground (collision3ds.py): 8 and 9 are water. i800 lays the square flat,
+grows it 0.008 a tick from nothing, spins it slowly, keeps it 72 ticks and
 fades it by a curve (0x19, ka01): pairs of when (0 to 1 of its life) and
 how opaque (0.5 full), as floats.
 
@@ -144,7 +145,7 @@ DUST_CURVE_ZONE, DUST_CURVE = 249, 'ka01'
 
 
 def write_dust(files, out):
-    """The footstep dust's texture and fade, from file 0 and Mhaura."""
+    """The water ring's texture and fade, from file 0 and Mhaura."""
     with open(files.path(COMMON), 'rb') as f:
         textures = char3ds.find_textures([f.read()])
     if DUST not in textures:
@@ -190,7 +191,7 @@ def main():
     args = ap.parse_args()
     files = xifiles.Files(args.game)
     if write_dust(files, args.out):
-        print('footstep dust written')
+        print('water rings written')
     out = os.path.join(args.out, 'zones')
     os.makedirs(out, exist_ok=True)
     made = 0

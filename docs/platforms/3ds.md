@@ -1226,6 +1226,16 @@ not drawn, so Windurst's canals, whose look is mostly that, are as dark
 as their floor. A zone's pack does not hold these meshes: the dump reads
 only the zone's own models.
 
+Lamps, torches and fires are generators in the same folders ("ligh",
+"ramp", "lamp", "fire" ...). tools/glows3ds.py writes them to a file of
+their own, zones/<zone>.glow, and says which ops it reads. A generator
+with an op it cannot read is left out. The viewer runs them beside the
+weather with a pool of their own, so rain never takes a lamp's place.
+The nearest lamps come first, and fewer are lit while the frame is short
+of time. Many follow the time of day and are out at noon. They cast no
+light on walls or characters. Config's "Lamp glows" turns them off and
+frees their memory. A zone without the file has no glows.
+
 The sea is a mesh the game builds itself, with no texture and colours
 of their own, not 0x80 for full: Selbina's (36, 97, 90). The PC client
 draws it as that colour times the light, not doubled as the zone's

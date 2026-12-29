@@ -679,9 +679,12 @@ class App:  # pylint: disable=too-many-instance-attributes
         try:
             text, ok = f'game version {ss.identify(folder)}: supported', True
         except ss.Failure:
-            text, ok = ('a game version XI on Anything does not know yet: it '
-                        'needs its metadata first '
-                        '(docs/new-client-version.md)'), False
+            digest = ss.buildinfo.sha256(
+                os.path.join(folder, 'FFXiMain.dll'))
+            text, ok = ('a game version these tools do not know yet. Close '
+                        'this window and open the builder again to get the '
+                        'newest tools. If it still says this, report this '
+                        f'number: {digest[:16]}'), False
         self.post(self.identified, folder, ok, text, ss.server_hints(folder))
 
     def identified(self, folder, ok, text, hints):

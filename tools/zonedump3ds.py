@@ -44,6 +44,7 @@ import argparse
 import concurrent.futures
 import glob
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -147,6 +148,24 @@ def progress(done, total, detail=''):
           flush=True)
 
 
+def open_port(wanted):
+    """The control port for a new copy of the game: wanted, or one the
+    system picks if wanted cannot be listened on. Windows keeps blocks of
+    ports for itself (Hyper-V, WSL), and they differ from PC to PC."""
+    for port in (wanted, 0):
+        with socket.socket() as s:
+            try:
+                s.bind(('127.0.0.1', port))
+                found = s.getsockname()[1]
+            except OSError as e:
+                say(f'port {port} cannot be used ({e})')
+                continue
+        if found != wanted:
+            say(f'using port {found}')
+        return found
+    raise SystemExit('no local port to drive the game with')
+
+
 class Session:
     """Copy k's static server and host64, signed in and in a zone."""
 
@@ -173,7 +192,8 @@ class Session:
             replay.wait_server(self.server, log)
             data = os.path.join(self.dumps, 'data')
             os.makedirs(data, exist_ok=True)
-            opts = SimpleNamespace(control_port=a.control_port + k,
+            port = open_port(a.control_port + k)
+            opts = SimpleNamespace(control_port=port,
                                    client=a.client, game=a.game,
                                    client_args=[x for d in a.dats
                                                 for x in ('--dats', d)])
@@ -373,7 +393,8 @@ def main():
     ap.add_argument('--dumps', default=os.path.join(ROOT, 'build', '3ds',
                                                     'dumps'))
     ap.add_argument('--control-port', type=int, default=54310,
-                    help="the first copy's; the others' follow it")
+                    help="the first copy's; the others' follow it. A free "
+                    'one is used in place of one that is taken')
     ap.add_argument('--windows', type=int, default=1,
                     help='copies of the game at once (default 1)')
     ap.add_argument('--hidden', action='store_true',

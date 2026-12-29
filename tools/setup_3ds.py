@@ -355,20 +355,20 @@ def download(url, dest):
 # libraries, linked into the CIA, and its folder for the card. Their
 # source is https://github.com/hasanzainul10/xi3ds-lsb.
 OFFLINE_URL = ('https://github.com/hasanzainul10/xi-on-3dswitch/'
-               'releases/download/3ds-v0.8.4/')
+               'releases/download/3ds-v0.8.6/')
 OFFLINE_SHA256 = {
     'xiserver-libs.zip': (
-        '7d7aad2e2a7486caba9bd68ed1abc3fd'
-        'bf7a2e62d1b85c459f0bdc104e541738'),
+        '71031e140b586c638136ff2afe75b099'
+        '6ebe0215982aa4428a88d566a3884ed2'),
     'xiserver-card.zip': (
-        'a862213a6bc1177bba84bae3988b5ce1'
-        '75e6969894839cb374581d9d1a81ab62'),
+        'fbdf6333d9483fb9e2ba2a4361f449a3'
+        'b17dcef948cf93c841d7ca97703ee40b'),
     'xiserver-fo-libs.zip': (
-        'fefb9698b28d3e469a1db0240758f648'
-        'cdf55208a7c36ce4c8c9121f708767a8'),
+        '561d3328437bebed5fb93dbf6106dfdc'
+        '6fda0394458b6eef6080d94ccc84c759'),
     'xiserver-fo-card.zip': (
-        '2f558df92a3984a81bdc10f6cfa2f8a6'
-        '3dd828a1fa81e8445628c8a65eba5b37'),
+        '083f4e1c9ccc77f2eea38b446f51ea01'
+        '88befcbbc81be999c0845ff096f046c8'),
 }
 
 

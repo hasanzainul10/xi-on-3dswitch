@@ -15,6 +15,7 @@
 #define XIFO_CONNECT_MS 3000
 
 static const char *g_why = "";
+static char g_hello[256]; /* the last answer to hello */
 
 /* one line of answer into reply; 1 when it came whole */
 static int read_line(struct xi_conn *c, char *reply, size_t n, int wait_ms)
@@ -62,19 +63,29 @@ static int ask(uint32_t ip, const char *request, char *reply, size_t n,
 
 int xifo_hello(uint32_t ip, int wait_ms)
 {
-	char reply[256];
 	long long min = 0;
 
-	if (!ask(ip, "{\"do\":\"hello\"}\n", reply, sizeof(reply), wait_ms))
+	if (!ask(ip, "{\"do\":\"hello\"}\n", g_hello, sizeof(g_hello),
+		 wait_ms)) {
+		g_hello[0] = 0;
 		return 0;
-	if (json_int(reply, "min", &min) && min > XIFO_VERSION) {
+	}
+	if (json_int(g_hello, "min", &min) && min > XIFO_VERSION) {
 		g_why = "a service for a newer app";
 		return -1;
 	}
-	if (json_true(reply, "ok"))
+	if (json_true(g_hello, "ok"))
 		return 1;
 	g_why = "a refusal";
 	return 0;
+}
+
+int xifo_has(const char *feature)
+{
+	char quoted[24];
+
+	snprintf(quoted, sizeof(quoted), "\"%s\"", feature);
+	return strstr(g_hello, quoted) != NULL;
 }
 
 const char *xifo_why(void)

@@ -2242,7 +2242,7 @@ taken, the world runs without it.
   launcher warns.
 
 After a sign-in, the 3DS asks the service for one second. When it
-answers, the profile's menu gains two entries, and the Main Menu gains
+answers, the profile's menu gains its entries, and the Main Menu gains
 a second page, Forever Offline. Other servers never see these.
 
 **At sign-in:**
@@ -2258,6 +2258,16 @@ a second page, Forever Offline. Other servers never see these.
   modes mark a character made with Create character. Below are the
   account's Hardcore characters, their levels, and how long they
   lasted.
+- **GM level**: Left and Right set how many of the server's `!` commands
+  a character may use, from Off to 5. Only the account the launcher
+  plays with may do this, and only for its own characters while they are
+  logged out. A friend's account is refused, so nobody can make
+  themselves a GM on another player's world. Off also ends GM mode and
+  hiding. The row is missing when the kit's own service is too old to
+  know the request.
+
+The offline profiles have the same setting for the save on the card:
+SELECT on the profile, then "GM level" under the character.
 
 **In game**, L and R turn the Main Menu to its Forever Offline page, as
 does its "Forever Offline" button. The page's buttons are Squad, Camp,

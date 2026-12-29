@@ -428,6 +428,11 @@ int net_xifo_up(const struct xi_login *l)
 	return xifo_hello(l->server.ip, 3000);
 }
 
+int net_xifo_has(const char *feature)
+{
+	return xifo_has(feature);
+}
+
 const char *net_xifo_why(void)
 {
 	return xifo_why();

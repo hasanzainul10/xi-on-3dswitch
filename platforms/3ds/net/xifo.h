@@ -22,6 +22,8 @@
  * when it does, 0 when it does not, -1 when it needs a newer app.
  */
 int xifo_hello(uint32_t ip, int wait_ms);
+/* whether the service that last answered hello lists the feature */
+int xifo_has(const char *feature);
 /* which step of the last request failed, for the log */
 const char *xifo_why(void);
 /*

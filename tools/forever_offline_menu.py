@@ -31,6 +31,9 @@ PC"), a character back from a trip goes to that folder at once, and
 each character on a trip leaves a <name>.away.json there, so the other
 PCs know their copy is not the one in play.
 
+GM levels, too, are for the world's own account only, so a friend's
+account on this world cannot give itself the server's commands.
+
 Hosting (friends visiting this world) runs the kit's own Host, here, for
 the world's own account only: the one the launcher plays with. Its
 first setup, a backup and the Windows Firewall rule, stays with the
@@ -55,6 +58,7 @@ VERSION = 1
 # would get wrong: that app then asks to be built again.
 MIN_APP = 1
 MAX_LINE = 4096
+MAX_GM = 5  # the highest level a server command asks for
 KEEP_SECONDS = 20
 WORLD_SECONDS = 60  # how often the open worlds are asked how they are
 WORLDS_SENT = 8  # the open worlds the 3DS lists
@@ -144,9 +148,13 @@ def own_char(kit, conn, accid, req):
     return charid
 
 
+def online(conn, charid):
+    return bool(rows(conn, 'SELECT 1 FROM accounts_sessions '
+                     'WHERE charid = ? LIMIT 1', (charid,)))
+
+
 def signed_out(conn, charid):
-    if rows(conn, 'SELECT 1 FROM accounts_sessions WHERE charid = ? '
-            'LIMIT 1', (charid,)):
+    if online(conn, charid):
         raise Refused('Log this character out first: the world keeps its '
                       'squad while it plays.')
 
@@ -621,10 +629,37 @@ def keep_worlds(kit):
         time.sleep(WORLD_SECONDS)
 
 
-def owner(kit, login):
+def owner(kit, login, what):
     if login.lower() != str(kit.cfg.get('game_user', '')).lower():
-        raise Refused('Only the account the launcher plays with can host '
-                      'this world.')
+        raise Refused(f'Only the launcher\'s own account can {what}.')
+
+
+def do_gm(kit, conn, accid):
+    levels = dict(rows(conn, 'SELECT charid, gmlevel FROM chars '
+                       'WHERE accid = ?', (accid,)))
+    return {'chars': [{'char': charid, 'name': name, 'gm': levels[charid]}
+                      for charid, name in kit.sq.list_characters(conn)
+                      if charid in levels]}
+
+
+def do_gm_set(kit, conn, accid, req):
+    charid = own_char(kit, conn, accid, req)
+    level = req.get('level')
+    if not isinstance(level, int) or not 0 <= level <= MAX_GM:
+        raise Refused(f'A GM level is 0 to {MAX_GM}.')
+    if online(conn, charid):
+        raise Refused('Log this character out first.')
+    cur = conn.cursor()
+    try:
+        cur.execute('UPDATE chars SET gmlevel = ? WHERE charid = ?',
+                    (level, charid))
+        if not level:
+            # hidden, it could not use the command that shows it again
+            cur.execute('UPDATE char_flags SET gmModeEnabled = 0, '
+                        'gmHiddenEnabled = 0 WHERE charid = ?', (charid,))
+    finally:
+        cur.close()
+    return do_gm(kit, conn, accid)
 
 
 def short_for(kit, long_code):
@@ -770,7 +805,8 @@ def answer(kit, req):
     if what == 'hello':
         return {'v': VERSION, 'min': MIN_APP,
                 'name': 'XI Forever Offline',
-                'features': ['squad', 'hardcore', 'visit', 'host']}
+                'features': ['squad', 'hardcore', 'visit', 'host',
+                             'gm']}
     conn = kit.connect()
     try:
         accid, login = account(kit, conn, req)
@@ -783,7 +819,7 @@ def answer(kit, req):
         if what == 'visits':
             return do_visits(kit, conn, accid)
         if what.startswith('host_'):
-            owner(kit, login)
+            owner(kit, login, 'host this world')
             if what == 'host_on':
                 return host_on(kit, conn)
             if what == 'host_off':
@@ -791,6 +827,11 @@ def answer(kit, req):
             if what == 'host_kick':
                 return host_kick(kit, conn, req)
             return host_status(kit, conn)
+        if what in ('gm', 'gm_set'):
+            owner(kit, login, 'set GM levels')
+            if what == 'gm_set':
+                return do_gm_set(kit, conn, accid, req)
+            return do_gm(kit, conn, accid)
         if what in VISIT:
             return do_visit(kit, conn, accid, what, req)
         charid = own_char(kit, conn, accid, req)

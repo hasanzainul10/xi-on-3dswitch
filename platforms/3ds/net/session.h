@@ -82,6 +82,8 @@ int net_signin(struct xi_login *l, const struct net_profile *p, int k,
  * sign-in: as xifo_ask.
  */
 int net_xifo_up(const struct xi_login *l);
+/* whether that service has the feature its hello names */
+int net_xifo_has(const char *feature);
 /* why the last check or request found no service */
 const char *net_xifo_why(void);
 /*

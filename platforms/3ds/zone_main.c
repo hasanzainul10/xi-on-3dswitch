@@ -30539,6 +30539,7 @@ enum {
 	TITLE_HARDCORE,
 	TITLE_VISIT,
 	TITLE_SERVER, /* the offline server's settings */
+	TITLE_GM,
 	TITLE_UPDATE,
 };
 static int g_title_page, g_title_at, g_title_top;
@@ -30557,14 +30558,19 @@ static int g_title_deleting; /* the characters page deletes on A */
 static int g_title_doomed = -1; /* the character A asked to delete, again */
 
 /*
- * The last three only on XI: Forever Offline (g_xifo). A visit's profile
- * (g_xifo_away) has Come home in Squad's place instead.
+ * From Squad on only on XI: Forever Offline (g_xifo), and GM level only
+ * when its service has it (g_xifo_gm). A visit's profile (g_xifo_away)
+ * has Come home in Squad's place instead.
  */
 static const char *const g_title_menu[] = {
 	"Characters", "Create character",   "Delete a character",
 	"Squad",      "Hardcore character", "Visit a world",
+	"GM level",
 };
 #define MENU_HOME 3
+#define MENU_GM 6
+static int g_xifo_gm;
+#define GM_MOST 5 /* the highest a server command asks for */
 static int g_home_force; /* Come home asked again without held things */
 
 /* the character being made, as the game first offers it */
@@ -30693,7 +30699,7 @@ static int type_name(char *out, size_t size)
 static char g_xreply[4096];
 
 struct xchar {
-	int id, mode, pending;
+	int id, mode, pending, gm;
 	char name[16];
 };
 static struct xchar g_xchars[16];
@@ -31098,7 +31104,7 @@ static void sv_write(void)
 #define SV_CHARS 8
 #define SV_ALL_JOBS 0x7ffffe
 struct sv_char {
-	int id, job, level, jobs;
+	int id, job, level, jobs, gm;
 	long gil;
 	char name[16];
 };
@@ -31121,6 +31127,7 @@ enum {
 	SV_GIL,
 	SV_LEVEL,
 	SV_JOBS,
+	SV_GM,
 	SV_ITEM,
 	SV_AH,
 	SV_COPY_FROM,
@@ -31145,7 +31152,7 @@ static int sv_got(void *user, int n, char **v, char **names)
 	struct sv_char *c;
 
 	(void)names;
-	if (n < 6 || g_sv_nchars >= SV_CHARS)
+	if (n < 7 || g_sv_nchars >= SV_CHARS)
 		return 0;
 	c = &g_svc[g_sv_nchars++];
 	c->id = atoi(v[0] ? v[0] : "0");
@@ -31154,6 +31161,7 @@ static int sv_got(void *user, int n, char **v, char **names)
 	c->job = atoi(v[3] ? v[3] : "0");
 	c->level = atoi(v[4] ? v[4] : "0");
 	c->jobs = atoi(v[5] ? v[5] : "0");
+	c->gm = atoi(v[6] ? v[6] : "0");
 	return 0;
 }
 
@@ -31178,7 +31186,7 @@ static void sql_add(char *q, size_t n, const char *fmt, ...)
 
 static void sv_db_read(void)
 {
-	char q[400] = "";
+	char q[500] = "";
 
 	g_sv_nchars = g_sv_ah = g_sv_ah_ask = 0;
 	sql_add(q, sizeof(q), "SELECT c.charid, c.charname, ");
@@ -31187,7 +31195,7 @@ static void sv_db_read(void)
 		"i WHERE i.charid = c.charid AND i.location = 0 ");
 	sql_add(q, sizeof(q), "AND i.itemId = 65535), 0), s.mjob, s.mlvl, ");
 	sql_add(q, sizeof(q), "(SELECT unlocked FROM char_jobs j ");
-	sql_add(q, sizeof(q), "WHERE j.charid = c.charid) ");
+	sql_add(q, sizeof(q), "WHERE j.charid = c.charid), c.gmlevel ");
 	sql_add(q, sizeof(q), "FROM chars c JOIN char_stats s ");
 	sql_add(q, sizeof(q), "ON s.charid = c.charid ORDER BY c.charid ");
 	sql_add(q, sizeof(q), "LIMIT 8");
@@ -31258,6 +31266,47 @@ static void sv_jobs_set(struct sv_char *c)
 		c->jobs = SV_ALL_JOBS;
 }
 
+/*
+ * The commands the character may use. At 0 its GM flags go too: hidden,
+ * it could not use the command that shows it again.
+ */
+static void sv_gm_set(struct sv_char *c, int level)
+{
+	char q[200] = "";
+
+	sql_add(q, sizeof(q), "UPDATE chars SET gmlevel = %d ", level);
+	sql_add(q, sizeof(q), "WHERE charid = %d", c->id);
+	if (!level)
+		sql_add(q, sizeof(q),
+			"; UPDATE char_flags SET gmModeEnabled = 0, "
+			"gmHiddenEnabled = 0 WHERE charid = %d",
+			c->id);
+	if (local_sql(q, NULL, NULL))
+		c->gm = level;
+}
+
+static void gm_right(struct row *r, int level)
+{
+	if (level)
+		snprintf(r->right, sizeof(r->right), "%d", level);
+	else
+		snprintf(r->right, sizeof(r->right), "Off");
+	r->colour = level ? UI_GOLD : UI_WHITE;
+}
+
+static void gm_row(int k, struct row *r)
+{
+	snprintf(r->left, sizeof(r->left), "%s", g_xchars[k].name);
+	gm_right(r, g_xchars[k].gm);
+}
+
+/* one step of a GM level, kept from 0 to GM_MOST */
+static int gm_step(int level, int dir)
+{
+	level += dir;
+	return level < 0 ? 0 : level > GM_MOST ? GM_MOST : level;
+}
+
 /* one stack of the item in the first free inventory slot */
 static int sv_item_give(const struct sv_char *c, int item)
 {
@@ -31316,6 +31365,10 @@ static void sv_db_row(int k, struct row *r)
 			 (c->jobs & SV_ALL_JOBS) == SV_ALL_JOBS ?
 				 "all unlocked" :
 				 "A: unlock all");
+		break;
+	case SV_GM:
+		snprintf(r->left, sizeof(r->left), "  GM level");
+		gm_right(r, c->gm);
 		break;
 	case SV_ITEM:
 		snprintf(r->left, sizeof(r->left), "  Give item");
@@ -31604,7 +31657,7 @@ static void title_row(int k, struct row *r)
 {
 	static const row_of xifo_rows[] = {
 		xchar_row,    squad_row, mate_row,   new_mate_row,
-		hardcore_row, visit_row, server_row,
+		hardcore_row, visit_row, server_row, gm_row,
 	};
 
 	if (g_title_page == TITLE_UPDATE) {
@@ -31664,12 +31717,13 @@ static int title_rows(void)
 	case TITLE_CHARS:
 		return g_login.ncharacters;
 	case TITLE_MENU:
-		return g_xifo	   ? (int)ARRAY_SIZE(g_title_menu) :
+		return g_xifo	   ? MENU_GM + g_xifo_gm :
 		       g_xifo_away ? MENU_HOME + 1 :
 				     3;
 	case TITLE_CREATE:
 		return NEW_GO + 1;
 	case TITLE_XCHARS:
+	case TITLE_GM:
 		return g_nxchars;
 	case TITLE_SQUAD:
 		return g_nmates + (g_nmates < g_mates_most);
@@ -31738,6 +31792,7 @@ static int title_char(int *race, u16 look[9])
 		look[0] = (u16)(g_new.face * 2 + g_new.hair);
 		return 1;
 	case TITLE_XCHARS:
+	case TITLE_GM:
 		return g_title_at < g_nxchars &&
 		       login_look((u32)g_xchars[g_title_at].id, race, look);
 	case TITLE_SQUAD:
@@ -31992,6 +32047,7 @@ static void page_card(struct top_card *c, const char *title)
 		"A character with harder rules.",
 		"Play in another Forever Offline world.",
 		"This 3DS's offline server and save.",
+		"Unlocks the server's ! commands.",
 		"Keep the app and its offline card new.",
 	};
 
@@ -32134,6 +32190,7 @@ static void title_draw(const char *doing)
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  A: choose  B: back",
 		"Left/Right: change  Y: defaults  B: back",
+		"Left/Right: change  B: back",
 		"Left/Right: change  A: choose  B: back",
 	};
 	static const char *const titles[] = {
@@ -32148,6 +32205,7 @@ static void title_draw(const char *doing)
 		"Hardcore character",
 		"Visit a world",
 		"Offline server",
+		"GM level",
 		"Updates",
 	};
 	const char *title = titles[g_title_page], *hint = keys[g_title_page];
@@ -32370,6 +32428,7 @@ static int profile_sign_in(struct net_profile *p, int which, char *err,
 	g_xifo_old = g_xifo < 0;
 	if (g_xifo_old)
 		g_xifo = 0;
+	g_xifo_gm = g_xifo && net_xifo_has("gm");
 	g_xifo_away = !g_xifo && p->home[0];
 	if (g_xifo)
 		log_line("Forever Offline's service answers\n");
@@ -33132,12 +33191,13 @@ static int xifo(const char *doing, const char *fields)
 	return 0;
 }
 
-static int xifo_chars(void)
+/* a request answered with the account's characters */
+static int xifo_chars_ask(const char *doing, const char *fields)
 {
 	const char *at = NULL;
 	char o[256];
 
-	if (!xifo("Reading the characters...", "\"do\":\"chars\""))
+	if (!xifo(doing, fields))
 		return 0;
 	g_nxchars = 0;
 	while (g_nxchars < (int)ARRAY_SIZE(g_xchars) &&
@@ -33150,9 +33210,16 @@ static int xifo_chars(void)
 		if (c->mode < 0 || c->mode > 4)
 			c->mode = 0;
 		c->pending = json_true(o, "pending");
+		c->gm = jint(o, "gm");
 		json_str(o, "name", c->name, sizeof(c->name));
 	}
 	return 1;
+}
+
+static int xifo_chars(void)
+{
+	return xifo_chars_ask("Reading the characters...",
+			      "\"do\":\"chars\"");
 }
 
 static u32 job_bits(const char *j, const char *key)
@@ -33280,6 +33347,32 @@ static void title_xchars(u32 down)
 		said_good("%s is in the world: changes wait until it logs out.",
 			  g_xchars[g_xchar].name);
 	title_go(TITLE_SQUAD, 0);
+}
+
+static void title_gm(u32 down)
+{
+	int dir = down & KEY_DLEFT ? -1 : down & KEY_DRIGHT ? 1 : 0;
+	const struct xchar *c = &g_xchars[g_title_at];
+	char f[80];
+	int level;
+
+	if (down & KEY_B) {
+		g_title_said[0] = 0;
+		title_go(TITLE_MENU, MENU_GM);
+		return;
+	}
+	if (!dir || g_title_at >= g_nxchars)
+		return;
+	level = gm_step(c->gm, dir);
+	if (level == c->gm)
+		return;
+	snprintf(f, sizeof(f), "\"do\":\"gm_set\",\"char\":%d,\"level\":%d",
+		 c->id, level);
+	if (!xifo_chars_ask("Saving...", f))
+		return;
+	if (g_title_at >= g_nxchars)
+		g_title_at = 0;
+	said_good("Saved on the PC.");
 }
 
 static void title_squad(u32 down)
@@ -34063,6 +34156,8 @@ static void title_server_db(u32 down, int row)
 						    c->level, dir)]);
 	} else if (row == SV_JOBS && down & KEY_A) {
 		sv_jobs_set(c);
+	} else if (row == SV_GM && dir) {
+		sv_gm_set(c, gm_step(c->gm, dir));
 	} else if (row == SV_ITEM && dir) {
 		g_sv_item = (g_sv_item + (int)ARRAY_SIZE(g_sv_items) + dir) %
 			    (int)ARRAY_SIZE(g_sv_items);
@@ -34145,6 +34240,9 @@ static void title_xifo(u32 down)
 	case TITLE_SERVER:
 		title_server(down);
 		break;
+	case TITLE_GM:
+		title_gm(down);
+		break;
 	default:
 		title_hardcore(down);
 		break;
@@ -34185,6 +34283,12 @@ static void title_menu(u32 down)
 	if (g_title_at == 5) {
 		if (xifo_chars() && visit_read())
 			title_go(TITLE_VISIT, 0);
+		return;
+	}
+	if (g_title_at == MENU_GM) {
+		if (xifo_chars_ask("Reading the characters...",
+				   "\"do\":\"gm\""))
+			title_go(TITLE_GM, 0);
 		return;
 	}
 	g_title_deleting = g_title_at == 2;

@@ -10,6 +10,7 @@ no Wine, Rosetta or Proton in between.
 > **This is not a new or rewritten game client.** Some recent projects rebuild FINAL FANTASY XI's
 > client from scratch, often with AI, and imitate how the game looks and plays. XI on Anything is
 > Square Enix's own client: the exact code from your install, translated to run on new hardware.
+> The one exception here is the [3DS version](#new-nintendo-3ds), a client written for that console.
 
 You bring your own copy of the game. The launcher turns it into a version built for your machine,
 right on your machine, then keeps it up to date. Nothing from Square Enix is ever stored or shared
@@ -28,10 +29,51 @@ curl -fsSL https://raw.githubusercontent.com/rubymatrix/xi-on-anything/main/inst
 ```
 
 That installs the [launcher](docs/install.md#the-launcher-players), which does the rest. You don't
-need to build anything in this repo to play. On other devices, find yours under
-[Platforms](#platforms) below.
+need to build anything in this repo to play.
+
+**New Nintendo 3DS:** see [the 3DS section](#new-nintendo-3ds) below.
+
+On other devices, find yours under [Platforms](#platforms) below.
 
 Questions or stuck? [Join the Discord](https://discord.gg/4vUKPgyvEp).
+
+## New Nintendo 3DS
+
+This fork adds a version for the **New 3DS, New 3DS XL and New 2DS XL** with custom firmware. The
+older 3DS and 2DS do not have enough memory. It is **for testing**: expect bugs, and keep copies of
+your saves.
+
+The game's own code runs far [too slowly on this console](docs/platforms/3ds.md#measured-on-a-new-3ds),
+so this is a separate client written for it. It draws the game's own areas, characters and menu
+art, made on your PC from your own install. The [graphics options](#graphics-options) and addons
+below are not part of it.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/3ds/field.png" alt="San d'Oria on the 3DS, and a target picked"></td>
+    <td width="50%"><img src="docs/images/3ds/crossbar.png" alt="The cross hotbar on the 3DS, with ZL and with R"></td>
+  </tr>
+</table>
+
+There are four ways to play:
+
+| | Where the world runs | While you play |
+| --- | --- | --- |
+| [Regular online](docs/platforms/3ds-manual.md#regular-online) | A private server, such as CatsEyeXI, or your own | Wi-Fi and an account there |
+| [XI: Forever Offline with your PC](docs/platforms/3ds-manual.md#xi-forever-offline-online-with-your-pc) | Your PC | The PC on, same Wi-Fi |
+| [XI: Forever Offline on the 3DS](docs/platforms/3ds-manual.md#xi-forever-offline-on-the-3ds) | The 3DS itself | No PC or Wi-Fi |
+| [LandSandBoat on the 3DS](docs/platforms/3ds-manual.md#landsandboat-on-the-3ds) | The 3DS itself | No PC or Wi-Fi |
+
+**To install:** download `XI3DS-Builder.exe` from the newest 3DS release on the
+[releases page](https://github.com/hasanzainul10/xi-on-3dswitch/releases) and run it on a Windows PC
+that has your game. It makes the data and puts it on the SD card with the app. Then install the `.cia`
+on the 3DS with FBI.
+
+**To update:** the app can [update itself over Wi-Fi](docs/platforms/3ds-manual.md#from-the-app).
+Open **Updates** on the Sign in page and set **Builds** to **Testing**.
+
+The [player's manual](docs/platforms/3ds-manual.md) covers installing, signing in, controls,
+settings and updating, with pictures.
 
 ## Platforms
 
@@ -53,8 +95,8 @@ Find your device, then follow its guide. Each guide goes from nothing to the tit
 
 Every device needs two things: your own copy of the game (a `FINAL FANTASY XI` folder from a
 [supported version](docs/new-client-version.md#supported-builds), with `FFXiMain.dll` and `ROM` in
-it), and a [LandSandBoat](https://github.com/LandSandBoat/server) server to play on. What all
-platforms share is in [docs/platforms](docs/platforms/README.md).
+it), and a [LandSandBoat](https://github.com/LandSandBoat/server) server to play on. The 3DS can
+also run the server itself. What all platforms share is in [docs/platforms](docs/platforms/README.md).
 
 ## Graphics options
 
@@ -140,13 +182,14 @@ code, or a server launcher's token. Start with [Building](docs/building.md) and 
 | Guide | What's in it |
 | --- | --- |
 | [Platform guides](docs/platforms/README.md) | Step by step setup for every device |
+| [3DS player's manual](docs/platforms/3ds-manual.md) | Installing, playing online and offline, controls, settings and updating on the New 3DS |
 | [Installing](docs/install.md) | The launcher, and the one-line install from source |
 | [Building](docs/building.md) | Building it yourself on Mac, Linux and Windows |
 | [Running `host64`](docs/running.md) | Sign-in screen, command-line options, custom server files, environment variables |
 | [Options catalog](docs/options.md) | Every setting, in game and out |
 | [Addons](docs/addons.md) | Ashita and Windower addons |
 | [Game versions](docs/new-client-version.md) | Which versions of the game work, and adding a new one |
-| [iPhone and iPad](docs/platforms/ios-dev.md), [Web](docs/web.md), [Xbox](platforms/xbox/README.md), [Android](docs/platforms/android-dev.md), [Switch](docs/platforms/switch-dev.md) | Developer notes for each port |
+| [iPhone and iPad](docs/platforms/ios-dev.md), [Web](docs/web.md), [Xbox](platforms/xbox/README.md), [Android](docs/platforms/android-dev.md), [Switch](docs/platforms/switch-dev.md), [3DS](docs/platforms/3ds.md) | Developer notes for each port |
 | [Replay scenes](tools/replay/README.md) | Recorded scenes for performance testing |
 | [Repository layout](docs/layout.md) | What lives where |
 | [Code style](docs/style.md) | C and Python standards, comments, `tools/lint.py` |
@@ -172,6 +215,7 @@ In short: this repo holds our tools, never the game. The game stays yours, on yo
 In short: our code is MIT; the game and anything built from it is not ours to license.
 
 MIT (`LICENSE`), for this repo's own code. `third_party/` keeps its own licenses (stb: MIT or
-public domain; SDL3 and nanosvg: zlib; Mbed TLS: Apache-2.0). The license does not cover FINAL FANTASY XI:
+public domain; SDL3 and nanosvg: zlib; Mbed TLS: Apache-2.0). The 3DS downloads with an offline
+server in them are GPL-3.0, like the server. The license does not cover FINAL FANTASY XI:
 no game files or code derived from them are in this repo, and what the tools produce from your
 install (`generated/`, `build/`) is derived from Square Enix's work, for your own use only.

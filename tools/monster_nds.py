@@ -83,6 +83,15 @@ TRUST_PLAIN = {3107}
 EYE_WIPE = 7
 CHIBI = {956: (3.8, 0.7, 0.25)}
 
+# A model of no race and no person's shape gets no drawn eyes, unless its
+# head has eyelids: a chest or a Cardian has none. FACES are the people
+# this misses. FACELESS are the ones it takes for people: automatons, a
+# bow, wings, lanterns, and slimes, whose own eyes are large enough.
+FACES = {61, 72, 119, 132, 523, 779, 976, 1308, 1423, 2741, 2832, 2933,
+         3104, 3180}
+FACELESS = {264, 265, 995, 998, 1206, 1274, 1538, 2346, 2431, 2438, 2439,
+            2451, 2454, 2469, 2799, 3029, 3030, 3094, 3144, 3145, 3587}
+
 SIZE = npcpack_nds.SIZE
 # the motions, and how many frames each is cut into
 MOTIONS = (('idl', 4), ('wlk', 8), ('run', 8), ('btl', 4), ('at0', 6),
@@ -267,11 +276,11 @@ class Model(sprite_nds.Character):
         self.lift = plain - self.corners(0, 0.0)[0][..., 1].max()
         return True
 
-    def find_eyes(self):
+    def find_eyes(self, search=True):
         """Its own eyes: on the eyelids' bones where the head has a
-        mirrored pair of them, else searched for on the head's triangles
-        as tools/eyes_nds.py does for a race's face. Kept as they were
-        when neither finds them.
+        mirrored pair of them, else, with search, looked for on the
+        head's triangles as tools/eyes_nds.py does for a race's face.
+        Kept as they were when neither finds them.
         """
         if self.head is None:
             return
@@ -285,7 +294,7 @@ class Model(sprite_nds.Character):
                       pos[self.ba == b, 1].mean() < top)]
         # a face with its eyes' band given has no eyelid bones to trust
         found = None if self.eye_band else self.lids(under)
-        if found is None:
+        if found is None and (search or self.eye_band):
             face = copy.copy(self)
             eyes_nds.keep_only(face, np.isin(self.ba, under).reshape(-1, 3)
                                .all(axis=1))
@@ -398,6 +407,17 @@ def fit(reach, scale, width):
     return scale, round(1 + reach[0] * scale + spare / 2)
 
 
+def hover_rows(images, feet, size):
+    """How many rows nearer its feet a small floating model's pictures
+    are to be shown. size_for draws it larger, and the air under it with
+    it, so a doll hung over a moogle; the air is to stay the game's. The
+    lowest picture counts, so that none sinks into the ground.
+    """
+    rows = [np.nonzero((img[..., 3] == 255).any(axis=1))[0] for img in images]
+    air = min((feet - 1 - int(r[-1]) for r in rows if len(r)), default=0)
+    return round(max(air, 0) * (1.0 - 1.0 / max(size, 1.0)))
+
+
 def draw(job):
     """A model's file bytes, its scale, and why it has none."""
     game, image, model, npc = job
@@ -468,12 +488,14 @@ def drawn_model(game, image, data, npc=False, model=None):
     own = sprite_nds.features_of('models', model)
     if own:
         ch.take_features(own)
-    if ch.head is None and npc:
+    shaped = ch.head is not None
+    if not shaped and npc:
         ch.find_head()
         if model in CHIBI and ch.head is not None and not ch.scales:
             ch.scales = {ch.head: CHIBI[model][0]}
             ch.size = CHIBI[model][1]
-    ch.find_eyes()
+    if model not in FACELESS:
+        ch.find_eyes(shaped or model in FACES)
     if model in CHIBI and ch.eyes is not None:
         ch.eyes[:, 2] *= CHIBI[model][2]
     if ch.size is None:
@@ -523,7 +545,8 @@ def drawn_model(game, image, data, npc=False, model=None):
         pal[i] = r | g << 5 | b << 10
     # the byte after the feet: 1 for a WIDE canvas
     out = b'XNS3' + struct.pack('<4B16H', len(heads),
-                                max(1, round(args.scale)), feet,
+                                max(1, round(args.scale)),
+                                feet - hover_rows(drawn, feet, ch.size),
                                 int(width == WIDE), *pal)
     for name, count, ms in heads:
         out += struct.pack('<4sBxH', name.encode(), count, ms)

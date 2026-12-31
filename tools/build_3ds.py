@@ -12,6 +12,8 @@ go to your own console only, never anywhere else.
   py -3.12 tools/build_3ds.py cia [offline]  build/3ds/xizone.cia, with
                                              the offline server if asked
   py -3.12 tools/build_3ds.py cia offline-fo build/3ds/xizone_offline_fo.cia
+  py -3.12 tools/build_3ds.py cia offline-fo178
+                                     build/3ds/xizone_offline_fo178.cia
   py -3.12 tools/build_3ds.py net            build/3ds/xinet.3dsx
   py -3.12 tools/build_3ds.py net-test       build/3ds/xinet_test.exe
   py -3.12 tools/build_3ds.py deploy <ip>    send it over 3dslink
@@ -32,6 +34,9 @@ offline-fo links the XI: Forever Offline server instead, from
 build/3ds/xilocal-fo (export_xilocal.py of the xi3ds-lsb fork's
 3ds/fo-lite branch). It is a title of its own, with its card folder
 sdmc:/3ds/xiserver-fo, and its offline profile plays the xifo data set.
+offline-fo178 is the same title in the New 3DS's 178 MB mode, with a
+larger heap. It is a test title with an ID of its own. The console reads
+files more slowly in that mode.
 
 The .cia needs makerom and bannertool, taken from XI_MAKEROM and
 XI_BANNERTOOL, or downloaded once into build/3ds/tools.
@@ -207,18 +212,26 @@ def build_id():
 
 
 # what an offline-fo build changes: the server it links, its card folder,
-# the offline profile and the title
+# the offline profile and the title. Its server is built for size, and the
+# heap takes what that saves. Heap, linear heap and the 25 MB program must
+# fit in the 124 MB a New 3DS app gets, or the app stops at its start.
 FO = {'lib': 'xilocal-fo', 'name': 'xizone_offline_fo',
       'flags': ['-DLOCAL_DIR="sdmc:/3ds/xiserver-fo"',
                 '-DLOCAL_SERVER="local-fo"',
                 '-DLOCAL_LABEL="Forever Offline (this 3DS)"',
-                '-DLOCAL_SET="xifo"',
-                '-DLOCAL_HEAP_MB=69u', '-DLOCAL_LINEAR_MB=25u',
+                '-DLOCAL_SET="xifo"', '-DLOCAL_FO',
+                '-DLOCAL_HEAP_MB=74u', '-DLOCAL_LINEAR_MB=25u',
                 '-DGEO_RESERVE_MB=4u', '-DKIND_FLOOR_MB=6u'],
-      'title': 'XI on Anything FO', 'id': '0xF3DB2',
+      'title': 'XI on Anything FO', 'id': '0xF3DB2', 'mode': '124MB',
       'other': ['-DOTHER_SERVER="local"', '-DOTHER_ID=0xF3DB1u',
                 '-DOTHER_PLAY="Play LSB offline"',
                 '-DOTHER_APP="XI on Anything"']}
+
+# the FO title in the 178 MB mode: 52 of its 54 MB more go to the heap
+FO178 = dict(FO, name='xizone_offline_fo178', title='XI on Anything FO 178',
+             id='0xF3DB3', mode='178MB',
+             flags=[f.replace('=74u', '=126u') for f in FO['flags']])
+FO_TITLES = {'fo': FO, 'fo178': FO178}
 
 # the other offline title, which each offline build can start: its offline
 # profile's server name, its title and the names it is shown by
@@ -233,15 +246,16 @@ def zone(pack=None, chars=None, char=None, offline=False):
     pack (if given) is from tools/zone3ds.py, chars (if given) from
     tools/chars3ds.py, char (if given, an animated character) from
     tools/char3ds.py. Returns the ELF and the RomFS folder, for cia().
-    offline links the offline server, with the heap it needs; 'fo' links
-    the XI: Forever Offline one.
+    offline links the offline server, with the heap it needs; 'fo' and
+    'fo178' link the XI: Forever Offline one.
     """
+    fo = FO_TITLES.get(offline)
     cc = ARM + 'gcc'
     lib, inc = net_tls()
     flags = ARCH + ['-O2', '-g', '-Wall'] + OWN + (
-        FO['flags'] if offline == 'fo' else [])
+        fo['flags'] if fo else [])
     main_flags = flags + (['-DXI_LOCAL_SERVER'] +
-                          (FO['other'] if offline == 'fo' else LSB_OTHER)
+                          (fo['other'] if fo else LSB_OTHER)
                           if offline else [])
     net_flags = flags + inc + [f.replace('"', '') for f in TLS_3DS]
     quirc_flags = ARCH + ['-O2', '-g'] + OWN
@@ -288,17 +302,17 @@ def zone(pack=None, chars=None, char=None, offline=False):
                          'version_db.c')] +
                        [('third_party/qrcodegen/qrcodegen.c', quirc_flags)] +
                        [(s, net_flags) for s in NET + NET_3DS],
-                       os.path.join(OUT, 'obj-zone-offline-fo'
-                                    if offline == 'fo' else
+                       os.path.join(OUT, 'obj-zone-offline-' + offline
+                                    if fo else
                                     'obj-zone-offline' if offline
                                     else 'obj-zone'))
-    name = (FO['name'] if offline == 'fo' else
+    name = (fo['name'] if fo else
             'xizone_offline' if offline else 'xizone')
     elf = os.path.join(OUT, name + '.elf')
     # the offline server is C++: g++ brings its runtime
     link = ARM + ('g++' if offline else 'gcc')
     run([link, '-specs=3dsx.specs', '-g'] + ARCH + objs +
-        (local_link(FO['lib'] if offline == 'fo' else 'xilocal')
+        (local_link(fo['lib'] if fo else 'xilocal')
          if offline else []) +
         [lib, '-L' + os.path.join(CTRU, 'lib'), '-lcitro2d', '-lcitro3d',
          '-lctru', '-lm', '-o', elf])
@@ -320,9 +334,9 @@ def zone(pack=None, chars=None, char=None, offline=False):
         shutil.copy(char, os.path.join(romfs, 'char.xc3'))
     smdh = os.path.join(OUT, name + '.smdh')
     run([os.path.join(TOOLS, 'smdhtool'), '--create',
-         FO['title'] if offline == 'fo' else 'XI on Anything',
+         fo['title'] if fo else 'XI on Anything',
          'Build ' + commit, 'xi-on-anything',
-         ICON_FO if offline == 'fo' else ICON, smdh])
+         ICON_FO if fo else ICON, smdh])
     out = os.path.join(OUT, name + '.3dsx')
     run([os.path.join(TOOLS, '3dsxtool'), elf, out, '--smdh=' + smdh,
          '--romfs=' + romfs])
@@ -380,9 +394,10 @@ def cia(offline=False):
     It is the .3dsx's ELF and RomFS, with more memory on a New 3DS
     (platforms/3ds/xizone.rsf). offline links the offline server into the
     same title; 'fo' makes build/3ds/xizone_offline_fo.cia, a title of
-    its own with the XI: Forever Offline server."""
+    its own with the XI: Forever Offline server, and 'fo178' its 178 MB
+    test title."""
     elf, romfs, commit = zone(offline=offline)
-    fo = offline == 'fo'
+    fo = FO_TITLES.get(offline)
     rsf = os.path.join(ROOT, 'platforms', '3ds', 'xizone.rsf')
     makerom = fetch_tool('XI_MAKEROM', MAKEROM)
     bannertool = fetch_tool('XI_BANNERTOOL', BANNERTOOL)
@@ -392,12 +407,13 @@ def cia(offline=False):
     icn = os.path.join(OUT, 'xizone.icn')
     run([bannertool, 'makebanner', '-i', BANNER, '-a', wav, '-o', bnr])
     run([bannertool, 'makesmdh', '-s',
-         FO['title'] if fo else 'XI on Anything',
+         fo['title'] if fo else 'XI on Anything',
          '-l', 'FINAL FANTASY XI for the New 3DS. Build ' + commit,
          '-p', 'xi-on-anything', '-i', ICON_FO if fo else ICON, '-o', icn])
-    out = os.path.join(OUT, FO['name'] + '.cia' if fo else 'xizone.cia')
+    out = os.path.join(OUT, fo['name'] + '.cia' if fo else 'xizone.cia')
     run([makerom, '-f', 'cia', '-o', out, '-target', 't', '-elf', elf,
-         '-rsf', rsf, '-DAPP_UNIQUE_ID=' + (FO['id'] if fo else '0xF3DB1'),
+         '-rsf', rsf, '-DAPP_UNIQUE_ID=' + (fo['id'] if fo else '0xF3DB1'),
+         '-DAPP_MODE_EXT=' + (fo['mode'] if fo else '124MB'),
          '-icon', icn, '-banner', bnr, '-DAPP_ROMFS=' + romfs])
     print(f'built {out}')
 
@@ -511,7 +527,8 @@ def main():
         zone(*sys.argv[2:5])
     elif what == 'cia':
         arg = sys.argv[2:3]
-        cia(offline='fo' if arg == ['offline-fo'] else arg == ['offline'])
+        cia(offline={'offline-fo': 'fo', 'offline-fo178': 'fo178'}.get(
+            arg[0] if arg else '', arg == ['offline']))
     elif what == 'net':
         net()
     elif what == 'net-test':

@@ -1,6 +1,7 @@
 # The .cia's title, memory and permissions, for makerom
 # (tools/build_3ds.py cia). Adapted from Steveice10's buildtools template
-# (MIT). APP_ROMFS and APP_UNIQUE_ID are given on makerom's command line.
+# (MIT). APP_ROMFS, APP_UNIQUE_ID and APP_MODE_EXT are given on makerom's
+# command line.
 BasicInfo:
   Title                   : "XI on Anything"
   ProductCode             : "CTR-H-XIOA"
@@ -32,7 +33,7 @@ AccessControlInfo:
 
   # The viewer asks for 20 MB of heap and 40 MB of linear memory, and
   # its code is about 12 MB. 80 MB holds that on an Old 3DS's layout;
-  # a New 3DS gets 124 MB.
+  # a New 3DS gets 124 MB, or 178 MB for the FO test title.
   MemoryType                    : Application
   SystemMode                    : 80MB
   IdealProcessor                : 0
@@ -50,7 +51,7 @@ AccessControlInfo:
   RunnableOnSleep               : false
   SpecialMemoryArrange          : true
 
-  SystemModeExt                 : 124MB
+  SystemModeExt                 : $(APP_MODE_EXT)
   CpuSpeed                      : 804MHz
   EnableL2Cache                 : true
   CanAccessCore2                : true

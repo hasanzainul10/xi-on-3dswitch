@@ -31595,8 +31595,11 @@ static int g_nmates, g_mates_most, g_mate_level_top, g_squad_online;
 static u32 g_jobs_open; /* a bit for each job the character's mates may take */
 static int g_mate_doomed = -1; /* the row A asked to do for good, again */
 
-static const char *const g_hc_modes[] = { "", "Iron", "Steel", "Silver",
-					  "Randomized" };
+/* by the server's [HC]Mode: 5 is not a mode, 6 is Era */
+static const char *const g_hc_modes[] = { "",	    "Iron",	  "Steel",
+					  "Silver", "Randomized", "",
+					  "Era" };
+#define HC_ERA 6
 
 enum {
 	MATE_MJOB,
@@ -31814,13 +31817,17 @@ static void hardcore_row(int k, struct row *r)
 			 g_hc_name[0] ? g_hc_name : "(A: type it)");
 		return;
 	case HC_PERMA:
-		snprintf(r->left, sizeof(r->left), "Falls for good");
+		/* Era's second build is Era+: 2x what you earn by doing */
+		snprintf(r->left, sizeof(r->left), "%s",
+			 g_hc_mode == HC_ERA ? "Era+ (2x rates)" :
+					       "Falls for good");
 		snprintf(r->right, sizeof(r->right), "%s",
-			 g_hc_mode == 3 ? "Yes" :
-			 g_hc_mode != 4 ? "No" :
-			 g_hc_perma	? "Yes" :
-					  "No");
-		r->colour = g_hc_mode == 4 ? UI_WHITE : UI_GREY;
+			 g_hc_mode == 3			       ? "Yes" :
+			 g_hc_mode != 4 && g_hc_mode != HC_ERA ? "No" :
+			 g_hc_perma			       ? "Yes" :
+								 "No");
+		r->colour = g_hc_mode == 4 || g_hc_mode == HC_ERA ? UI_WHITE :
+								    UI_GREY;
 		return;
 	case HC_GO:
 		snprintf(r->left, sizeof(r->left), "%s",
@@ -31923,9 +31930,26 @@ static const struct sv_setting g_sv[] = {
 	  { "1", "0" } },
 	/* the client's own: it keeps no server key */
 	{ "Match dialogue lines", { NULL }, { "On", "Off" }, { "", "" } },
+#ifdef LOCAL_FO
+	/*
+	 * Forever Offline's optional jobs, for players and squad mates. They
+	 * come after the rows both titles have, as saved steps go by row.
+	 */
+	{ "Scholar and Dancer",
+	  { "main.ENABLE_SCH_DNC" },
+	  { "Off", "On" },
+	  { "0", "1" } },
+	{ "Geomancer and Rune Fencer",
+	  { "main.ENABLE_GEO_RUN" },
+	  { "Off", "On" },
+	  { "0", "1" } },
+#define SV_FO_ROWS 2
+#else
+#define SV_FO_ROWS 0
+#endif
 };
 #define SV_COUNT ((int)ARRAY_SIZE(g_sv))
-#define SV_MATCH (SV_COUNT - 1)
+#define SV_MATCH (SV_COUNT - 1 - SV_FO_ROWS)
 static int g_sv_step[ARRAY_SIZE(g_sv)];
 static int g_sv_back; /* the profile the page came from */
 
@@ -33138,7 +33162,7 @@ static void title_draw(const char *doing)
 		"Squad",
 		"",
 		"New squad mate",
-		"Hardcore character",
+		"Hardcore",
 		"Visit a world",
 		"Offline server",
 		"GM level",
@@ -34522,9 +34546,12 @@ static void hardcore_go(void)
 	}
 	g_hc_doomed = 0;
 	json_string(quoted, sizeof(quoted), g_hc_name);
+	/* the server keeps perma only for Randomized and plus only for Era */
 	snprintf(err, sizeof(err),
-		 "\"do\":\"hc_create\",\"mode\":%d,\"name\":%s,\"perma\":%s",
-		 g_hc_mode, quoted, g_hc_perma ? "true" : "false");
+		 "\"do\":\"hc_create\",\"mode\":%d,\"name\":%s,%s", g_hc_mode,
+		 quoted,
+		 g_hc_perma ? "\"perma\":true,\"plus\":true" :
+			      "\"perma\":false");
 	if (!xifo("Asking Fate...", err))
 		return;
 	json_str(g_xreply, "name", name, sizeof(name));
@@ -34556,9 +34583,13 @@ static void title_hardcore(u32 down)
 	if (down & KEY_B) {
 		title_go(TITLE_MENU, 4);
 	} else if (down & (KEY_DLEFT | KEY_DRIGHT) && g_title_at == HC_MODE) {
-		g_hc_mode = (g_hc_mode - 1 + 4 + step) % 4 + 1;
+		do
+			g_hc_mode =
+				(g_hc_mode - 1 + HC_ERA + step) % HC_ERA + 1;
+		while (!g_hc_modes[g_hc_mode][0]);
+		g_hc_perma = 0;
 	} else if (down & (KEY_DLEFT | KEY_DRIGHT) && g_title_at == HC_PERMA &&
-		   g_hc_mode == 4) {
+		   (g_hc_mode == 4 || g_hc_mode == HC_ERA)) {
 		g_hc_perma = !g_hc_perma;
 	} else if (down & KEY_A && g_title_at == HC_NAME) {
 		g_title_said[0] = 0;

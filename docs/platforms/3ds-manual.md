@@ -190,7 +190,7 @@ it only to people you trust.
 | Characters | Play |
 | Create, Delete a character | Deleting asks for a second press |
 | Squad | Make squad mates and set their jobs, role and look |
-| Hardcore character | A character with harder rules. **Falls for good** means one death ends it. |
+| Hardcore character | A character with harder rules: Iron, Steel, Silver, Randomized or Era. **Falls for good** means one death ends a Randomized character. For Era it reads **Era+ (2x rates)** and makes an Era+ character. |
 | Visit a world | Take a character to another Forever Offline world |
 | GM level | Allows the server's `!` commands. It works on the launcher's own account only, while the character is logged out. |
 
@@ -290,6 +290,7 @@ the app, close it and start it again.
 | Fishing | Off, On |
 | Records of Eminence | Off, On |
 | Match dialogue lines | On, Off. On makes the server's dialogue fit your game files, so leave it on. |
+| Scholar and Dancer, Geomancer and Rune Fencer | Off, On. Forever Offline only: lets players and squad mates take these jobs once unlocked. |
 
 **One character.** Choose it in the **Character** row, then change its Gil,
 Level of the job, Jobs (A unlocks all), GM level, or give it an item.

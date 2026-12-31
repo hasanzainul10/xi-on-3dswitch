@@ -299,7 +299,9 @@ def do_hc_list(kit, conn, accid):
     for c in kit.hc.characters(conn):
         if c['charid'] in mine:
             out.append({'char': c['charid'], 'name': c['name'],
-                        'mode': kit.hc.MODES[c['mode']], 'job': c['job'],
+                        'mode': 'Era+' if c.get('plus')
+                                else kit.hc.MODES[c['mode']],
+                        'job': c['job'],
                         'level': c['level'], 'dead': bool(c['dead']),
                         'deaths': c['deaths'], 'perma': c['perma'],
                         'survived': kit.hc.survival_text(
@@ -310,8 +312,9 @@ def do_hc_list(kit, conn, accid):
 
 def do_hc_create(kit, conn, accid, login, req):
     """Randomized: the character is made now, everything rolled but the
-    name. Iron, Steel and Silver: the name is marked, and the character
-    becomes that mode at its first login, before its first level."""
+    name. Iron, Steel, Silver and Era: the name is marked, and the
+    character becomes that mode at its first login, before its first
+    level. Era with plus is Era+."""
     hc = kit.hc
     try:
         mode = int(req.get('mode', 0))
@@ -330,6 +333,7 @@ def do_hc_create(kit, conn, accid, login, req):
     if taken and (name.lower() not in ready or int(taken[0][1]) != accid):
         raise Refused(f'{name} is taken, or has already gained a level.')
     perma = bool(req.get('perma')) and mode == 4
+    plus = bool(req.get('plus')) and mode == hc.ERA
     if mode == 4 and not taken:
         try:
             charid, roll = hc.create_randomized(conn, login, name,
@@ -342,7 +346,8 @@ def do_hc_create(kit, conn, accid, login, req):
                 'face': roll['face'], 'size': roll['size'],
                 'nation': hc.NATIONS[roll['nation']]}
     charid = ready.get(name.lower())
-    hc.add_pending(kit.dir, kit.server_dir, name, mode, charid, perma)
+    hc.add_pending(kit.dir, kit.server_dir, name, mode, charid, perma,
+                   plus=plus)
     return {'made': False, 'char': charid or 0, 'name': name}
 
 

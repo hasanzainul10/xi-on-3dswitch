@@ -40,66 +40,40 @@ void open_far_names(struct far_names *t, const char *path)
 {
 	u8 head[12];
 
-	t->f = fopen(path, "rb");
-	if (t->f &&
-	    (fread(head, 1, 12, t->f) != 12 || memcmp(head, "XI3I0001", 8))) {
-		fclose(t->f);
-		t->f = NULL;
-	}
-	if (t->f)
-		memcpy(&t->n, head + 8, 4);
-}
-
-/* the index's entry k: its number and where its name starts */
-static int far_entry(struct far_names *t, u32 k, u16 *number, u32 *at)
-{
-	u8 e[8];
-
-	if (fseek(t->f, 12 + 8 * k, SEEK_SET) || fread(e, 1, 8, t->f) != 8)
-		return 0;
-	memcpy(number, e, 2);
-	memcpy(at, e + 4, 4);
-	return 1;
+	if (!far_open(&t->table, path, head, sizeof(head)))
+		return;
+	t->table.row = 8;
+	if (memcmp(head, "XI3I0001", 8))
+		far_close(&t->table);
 }
 
 const char *far_name(struct far_names *t, u16 id)
 {
-	u32 lo = 0, hi = t->n;
+	u8 row[16];
+	u32 at, got;
 	char *s;
 
 	for (int i = 0; i < FAR_CACHED; ++i)
 		if (t->cache[i].used && t->cache[i].id == id)
 			return t->cache[i].s;
 	/* one not found is kept too, so it is not looked for each frame */
-	strcpy(t->cache[t->next].s, "?");
-	while (t->f && lo < hi) {
-		u32 mid = (lo + hi) / 2, at;
-		u16 number;
-		size_t got;
-
-		if (!far_entry(t, mid, &number, &at))
-			break;
-		if (number < id) {
-			lo = mid + 1;
-			continue;
-		}
-		if (number > id) {
-			hi = mid;
-			continue;
-		}
-		s = t->cache[t->next].s;
-		if (fseek(t->f, 12 + 8 * t->n + at, SEEK_SET))
-			break;
-		got = fread(s, 1, FAR_LONGEST - 1, t->f);
-		s[got] = 0;
-		break;
+	s = t->cache[t->next].s;
+	strcpy(s, "?");
+	if (far_row(&t->table, id, row) >= 0) {
+		memcpy(&at, row + 4, 4);
+		got = far_read(&t->table, 12 + 8 * t->table.n + at, s,
+			       FAR_LONGEST - 1);
+		if (got)
+			s[got] = 0;
+		else
+			strcpy(s, "?");
 	}
 	t->cache[t->next].id = id;
 	t->cache[t->next].used = 1;
-	s = t->cache[t->next].s;
 	t->next = (t->next + 1) % FAR_CACHED;
 	return s;
 }
+
 const char *name_in(const struct names *t, u16 id)
 {
 	u32 lo = 0, hi = t->n;

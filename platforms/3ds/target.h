@@ -44,6 +44,15 @@ u32 target_colour(const struct xi_zone *z, const struct xi_entity *e);
  */
 void target_step(const struct xi_zone *z, const float me[3], float yaw,
 		 int dir);
+/*
+ * The next target to the right on the screen (dir 1) or to the left (-1),
+ * going round at either end. where gives entity i's place across the
+ * screen, or 0 when it is off it: those are left out, as the party is.
+ * From a target off the screen it starts at the edge. 0 when there is
+ * none to go to, the target kept.
+ */
+int target_side(const struct xi_zone *z, const float me[3], int dir,
+		int (*where)(const struct xi_zone *z, int i, int *x));
 /* us and our party in turn: dir 1 down the list, -1 up it */
 void target_party_step(const struct xi_zone *z, int dir);
 /* the target attacked (0x01A), picking one first if none; or let go of */

@@ -16,11 +16,22 @@
 #define FLUSH_MS 1000
 #define START_LINES 100
 
+static FILE *log_file;
+static uint64_t flushed;
+
+void log_flush(void)
+{
+	if (!log_file)
+		return;
+	/* the file's size reaches the card's FAT only with a sync */
+	fflush(log_file);
+	fsync(fileno(log_file));
+	flushed = xi_ms();
+}
+
 void log_line(const char *fmt, ...)
 {
-	static FILE *log;
 	static bool tried;
-	static uint64_t flushed;
 	static int lines;
 	char path[64], prev[64];
 	va_list ap;
@@ -33,19 +44,15 @@ void log_line(const char *fmt, ...)
 				 data_dir());
 			remove(prev);
 			rename(path, prev);
-			log = fopen(path, "w");
+			log_file = fopen(path, "w");
 		}
 	}
-	if (!log)
+	if (!log_file)
 		return;
 	va_start(ap, fmt);
-	vfprintf(log, fmt, ap);
+	vfprintf(log_file, fmt, ap);
 	va_end(ap);
 	/* the start's lines reach the card at once: a hang there is seen */
-	if (++lines <= START_LINES || xi_ms() - flushed >= FLUSH_MS) {
-		/* the file's size reaches the card's FAT only with a sync */
-		fflush(log);
-		fsync(fileno(log));
-		flushed = xi_ms();
-	}
+	if (++lines <= START_LINES || xi_ms() - flushed >= FLUSH_MS)
+		log_flush();
 }

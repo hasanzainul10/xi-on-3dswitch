@@ -164,7 +164,13 @@ void dialog_zone(int zone_id)
 		 ev_zone(zone_id) ? "events" : "no events");
 }
 
-/* the lines NPCs say outside events */
+/* ids below this are players' */
+#define FIRST_NPC 0x01000000u
+
+/*
+ * The lines said outside events. The server sends its notices this way
+ * too, as from us: those are only for the log, not the talk window.
+ */
 static void talks(struct xi_zone *z)
 {
 	char by[32], text[400], line[440];
@@ -176,13 +182,16 @@ static void talks(struct xi_zone *z)
 		char *c;
 
 		talk_line(t, by, sizeof(by), text, sizeof(text));
-		hud_say(by, text);
+		if (t->npc >= FIRST_NPC)
+			hud_say(by, text);
+		log_line("talk line from %08lx: %.60s\n", (unsigned long)t->npc,
+			 text);
 		snprintf(line, sizeof(line), "%s%s%s", by, by[0] ? ": " : "",
 			 text);
 		for (c = line; *c; c++)
 			if (*c == '\n' || *c == '\v')
 				*c = ' ';
-		chat_log(0, line);
+		chat_line(0, line);
 	}
 }
 
@@ -307,7 +316,7 @@ static void pick(int k)
 	talk_run(zone);
 }
 
-/* A when an event's text has been up as long as Options let it stay */
+/* A when an event's text has been up as long as Config lets it stay */
 static uint32_t auto_advance(uint32_t down)
 {
 	static char shown[400];

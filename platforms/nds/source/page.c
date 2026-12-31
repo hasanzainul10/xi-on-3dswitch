@@ -28,6 +28,7 @@
 /* a bar's dark part, entry 3 of each palette */
 #define BAR_BACK_RGB RGB15(4, 4, 7)
 
+bool page_tall;
 static PrintConsole *con;
 static u16 *map, *frames, first, bar_first, frame_first;
 /* the font's characters, 1 where drawn, as ink_font() leaves them */
@@ -178,6 +179,14 @@ void page_clear(int from, int to)
 		map[i] = blank;
 		frames[i] = frame_first + FRAME_EMPTY;
 	}
+}
+
+void page_set_tall(bool tall)
+{
+	if (tall == page_tall)
+		return;
+	page_tall = tall;
+	page_clear(0, HINT_Y);
 }
 
 static void draw_box(int col, int row, int w, int h, bool lit,

@@ -9,6 +9,7 @@
 #include "../../3ds/page.h"
 #include "../../3ds/ship.h"
 #include "data.h"
+#include "entities.h"
 #include "map3d.h"
 #include "ships.h"
 
@@ -277,20 +278,23 @@ static float tick_of(int i, const struct xi_entity *e, double now)
 void ships_draw(struct xi_zone *z)
 {
 	bool may_read = true;
+	const uint16_t *list;
 	double now;
-	int i, drawn = 0;
+	int i, l, n, drawn = 0;
 
 	if (!z || !z->logged_in || z->in_mog_house)
 		return;
 	now = z->vana_seconds + (double)(xi_ms() - z->vana_ms) / 1000.0;
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
+	n = entities_listed(&list);
+	for (l = 0; l < n; l++) {
+		const struct xi_entity *e = &z->entity[list[l]];
 		int seq = e->status - SHIP_FIRST_STATUS, turned, k;
 		int first, count;
 		float pos[3], heading = e->yaw, tilt, dx, dz, far, off;
 		int32_t at[3];
 		struct hull *h;
 
+		i = list[l];
 		if (!e->seen || !e->ship || seq < 0 || seq >= SHIP_SCHEDULES)
 			continue;
 		if (!tried)

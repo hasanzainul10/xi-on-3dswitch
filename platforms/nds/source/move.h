@@ -14,6 +14,12 @@ bool move_open(int zone);
 bool move_open_room(int room);
 
 /*
+ * Puts pos, where the server has placed us, up on a floor just over it
+ * when there is none underfoot.
+ */
+void move_unsink(float pos[3]);
+
+/*
  * Takes a step of dx, dz yalms from pos, a place in the game's
  * coordinates (y down), onto the ground there. A step into a wall or
  * off a cliff is tried along x and z alone, so we slide along walls.

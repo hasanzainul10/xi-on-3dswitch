@@ -11,6 +11,7 @@
 
 #include "../../3ds/chatlog.h"
 #include "../../3ds/items.h"
+#include "chat.h"
 #include "craft.h"
 #include "data.h"
 #include "hud.h"
@@ -283,7 +284,7 @@ void craft_poll(struct xi_zone *z)
 			 z->synth_result < 8 ? why[z->synth_result] :
 					       "The synthesis failed.");
 	chat_line(0, line);
-	hud_say("Synthesis", line);
+	hud_note("Synthesis", line);
 	log_line("synth: result %u, item %u x%u\n", z->synth_result,
 		 z->synth_item, z->synth_count);
 	nchosen = 0;

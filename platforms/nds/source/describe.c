@@ -14,8 +14,8 @@
 #include "hud.h"
 
 /*
- * The texts are long and few are asked for: they stay on the card. Their
- * files are opened only to read one, as the DS can hold few open.
+ * The texts are long and few are asked for: they stay on the card. Each
+ * file is opened when one of its texts is first asked for.
  */
 static struct far_names item_text, spell_text, ability_text;
 
@@ -30,26 +30,20 @@ static const char *file_of(const struct far_names *t)
 static const char *text_of(struct far_names *t, uint16_t id)
 {
 	static bool told;
-	char path[64];
 	const char *text;
+	char path[64];
 
 	if (!id || id == 0xFFFF)
 		return NULL;
-	for (int i = 0; i < FAR_CACHED; i++)
-		if (t->cache[i].used && t->cache[i].id == id)
-			return t->cache[i].s[0] && t->cache[i].s[0] != '?' ?
-				       t->cache[i].s :
-				       NULL;
-	snprintf(path, sizeof(path), "%s/%s", data_dir(), file_of(t));
-	open_far_names(t, path);
-	if (!t->f && !told) {
+	if (!t->table.open) {
+		snprintf(path, sizeof(path), "%s/%s", data_dir(), file_of(t));
+		open_far_names(t, path);
+	}
+	if (!t->table.open && !told) {
 		told = true;
 		log_line("%s: not opened, errno %d\n", path, errno);
 	}
 	text = far_name(t, id);
-	if (t->f)
-		fclose(t->f);
-	t->f = NULL;
 	return text[0] && text[0] != '?' ? text : NULL;
 }
 

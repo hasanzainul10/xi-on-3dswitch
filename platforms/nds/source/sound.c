@@ -19,6 +19,7 @@
 #include <nds.h>
 
 #include "data.h"
+#include "entities.h"
 #include "page.h"
 #include "pak.h"
 #include "sound.h"
@@ -441,25 +442,22 @@ static void cry(uint16_t model, int action)
 
 void sound_heard(const struct xi_zone *z, uint32_t id, int action)
 {
-	int i;
+	const struct xi_entity *e;
+	int i = entity_find(z, id);
+	float dx, dz;
 
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
-		float dx = e->pos[0] - z->pos[0], dz = e->pos[2] - z->pos[2];
-
-		if (!e->seen || e->id != id)
-			continue;
-		if (id != z->login->character &&
-		    sqrtf(dx * dx + dz * dz) >= HEARD)
-			return;
-		if (e->kind == XI_MODEL)
-			cry(e->model, action);
-		else if ((e->kind == XI_PLAYER || e->kind == XI_DRESSED) &&
-			 e->race >= 1 && e->race <= 8)
-			cry(VOICE | (e->race * FACES + e->look[0] % FACES),
-			    action);
+	if (i < 0)
 		return;
-	}
+	e = &z->entity[i];
+	dx = e->pos[0] - z->pos[0];
+	dz = e->pos[2] - z->pos[2];
+	if (id != z->login->character && sqrtf(dx * dx + dz * dz) >= HEARD)
+		return;
+	if (e->kind == XI_MODEL)
+		cry(e->model, action);
+	else if ((e->kind == XI_PLAYER || e->kind == XI_DRESSED) &&
+		 e->race >= 1 && e->race <= 8)
+		cry(VOICE | (e->race * FACES + e->look[0] % FACES), action);
 }
 
 void sound_frame(const struct xi_zone *z)
@@ -468,7 +466,8 @@ void sound_frame(const struct xi_zone *z)
 	static uint8_t status[XI_ENTITIES];
 	static unsigned int turn;
 	uint64_t now = xi_ms();
-	int i;
+	const uint16_t *list;
+	int i, k, n;
 
 	at = 1;
 	load_step();
@@ -495,16 +494,19 @@ void sound_frame(const struct xi_zone *z)
 		}
 	}
 	at = 7;
-	/* a death is heard a few frames late: checking them all costs 2 ms */
+	/* a death may be heard a few frames late */
 	if (!z || (++turn & 3)) {
 		at = 0;
 		return;
 	}
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
+	n = entities_listed(&list);
+	for (k = 0; k < n; k++) {
+		const struct xi_entity *e = &z->entity[list[k]];
 		bool dead = e->status == DEAD || e->status == DEAD_TOO;
-		bool was = status[i] == DEAD + 1 || status[i] == DEAD_TOO + 1;
+		bool was;
 
+		i = list[k];
+		was = status[i] == DEAD + 1 || status[i] == DEAD_TOO + 1;
 		if (e->seen && dead && !was && status[i])
 			sound_heard(z, e->id, SOUND_DIES);
 		status[i] = e->seen ? e->status + 1 : 0;

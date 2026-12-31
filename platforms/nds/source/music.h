@@ -35,4 +35,7 @@ void music_irq(void);
  */
 uint32_t music_short(void);
 
+/* the timer ticks reading and decoding took since the last call */
+void music_took(uint32_t *reading, uint32_t *decoding);
+
 #endif

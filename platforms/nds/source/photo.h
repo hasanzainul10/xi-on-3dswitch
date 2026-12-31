@@ -12,11 +12,12 @@
 bool photo_enter(void);
 /* True from photo_enter() until B. */
 bool photo_active(void);
-/* True while a picture is being taken: the view must not move. */
-bool photo_busy(void);
 /* Takes the keys in photo mode: A takes a picture, B leaves. */
 void photo_keys(uint32_t *held, uint32_t *down);
-/* Call once a frame in the vertical blank, after the textures' hooks. */
+/*
+ * Call once a frame in the vertical blank, after the textures' hooks. It
+ * takes the picture asked for, and returns when it is on the card.
+ */
 void photo_vblank(void);
 
 #endif

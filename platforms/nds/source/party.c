@@ -4,6 +4,7 @@
 
 #include "../../3ds/net/xinet.h"
 #include "../../3ds/target.h"
+#include "entities.h"
 #include "page.h"
 #include "party.h"
 
@@ -26,14 +27,14 @@
 
 struct card {
 	const char *name;
-	unsigned long hp;
+	unsigned long hp, mp;
 	int hpp, mpp;
 	bool us, targeted, away;
 };
 
 /*
- * Card k: the name, then HP's bar and number, then MP's bar. The name is
- * gold when targeted, grey when its owner is not in sight.
+ * Card k: the name, then HP's bar and number, then MP's. The name is gold
+ * when targeted, grey when its owner is not in sight.
  */
 static void draw_card(int k, const struct card *m)
 {
@@ -54,17 +55,19 @@ static void draw_card(int k, const struct card *m)
 		  m->hpp < 50 ? HURT :
 				WHITE);
 	page_bar(y + 2, x + 1, 4, m->mpp, MP_COLOUR);
+	snprintf(text, sizeof(text), "%4lu", m->mp);
+	page_text(y + 2, x + 5, text, WHITE);
 }
 
 static void sample(void)
 {
 	static const struct card made_up[CARDS] = {
-		{ "Testone", 1234, 80, 50, true, false, false },
-		{ "Brunhilde", 980, 100, 0, false, true, false },
-		{ "Cid", 75, 12, 90, false, false, false },
-		{ "Ayame", 640, 45, 70, false, false, false },
-		{ "Volker", 1510, 100, 100, false, false, true },
-		{ "Naji", 402, 66, 20, false, false, false },
+		{ "Testone", 1234, 310, 80, 50, true, false, false },
+		{ "Brunhilde", 980, 0, 100, 0, false, true, false },
+		{ "Cid", 75, 540, 12, 90, false, false, false },
+		{ "Ayame", 640, 210, 45, 70, false, false, false },
+		{ "Volker", 1510, 96, 100, 100, false, false, true },
+		{ "Naji", 402, 18, 66, 20, false, false, false },
 	};
 	int i;
 
@@ -75,13 +78,15 @@ static void sample(void)
 /* a trust's party line may not give its index: it is found by its id */
 static bool in_sight(const struct xi_zone *z, const struct xi_member *p)
 {
-	int k;
+	const uint16_t *list;
+	int k, n;
 
 	if (p->index < XI_ENTITIES && z->entity[p->index].seen &&
 	    z->entity[p->index].id == p->id)
 		return true;
-	for (k = 0; k < XI_ENTITIES; k++)
-		if (z->entity[k].seen && z->entity[k].id == p->id)
+	n = entities_listed(&list);
+	for (k = 0; k < n; k++)
+		if (z->entity[list[k]].seen && z->entity[list[k]].id == p->id)
 			return true;
 	return false;
 }
@@ -98,7 +103,7 @@ void party_draw(const struct xi_zone *z)
 		sample();
 		return;
 	}
-	/* us first: our HP is the zone's, our MP% the party's */
+	/* us first, from the zone: alone, we are not in the party's list */
 	m.name = "";
 	for (i = 0; i < z->login->ncharacters; i++)
 		if (z->login->characters[i].id == z->login->character)
@@ -106,9 +111,9 @@ void party_draw(const struct xi_zone *z)
 	m.hp = z->hp;
 	m.hpp = z->hpp;
 	m.us = true;
-	for (i = 0; i < z->nmembers; i++)
-		if (z->member[i].id == z->login->character)
-			m.mpp = z->member[i].mpp;
+	m.mp = z->mp;
+	if (z->stats.mp_max > 0)
+		m.mpp = 100 * z->mp / z->stats.mp_max;
 	m.targeted = g_target >= 0 && g_target == z->self_index;
 	draw_card(n++, &m);
 	for (i = 0; i < z->nmembers && n < CARDS; i++) {
@@ -119,6 +124,7 @@ void party_draw(const struct xi_zone *z)
 			continue;
 		m.name = p->name;
 		m.hp = p->hp;
+		m.mp = p->mp;
 		m.hpp = p->hpp;
 		m.mpp = p->mpp;
 		m.us = false;

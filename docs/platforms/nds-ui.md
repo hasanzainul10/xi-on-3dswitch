@@ -10,19 +10,18 @@ what, and what is still missing.
 | Button | Does |
 |---|---|
 | D-pad | walks, the way the camera looks; moves a list's cursor while a list is open |
-| A | with no target, picks the nearest monster. With one, opens its command menu: Attack or Disengage, Ranged, Magic, Abilities, Weapon Skills, Items and Check for a monster; Talk for an NPC; Magic, Abilities, Items and Check for a player; Magic, Abilities and Items for us. The menu's lists use their entry on the target. B closes it |
-| B | lets the target go, when let go of; goes back in a list |
-| X | opens the menu, or shuts it and goes back to the Log |
+| A | with no target, picks the nearest one ahead. On an NPC, a door or a home point, talks at once, or says it is too far away. On anything else, opens its command menu. A monster: Attack or Disengage, Magic, Abilities, Weapon Skills, Ranged Attack, Items, Check, and Switch Target first when we fight another. A player: Magic, Abilities, Items, Trade, Check, Tell, Invite, Bazaar. Us: Magic, Abilities, Items, Trust, Heal, Fish, Mount (or Dig and Dismount) |
+| B | tapped, lets the target go, or goes back to the one we fight; it never stops a fight. Goes back in a list |
+| X | the next friend to target: us first, then each party member |
 | Y held, and the D-pad | turns the camera (left, right) and tilts it (up, down) |
 | Y held, and L or R | brings the camera closer (L) or further (R) |
+| B held, and left or right | the next target that way on the screen, going round at the ends. An autorun goes on, straight ahead |
 | B held, and up or down | brings the camera closer (up) or further (down) |
-| L or R tapped | the next monster to target, the nearest first |
-| Y tapped | the next friend to target: us first, then each party member |
 | Y tapped twice | the Map tab; twice again on the map, back to the Log |
 | L or R held, and the D-pad or A, B, X or Y | uses a cross bar slot. The buttons do nothing else meanwhile |
 | SELECT | the next bottom-screen tab |
-| START | logs out |
-| touch | picks a list's row or a menu's square, and a second touch uses it; on the Log tab, opens the keyboard; on the Map tab, zooms |
+| START | opens the menu, or shuts it and goes back to the Log. To rest, use Heal: X, then A, or the Log tab's L3 with no target. L3 with a target locks on to it or lets the lock go, and Disengage lets it go too |
+| touch | picks a list's row or a menu's square, and a second touch uses it; on the Log tab, opens the keyboard; on the Map tab, steps through its three sizes |
 
 ## What there is
 
@@ -45,16 +44,39 @@ The camera (`source/map3d.c`) looks at our chest from 3 to 15 yalms
 away, tilted 10 to 60 degrees down, and comes in when the zone's
 collision is between it and us, as the game's does. It sees 30 yalms,
 fading into the zone's fog from 24, in the colours of its sky at
-Vana'diel's hour and weather. Options has "3D camera": Free leaves it
+Vana'diel's hour and weather. Config has "3D camera": Free leaves it
 where it is turned, Follow swings it round behind us as we walk. A zone
 with no 3D map shows its 2D map instead, under the Camera option's
 Drift, Stay or Centred.
 
+Weather falls without polygons (`source/weather.c`): rain and squalls
+as grey streaks, snow and blizzards as flakes, dust, sand and wind as
+grains blown sideways, up to 16 hardware sprites behind the HUD. Thunder
+flashes the top screen white now and then. None indoors, in a Mog House,
+while loading, or under a roof: every 16 frames a line goes 30 yalms up
+from our head, and any collision it meets stops the weather. Config's "Weather" row turns it off (settings.txt's
+weather). Offline, settings.txt's weather_offline= sets a weather number
+to try. Tested in melonDS offline: rain, thunderstorm, blizzard at 60
+fps. Not tested: the server's weather, the camera turning, a DSi.
+log.txt has a "weather N" line each time the weather changes.
+
+Night darkens the map through the blend registers, at no cost per
+polygon (`map3d_night()`). The zone's sky file gives the game's world
+tint for the hour, and its brightness sets how far the 3D layer fades to
+black, up to 9 sixteenths at midnight. The sky and fog colours are drawn
+brighter by as much, so they keep their own colours. Characters and the
+HUD are sprites and keep theirs. Indoors there is none. Tested in
+melonDS offline at 07:45 and 00:22 with the clock moved; not on a DSi.
+
 - names over heads, in white as the game draws them, the target's with
-  its HP bar. Options' "Names" rows choose, for players, party, NPCs,
+  its HP bar. Config's "Names" rows choose, for players, party, NPCs,
   monsters and our own, whether a name is Shown, shown only for the
   Target, or Hidden (settings.txt's names_players and so on). Up to 8
   show, the target's and the nearest others'.
+  On a 3D map they stand in the map over the character, so nearer things
+  hide them. Letters are a size smaller from 9 yalms and two from 15.
+  They darken with the map at night. A flat map has them as sprites over
+  the picture, all one size.
 - the cast bar
 - the cross bar at the right of the foot, always: L's eight slots and
   R's, each side a D-pad diamond and a face button diamond. A slot has
@@ -63,11 +85,19 @@ Drift, Stay or Centred.
 - the radar at the left foot (`source/radar.c`): north, east, south and
   west turning with the camera, and a dot for each one within 20 yalms
   (party purple, players blue, NPCs green, monsters red for the jobs
-  that sense them). Under it, Vana'diel's time and the map square.
+  that sense them). Under it, Vana'diel's time and the map square. In
+  its top left corner, the weather's sign in its element's colour, and
+  in the right too for the strong kind (squall, blizzard and the rest),
+  as the game doubles it.
 - the talk window, across the foot and over both: what an NPC or an
-  event says, and tells to and from us. An event's line stays until A; a
-  line said goes after 8 seconds. Everything else said is only in the
-  Log tab.
+  event says, tells to and from us, and what came of a synthesis or a
+  cast of the line. An event's line stays until A; a line said goes
+  after 8 seconds. A only goes to an NPC's or an event's line: the rest
+  leave it free for the target.
+- the server's notices, other players' chat, Unity and the Assist
+  Channels are only in the Log tab. The server sends some notices as a
+  talk line from us, such as the Assist Channel's on zoning in; those
+  are kept out of the talk window too.
 
 The HUD is drawn by the CPU into 4-bit sprites. Each piece is a box of
 sprites, redrawn only when what it shows changes. The HUD takes OBJ
@@ -76,13 +106,20 @@ Characters are at sprite priority 1 and the HUD at 0. Its text comes
 from a copy of the console's font in RAM, as the Map tab takes the
 font's VRAM.
 
+**Map tab.** The map shows 256, 512 or 1024 square (`source/mapview.c`).
+Its file holds each size in tiles, so only what comes onto the screen is
+read. `tools/gamemap_nds.py --hd` takes the larger maps from Remapster's
+1024 pack (https://github.com/AkadenTK/remapster_maps, CC BY-SA 4.0). A
+map it lacks is the game's own, doubled at the largest size. All 661 maps
+take 511 MB, or 217 MB without the pack.
+
 **Bottom screen.** The libnds console, 32 x 24 characters
 (`source/page.c`), over a layer of framed boxes:
 
 | Rows | Holds |
 |---|---|
-| 0 to 5 | us and our party: six cards, each a name, HP and MP |
-| 7 to 19 | the tab shown, in a window |
+| 0 to 5 | us and our party: six cards, each a name, HP and MP, with a bar and a number. The menu takes these rows too |
+| 7 to 19 | the tab shown, in a window; the menu has 0 to 20 |
 | 21 and 22 | what the buttons do |
 | 23 | the tabs: Log, Menu, Party, Map, Info |
 
@@ -91,17 +128,25 @@ The tabs:
 - **Log.** The chat and battle log, wrapped and coloured by kind. A
   line typed that starts with `/` runs as a macro's line
   (`source/macro.c`).
-- **Menu.** A grid of squares, as the 3DS client's Main Menu: Magic,
-  Abilities and Weapon Skills (their kinds, then what we know with MP
-  and recasts), Items, Equipment (each slot, and what may be worn
-  there), Status, Trade, Actions and More. Actions lists Attack,
-  Disengage, Ranged Attack, Check, Fish, Target Me and the like, then
-  the emotes; A does one. L or R held and a D-pad or face
-  button over a list's row puts it on the cross bar, an action or emote
-  as a one-line macro. TP shows in Status.
-  More has a second set of squares: Quests, Missions, Key Items,
-  Options, Party, Search, Linkshell, Bazaar, Synthesis, Fish, Records,
-  Unity and, in our own Mog House, Delivery Box and Change Job.
+- **Menu.** A grid of squares over the whole screen, in the order of the
+  3DS client's Main Menu, with our jobs and levels in its title. The
+  party's cards are not drawn while it shows, and its lists have 16 rows.
+  Squares: Status, Equipment (each slot, and what may be worn there),
+  Items, Magic, Abilities and Weapon Skills (their kinds, then what we
+  know with MP and recasts), Party, Linkshell, Map, Quests, Missions, Key
+  Items, Synthesis, Actions, Trade, Config, Bazaar, Records, Unity and
+  More. Actions lists Attack, Disengage, Ranged Attack, Check, Fish,
+  Target Me and the like, then the emotes; A does one. L or R held and a
+  D-pad or face button over a list's row puts it on the cross bar, an
+  action or emote as a one-line macro. TP shows in Status.
+  More has Search, Fish, Photo Mode, Gallery, Log Out and, in our own Mog
+  House, Delivery Box, Change Job and Visitors. Log Out asks first, then
+  takes 30 seconds; walking stops it, and choosing it again leaves at
+  once.
+  Photo Mode (`source/photo.c`) hides the HUD; A saves the top screen in
+  the card's `photos` folder as a BMP, and B leaves. Gallery
+  (`source/gallery.c`) lists those pictures, the newest first, and shows
+  the one at the cursor on the whole top screen. Both need a 3D map.
 - **Party.** The party list. A touch on it opens the Party page.
 - **Map.** The game's map of where we stand (`source/mapview.c`), at
   twice its size around us, or whole; a touch changes which. Our place
@@ -240,7 +285,7 @@ colours.
 A character is put together from layers made by `tools/gearpack_nds.py`
 (`source/gear.c`). Each race, slot and model has a file, packed into
 `g/<race>/<slot>.pak`. Battle kinds, shooting, riding, mounts, work and
-emotes have files of their own. A view's pieces are put down far to
+emotes have files of their own, the emotes in `e/<race>/<slot>.pak`. A view's pieces are put down far to
 near.
 
 - Worn armour with no battle file shows bare in a fight, so the swing
@@ -305,6 +350,19 @@ Tested in melonDS: the form, scanning and joining its network, a failed
 server connection, the keyboard, Offline. Not tested: a real sign in
 from the page, a secured network, a DSi.
 
+## Loading a zone
+
+`source/loading.c` takes over from a zone change, and from the first
+zone after signing in, until the new zone is open, the server has let
+us in, and the map's chunks in view have loaded (`map_ready`). The top
+screen is black and fades in at the end. The bottom screen shows the
+zone's name, "Loading..." and a bar. The bar moves through the zone's
+open, and the music is fed between its steps. The screen gives up after
+10 seconds.
+
+Tested in melonDS, offline: the first zone's screen. Not tested: a zone
+change online, a DSi.
+
 ## Pages the game opens
 
 These take the bottom screen until closed (`source/shop.c`).
@@ -323,7 +381,7 @@ These take the bottom screen until closed (`source/shop.c`).
 
 The room is drawn like a zone, from `maps/mh<room>`, with the furniture
 placed in the Mog Safe and Mog Safe 2. L and R can target the door, or
-use "Leave Mog House", the last row of More's Options. The door has no
+use "Leave Mog House", the last row of Config. The door has no
 picture, so its name shows only while it is on the screen.
 
 `tools/build_all_nds.py` makes `furniture.bin` with

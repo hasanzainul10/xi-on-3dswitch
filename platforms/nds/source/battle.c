@@ -6,6 +6,7 @@
 
 #include <nds.h>
 
+#include "camera.h"
 #include "../../3ds/battletext.h"
 #include "../../3ds/chatlog.h"
 #include "../../3ds/commands.h"
@@ -17,6 +18,7 @@
 #include "crossbar.h"
 #include "data.h"
 #include "emote.h"
+#include "entities.h"
 #include "fx.h"
 #include "gear.h"
 #include "house.h"
@@ -48,6 +50,8 @@
  */
 #define SWING_SOUND 5054
 #define SWING_SOUND_MS 200
+/* the server takes no talk from further than this, in yalms */
+#define TALK_REACH 6.0f
 /* ids below this are players' */
 #define FIRST_NPC 0x01000000u
 /*
@@ -128,6 +132,7 @@ void battle_init(void)
 	table(&g_jp_names, "jobpoints.bin");
 	snprintf(path, sizeof(path), "%s/items.bin", data_dir());
 	open_far_names(&item_names, path);
+	far_marks(&item_names.table);
 	g_spell_info = whole("spellinfo.bin", &g_spell_info_size);
 	g_ability_info = whole("abilityinfo.bin", &g_ability_info_size);
 	snprintf(path, sizeof(path), "%s/equip.bin", data_dir());
@@ -158,13 +163,9 @@ const char *name_of(u32 id)
 	/* an NPC's as the game names it: the server's have underscores */
 	if (npc_name(id) && npc_name(id)[0])
 		return npc_name(id);
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &zone->entity[i];
-
-		if (e->seen && e->id == id && e->name[0])
-			return e->name;
-	}
-	return "someone";
+	i = entity_find(zone, id);
+	return i >= 0 && zone->entity[i].name[0] ? zone->entity[i].name :
+						   "someone";
 }
 
 int is_player(u32 id)
@@ -173,10 +174,8 @@ int is_player(u32 id)
 
 	if (id == self_id())
 		return 1;
-	for (i = 0; zone && i < XI_ENTITIES; i++)
-		if (zone->entity[i].seen && zone->entity[i].id == id)
-			return zone->entity[i].is_player;
-	return 0;
+	i = zone ? entity_find(zone, id) : -1;
+	return i >= 0 && zone->entity[i].is_player;
 }
 
 const char *roe_name(u32 id)
@@ -309,10 +308,9 @@ static void emotes(struct xi_zone *z)
 		if (m->actor == z->login->character) {
 			status = z->status;
 		} else {
-			for (i = 0; i < XI_ENTITIES; i++)
-				if (z->entity[i].seen &&
-				    z->entity[i].id == m->actor)
-					status = z->entity[i].status;
+			i = entity_find(z, m->actor);
+			if (i >= 0)
+				status = z->entity[i].status;
 		}
 		if (status < 0)
 			continue;
@@ -367,14 +365,11 @@ static bool player_weapon(const struct xi_zone *z, uint32_t id, int *race,
 {
 	int i;
 
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
-
-		if (e->seen && e->id == id && e->is_player && e->race) {
-			*race = e->race;
-			*main = e->look[6];
-			return true;
-		}
+	i = entity_find(z, id);
+	if (i >= 0 && z->entity[i].is_player && z->entity[i].race) {
+		*race = z->entity[i].race;
+		*main = z->entity[i].look[6];
+		return true;
 	}
 	/* the server sends no entity of us: the character list says */
 	for (i = 0; id == z->login->character && i < z->login->ncharacters;
@@ -531,14 +526,29 @@ static void actions(struct xi_zone *z)
 	}
 }
 
-/* us turned to the target, as the server takes no attack we do not face */
-static void face_target(struct xi_zone *z)
+/* neither a monster nor a player, a trust or us: one to talk to */
+static bool is_npc(const struct xi_zone *z, int i)
+{
+	return !z->entity[i].monster && !z->entity[i].is_player &&
+	       !target_in_party(z, i);
+}
+
+/* The entity we fight, when we have cycled off it; -1 otherwise. */
+static int fought_elsewhere(const struct xi_zone *z)
+{
+	int i = g_engaged ? entity_find(z, g_fought) : -1;
+
+	return i >= 0 && i != g_target && target_ok(z, i) ? i : -1;
+}
+
+/* us turned to entity i, as the server takes no attack we do not face */
+static void face(struct xi_zone *z, int i)
 {
 	const float *at;
 
-	if (g_target < 0)
+	if (i < 0)
 		return;
-	at = z->entity[g_target].pos;
+	at = z->entity[i].pos;
 	z->yaw = atan2f(-(at[2] - z->pos[2]), at[0] - z->pos[0]);
 }
 
@@ -548,23 +558,48 @@ void battle_shoot(struct xi_zone *z)
 		say("Ranged attack: no monster targeted.", LOG_COLOUR);
 		return;
 	}
-	face_target(z);
+	face(z, g_target);
 	xi_zone_act(z, z->entity[g_target].id, (u16)g_target, XI_RANGED);
 }
 
 void battle_attack(struct xi_zone *z, int on)
 {
+	if (on && g_target < 0)
+		target_step(z, z->pos, facing(z), 1);
+	/* the server drops an attack on an NPC without a word */
+	if (on && g_target >= 0 &&
+	    (is_npc(z, g_target) || target_in_party(z, g_target))) {
+		hud_note("", "You cannot attack that target.");
+		return;
+	}
 	if (on)
-		face_target(z);
+		face(z, g_target);
+	else
+		camera_set_locked(false);
 	target_fight(z, z->pos, facing(z), on);
+}
+
+void battle_switch(struct xi_zone *z)
+{
+	if (g_target < 0 || !target_is_monster(z, g_target))
+		return;
+	face(z, g_target);
+	xi_zone_act(z, z->entity[g_target].id, (u16)g_target, XI_SWITCH_TARGET);
+	g_fought = z->entity[g_target].id;
+	log_line("switch to %d\n", g_target);
 }
 
 void battle_talk(struct xi_zone *z)
 {
 	if (g_target < 0)
 		return;
-	face_target(z);
+	if (target_distance(z, z->pos, g_target) > TALK_REACH) {
+		hud_note("", "Too far away to talk.");
+		return;
+	}
+	face(z, g_target);
 	xi_zone_act(z, z->entity[g_target].id, (u16)g_target, XI_TALK);
+	log_line("talk to %d\n", g_target);
 }
 
 void battle_poll(struct xi_zone *z)
@@ -582,11 +617,22 @@ void battle_poll(struct xi_zone *z)
 	}
 	if (g_target >= 0 && !target_ok(z, g_target) &&
 	    !target_in_party(z, g_target)) {
-		g_target = -1;
-		g_engaged = 0;
+		g_target = fought_elsewhere(z);
+		if (g_target < 0)
+			g_engaged = 0;
 	}
-	if (g_engaged)
-		face_target(z);
+	if (g_engaged) {
+		int foe = entity_find(z, g_fought);
+
+		/* what looked like a monster as it came in, and is none */
+		if (foe >= 0 && is_npc(z, foe))
+			g_engaged = 0;
+	}
+	if (g_engaged) {
+		int foe = fought_elsewhere(z);
+
+		face(z, foe >= 0 ? foe : g_target);
+	}
 	basics(z);
 	emotes(z);
 	actions(z);
@@ -594,41 +640,16 @@ void battle_poll(struct xi_zone *z)
 	recasts_came(z);
 }
 
-/* The entity we fight, when we have cycled off it; -1 otherwise. */
-static int fought_elsewhere(const struct xi_zone *z)
-{
-	int i;
-
-	for (i = 0; g_engaged && i < XI_ENTITIES; i++)
-		if (z->entity[i].id == g_fought && target_ok(z, i))
-			return i == g_target ? -1 : i;
-	return -1;
-}
-
-int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
-		 uint32_t up)
+int battle_input(struct xi_zone *z, uint32_t down, uint32_t held)
 {
 	static uint64_t since;
 	static bool layer_used;
-	/* the target a tap left, in case the tap starts a second set */
-	static int before_tap = -2;
 	uint32_t lr = KEY_L | KEY_R;
 	int layer = crossbar_layer(held, down);
 
 	if (down & lr) {
 		since = xi_ms();
 		layer_used = false;
-		if (layer < 3)
-			before_tap = -2;
-	}
-	/*
-	 * The tap that began a second set did not mean to change the target.
-	 * A quick second tap is a tap too, so it waits for a hold or a use.
-	 */
-	if (layer > 2 && before_tap != -2 &&
-	    (down & XBAR_KEYS || xi_ms() - since >= TAP_MS)) {
-		g_target = before_tap;
-		before_tap = -2;
 	}
 	/* the D-pad and face buttons with L or R held are the cross bar's */
 	if (held & lr && down & XBAR_KEYS) {
@@ -640,30 +661,24 @@ int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	}
 	if (held & lr && (layer_used || xi_ms() - since >= TAP_MS))
 		return layer;
-	if (!z)
-		return 0;
-	if (up & lr && !layer_used && xi_ms() - since < TAP_MS) {
-		before_tap = g_target;
-		target_step(z, z->pos, facing(z), up & KEY_R ? 1 : -1);
-	}
-	if (held & lr)
+	if (!z || held & lr)
 		return 0;
 	if (down & KEY_B && g_target >= 0) {
 		int foe = fought_elsewhere(z);
 
-		if (foe >= 0) {
+		/* the one we fight stays: only Disengage ends a fight */
+		if (foe >= 0)
 			g_target = foe;
-		} else {
-			if (g_engaged)
-				target_fight(z, z->pos, facing(z), 0);
+		else if (!g_engaged)
 			g_target = -1;
-		}
 	}
 	if (down & KEY_A) {
 		if (g_target < 0)
 			target_step(z, z->pos, facing(z), 1);
 		else if (g_target == HOUSE_DOOR && z->in_mog_house)
 			shop_leave_house(z);
+		else if (is_npc(z, g_target))
+			battle_talk(z);
 		else
 			command_open_for(z);
 	}

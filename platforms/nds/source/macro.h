@@ -20,5 +20,7 @@ void macro_start(const struct hotbar *h, int m);
 void macro_tick(struct xi_zone *z);
 /* one line done at once, as a typed command */
 void macro_line_now(struct xi_zone *z, const char *text);
+/* mount k's name: 0 to 63, as xi_zone's mounts has them */
+const char *mount_name(int k);
 
 #endif

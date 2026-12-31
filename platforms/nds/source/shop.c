@@ -13,6 +13,7 @@
 #include "ask.h"
 #include "auction.h"
 #include "dialog.h"
+#include "hud.h"
 #include "market.h"
 #include "page.h"
 #include "shop.h"
@@ -22,6 +23,10 @@
 #define GOLD 0xFFD870FFu
 #define WHITE 0xFFFFFFFFu
 #define GREY 0x9090A0FFu
+
+/* how long a server's menu waits for its NPC's lines, and at most */
+#define MENU_WAIT_MS 500
+#define MENU_TALK_MS 20000
 
 /* the items an NPC takes in one trade */
 #define OFFER 8
@@ -34,6 +39,7 @@ enum mode {
 	TRADE,
 	INVITE,
 	HOUSE,
+	LOGOUT,
 	/* market.c's and auction.c's pages */
 	MARKET,
 	AUCTION,
@@ -45,6 +51,10 @@ enum mode {
 
 static struct xi_zone *zone;
 static enum mode mode;
+/* the logout page's yes, till shop_logout_asked() takes it */
+static bool logout_yes;
+/* the tab a page here was opened over */
+static enum tab over;
 static int at, top;
 
 /* a shop: selling or buying, how many, and the price asked for */
@@ -64,6 +74,14 @@ static uint32_t trade_to;
 static int trade_index;
 /* a player's trade: who has confirmed, and whose offer is listed */
 static bool we_ok, they_ok, theirs;
+
+/*
+ * The held items a custom menu's options name. A name takes about 40 ms to
+ * find on the card, so the inventory is gone through once a menu, one item
+ * a frame: all of it at once stops the music and the network for seconds.
+ */
+static uint16_t option_item[XI_MENU_OPTIONS];
+static int options_looked;
 
 /* the server's counts already seen */
 static struct {
@@ -153,6 +171,8 @@ static void leave(void)
 
 static void open_mode(enum mode to)
 {
+	if (mode == SHUT)
+		over = tab_shown();
 	if (mode != to)
 		leave();
 	/* another page over a player's trade ends it */
@@ -173,8 +193,12 @@ void shop_close(void)
 	if (mode == SHUT)
 		return;
 	leave();
+	/* what the NPC answers to a menu's choice is on the Log tab */
+	if (mode == MENU)
+		tab_show(over == TAB_MENU ? TAB_LOG : over);
+	else
+		tab_show(tab_shown());
 	mode = SHUT;
-	tab_show(tab_shown());
 	g_tab_dirty = 1;
 }
 
@@ -208,6 +232,20 @@ void shop_leave_house(struct xi_zone *z)
 {
 	zone = z;
 	open_mode(HOUSE);
+}
+
+void shop_logout(struct xi_zone *z)
+{
+	zone = z;
+	open_mode(LOGOUT);
+}
+
+bool shop_logout_asked(void)
+{
+	bool yes = logout_yes;
+
+	logout_yes = false;
+	return yes;
 }
 
 void shop_dbox(struct xi_zone *z)
@@ -353,17 +391,72 @@ static void trade_came(void)
 	}
 }
 
+static void look_for_options(void)
+{
+	const char *name;
+	uint16_t id;
+
+	if (mode != MENU || options_looked >= nslots)
+		return;
+	id = zone->bag[0][slots[options_looked++]].id;
+	for (int i = 1; i < options_looked; i++)
+		if (zone->bag[0][slots[i - 1]].id == id)
+			return;
+	name = id ? item_name(id) : "";
+	/* "?" is an item with no name */
+	if (!name[0] || !strcmp(name, "?"))
+		return;
+	for (int k = 0; k < zone->nmenu_options; k++) {
+		if (option_item[k] || !strstr(zone->menu_option[k], name))
+			continue;
+		option_item[k] = id;
+		if (k == at)
+			g_tab_dirty = 1;
+	}
+}
+
+/*
+ * A menu that came waits for what its NPC says to be read. The lines may
+ * come a little after the menu.
+ */
+static bool menu_waits(const struct xi_zone *z)
+{
+	static uint32_t menus;
+	static uint64_t came;
+	uint64_t now = xi_ms();
+
+	if (menus != z->menus) {
+		menus = z->menus;
+		came = now;
+	}
+	return dialog_open() || now - came < MENU_WAIT_MS ||
+	       (hud_talking() && now - came < MENU_TALK_MS);
+}
+
 void shop_poll(struct xi_zone *z)
 {
 	char line[64];
 
 	zone = z;
-	if (z->menus != seen.menus) {
+	if (z->menus != seen.menus && !menu_waits(z)) {
+		const struct xi_entity *e =
+			g_target >= 0 && g_target < XI_ENTITIES ?
+				&z->entity[g_target] :
+				NULL;
+
 		seen.menus = z->menus;
 		log_line("custom menu: %s, %d options\n", z->menu_title,
 			 z->nmenu_options);
+		if (e)
+			log_line(
+				"from %s: model %u at %d, %d, %d (1/16 yalm)\n",
+				e->name, e->model, (int)(e->pos[0] * 16),
+				(int)(e->pos[1] * 16), (int)(e->pos[2] * 16));
 		open_mode(MENU);
+		memset(option_item, 0, sizeof(option_item));
+		options_looked = 0;
 	}
+	look_for_options();
 	if (z->invites != seen.invites) {
 		seen.invites = z->invites;
 		snprintf(line, sizeof(line), "%s asks you to join a party.",
@@ -678,6 +771,11 @@ uint32_t shop_input(uint32_t down, int touch_x, int touch_y)
 	case WAIT:
 		asked_keys(down);
 		break;
+	case LOGOUT:
+		logout_yes = down & KEY_A;
+		if (down & (KEY_A | KEY_B))
+			shop_close();
+		break;
 	case INVITE:
 	case HOUSE:
 		if (down & KEY_A && mode == INVITE)
@@ -795,18 +893,11 @@ static void ptrade_page(void)
 }
 
 /* an item a custom menu's option names: one the event named, or one held */
-static uint16_t menu_item(const char *option)
+static uint16_t menu_item(int k)
 {
-	uint16_t id = dialog_item_in(option);
+	uint16_t id = dialog_item_in(zone->menu_option[k]);
 
-	for (int i = 1; !id && i < XI_BAG_SLOTS; i++) {
-		uint16_t held = zone->bag[0][i].id;
-
-		if (held && zone->bag[0][i].count &&
-		    strstr(option, item_name(held)))
-			id = held;
-	}
-	return id;
+	return id ? id : option_item[k];
 }
 
 static void menu_row(int k, struct row *r)
@@ -860,7 +951,7 @@ void shop_draw(void)
 			  rows(), at, top, menu_row, "Nothing to choose.",
 			  "A choose  B cancel");
 		if (at < rows())
-			describe_item(menu_item(zone->menu_option[at]));
+			describe_item(menu_item(at));
 		break;
 	case TRADE:
 		if (rows() > 0)
@@ -890,6 +981,14 @@ void shop_draw(void)
 		page_window("Mog House", NULL);
 		page_text(TAB_Y + 2, 1, "Leave your Mog House?", WHITE);
 		page_keys("A leave  B stay");
+		break;
+	case LOGOUT:
+		page_window("Log Out", NULL);
+		page_text(TAB_Y + 2, 1, "Log out of the game?", WHITE);
+		page_text(TAB_Y + 4, 1, "It takes 30 seconds, and", GREY);
+		page_text(TAB_Y + 5, 1, "walking stops it. Choose it", GREY);
+		page_text(TAB_Y + 6, 1, "again to leave at once.", GREY);
+		page_keys("A log out  B stay");
 		break;
 	default:
 		break;

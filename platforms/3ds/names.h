@@ -13,6 +13,8 @@
 
 #include <3ds.h>
 
+#include "fartable.h"
+
 struct names {
 	u8 *bin;
 	u32 n;
@@ -29,8 +31,8 @@ struct names {
 #endif
 #define FAR_LONGEST 384
 struct far_names {
-	FILE *f;
-	u32 n, next;
+	struct far_table table;
+	u32 next;
 	struct {
 		u16 id;
 		u8 used;

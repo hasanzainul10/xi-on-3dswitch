@@ -42,6 +42,7 @@
 #include "icons.h"
 #include "dialog.h"
 #include "doors.h"
+#include "entities.h"
 #include "fishing.h"
 #include "gear.h"
 #include "group.h"
@@ -50,6 +51,7 @@
 #include "hud.h"
 #include "irq.h"
 #include "lines.h"
+#include "loading.h"
 #include "macro.h"
 #include "map.h"
 #include "map3d.h"
@@ -59,6 +61,7 @@
 #include "net.h"
 #include "signin.h"
 #include "fx.h"
+#include "gallery.h"
 #include "menu.h"
 #include "music.h"
 #include "sound.h"
@@ -72,6 +75,7 @@
 #include "shop.h"
 #include "ships.h"
 #include "ui_tabs.h"
+#include "weather.h"
 
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -221,6 +225,18 @@ static void log_ticks(const char *what, const uint32_t *ticks, uint32_t frames)
 	log_line("%s:%s\n", what, line);
 }
 
+/* how long the music kept the card and the CPU, and any gap heard */
+static void log_music(uint32_t frames)
+{
+	uint32_t reading, decoding;
+
+	music_took(&reading, &decoding);
+	log_line(
+		"music %lu frames short, us a frame: reading %lu, decoding %lu\n",
+		(unsigned long)music_short(), ticks_us(reading, frames),
+		ticks_us(decoding, frames));
+}
+
 /* the steps' times to the log, and begun again */
 static void log_steps(void)
 {
@@ -234,6 +250,7 @@ static void log_steps(void)
 		 ticks_us(busy, frames), FRAME_US, (unsigned long)steps_frames);
 	log_ticks("us a frame", step_ticks, frames);
 	log_ticks("longest once, us", step_most, 1);
+	log_music(frames);
 	log_line("frames over %d ms: %lu, longest %lu ms\n", LONG_MS,
 		 (unsigned long)long_frames, (unsigned long)frame_most);
 	memset(step_ticks, 0, sizeof(step_ticks));
@@ -256,6 +273,26 @@ static void show_pc(int row)
 	for (i = 0; i < 8; i++)
 		text[4 + i] = "0123456789abcdef"[pc >> (28 - 4 * i) & 15];
 	page_text(row, 0, text, 0xFFFFFFFFu);
+}
+
+/* buttons pressed since the last report */
+static uint32_t presses;
+
+/* What the buttons go to, for a report of a game that takes none. */
+static void log_keys(const struct xi_zone *z)
+{
+	log_line(
+		"keys: %lu pressed, held %03lx, tab %d, status %d, for:%s%s%s%s%s%s%s%s%s%s%s\n",
+		(unsigned long)presses, (unsigned long)keysHeld(), tab_shown(),
+		z ? z->status : -1, chat_typing() ? " chat" : "",
+		dialog_open() ? " dialog" : "",
+		dialog_typing() ? " answer" : "",
+		group_typing() ? " group" : "", ask_typing() ? " ask" : "",
+		death_open() ? " death" : "", shop_open() ? " shop" : "",
+		command_open() ? " command" : "", menu_open() ? " menu" : "",
+		cutscene_running() ? " event" : "",
+		z && (fishing_busy(z) || craft_busy(z)) ? " work" : "");
+	presses = 0;
 }
 
 static void watch(void)
@@ -330,26 +367,66 @@ static float walk_at(float pos[3], float *yaw, int speed, uint32_t held,
 	return hypotf(pos[0] - x, pos[2] - w);
 }
 
+static void to_fixed(const float pos[3], int32_t out[3])
+{
+	for (int i = 0; i < 3; i++)
+		out[i] = (int32_t)(pos[i] * 256);
+}
+
+/* the part of a flat map the screen showed last, as map_view() takes it */
+static struct {
+	int x, y, zoom;
+} view = { 0, 0, 256 };
+
+/* entity i's place across the screen; 0 when it is not on it */
+static int on_screen(const struct xi_zone *z, int i, int *x)
+{
+	int32_t at[3];
+	int y, depth;
+
+	to_fixed(z->entity[i].pos, at);
+	map_project(at, x, &y, &depth);
+	*x = (*x - view.x) * view.zoom >> 8;
+	y = (y - view.y) * view.zoom >> 8;
+	/* feet just below the screen still show the rest of someone */
+	return *x >= 0 && *x < SCREEN_WIDTH && y >= 0 && y < SCREEN_HEIGHT + 32;
+}
+
+/* the next target to the right (dir 1) or left, or the nearest at first */
+static void step_side(struct xi_zone *z, int dir)
+{
+	if (!z || !z->logged_in)
+		return;
+	if (g_target < 0)
+		target_step(z, z->pos, z->yaw + (float)M_PI / 2, 1);
+	else
+		target_side(z, z->pos, dir, on_screen);
+	log_line("target %d by side %d\n", g_target, dir);
+}
+
+/* B is the camera's and the targets' till let go, and was used for them */
+static bool b_ours, b_used;
+
 /*
  * Y held turns a 3D map's camera with the D-pad's left and right, tilts
  * it with up and down, and brings it closer with L or further with R.
- * B held brings it closer with up and further with down. A tap of B on
- * its own lets the target go, given back on its release. Y or B pressed
- * while L or R is held is the cross bar's. Takes the keys the camera
- * used out of held and down. True when the camera moved.
+ * B held brings it closer with up and further with down, and picks the
+ * next target to the left or right, on any map. A tap of B on its own is
+ * given back on its release. Y or B pressed while L or R is held is the
+ * cross bar's. Takes the keys used here out of held and down. True when
+ * the camera moved.
  */
-static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt)
+static bool camera_keys(struct xi_zone *z, uint32_t *held, uint32_t *down,
+			uint32_t up, float dt)
 {
 	const uint32_t pad = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
 	const uint32_t lr = KEY_L | KEY_R;
-	static bool y_ours, b_ours, b_used;
+	static bool y_ours;
 	float yaw = map_yaw(), tilt = 0;
 	int closer = 0;
 
-	if (!map_is_3d())
-		return false;
 	if (*down & KEY_Y)
-		y_ours = !(*held & lr);
+		y_ours = map_is_3d() && !(*held & lr);
 	if (*down & KEY_B)
 		b_ours = !(*held & lr);
 	if (*held & KEY_Y && y_ours) {
@@ -368,14 +445,16 @@ static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt)
 		*held &= ~(pad | lr);
 		*down &= ~(pad | lr | KEY_Y);
 	} else if (*held & KEY_B && b_ours) {
-		if (*held & (KEY_UP | KEY_DOWN))
+		if (*held & pad)
 			b_used = true;
 		if (*held & KEY_UP)
 			closer += (int)(ZOOM_RATE * dt);
 		if (*held & KEY_DOWN)
 			closer -= (int)(ZOOM_RATE * dt);
-		*held &= ~(KEY_UP | KEY_DOWN);
-		*down &= ~(KEY_UP | KEY_DOWN);
+		if (*down & (KEY_LEFT | KEY_RIGHT))
+			step_side(z, *down & KEY_RIGHT ? 1 : -1);
+		*held &= ~pad;
+		*down &= ~pad;
 	}
 	if (b_ours)
 		*down &= ~KEY_B;
@@ -384,20 +463,22 @@ static bool camera_keys(uint32_t *held, uint32_t *down, uint32_t up, float dt)
 			*down |= KEY_B;
 		b_ours = b_used = false;
 	}
+	if (!map_is_3d())
+		return false;
 	if (tilt != 0 || closer)
 		map_tilt(tilt, closer);
 	return (yaw != map_yaw() && map_set_yaw(yaw)) || tilt != 0 || closer;
 }
 
-/* Y tapped twice within this is the map, not a target. */
+/* Y tapped twice within this is the map. */
 #define DOUBLE_TAP_MS 350
 
 /*
- * Y pressed and let go on its own, with no camera key used between: the
- * next friend to target, us first. The camera and L or R held keep the
- * button, as do the pages. Called every frame with the keys as read.
+ * Y pressed and let go on its own, with no camera key used between. The
+ * camera and L or R held keep the button, as do the pages. Called every
+ * frame with the keys as read.
  */
-static bool friend_tap(uint32_t held, uint32_t down, uint32_t up, bool free)
+static bool y_tap(uint32_t held, uint32_t down, uint32_t up, bool free)
 {
 	const uint32_t used = KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT |
 			      KEY_L | KEY_R;
@@ -443,6 +524,10 @@ static bool autorun(uint32_t down, bool blocked)
 	}
 	return on;
 }
+
+/* the server's logout countdown, and when we asked (0 for none) */
+#define LOGOUT_MS 30000
+static uint64_t logout_at;
 
 /*
  * The Log tab's L3: with a target, the camera locks on it or lets go;
@@ -509,9 +594,51 @@ static void follow(float yaw, float dt)
 	map_set_yaw(map_yaw() + turn);
 }
 
-/* the server's logout countdown, and when we asked (0 for none) */
-#define LOGOUT_MS 30000
-static uint64_t logout_at;
+/* a second of slack, and how long the server is silent once it is over */
+#define LOGOUT_SLACK_MS 1000
+#define LOGOUT_QUIET_MS 4000
+
+/*
+ * Watches the countdown. The server says once that we are out, in a
+ * packet that can be lost, and then never speaks again: its silence as
+ * the countdown ends is the logout too, not a lost link. Standing up
+ * cancels the countdown.
+ */
+static void logout_watch(const struct xi_zone *z)
+{
+	static bool rested;
+
+	if (!logout_at) {
+		rested = false;
+		return;
+	}
+	if (z->status == 33) {
+		rested = true;
+	} else if (rested) {
+		logout_at = 0;
+		return;
+	}
+	if (xi_ms() - logout_at >= LOGOUT_MS - LOGOUT_SLACK_MS &&
+	    net_quiet_ms() >= LOGOUT_QUIET_MS) {
+		log_line("logged out: the server is silent\n");
+		net_leave();
+	}
+}
+
+/* asks the server to log us out; asked again, leaves without the wait */
+static void log_out(struct xi_zone *z)
+{
+	uint64_t now = xi_ms();
+
+	if (logout_at && now - logout_at < LOGOUT_MS) {
+		logout_at = 0;
+		net_leave();
+	} else {
+		xi_zone_logout(z);
+		logout_at = now;
+	}
+	log_line("logging out\n");
+}
 
 static float walk(struct xi_zone *z, uint32_t held, float dt)
 {
@@ -639,15 +766,11 @@ static int gait(float pace, int base, int still, int sprite,
 	ms = look && gear_ready(look) ? gear_cycle_ms(look, motion) : 0;
 	if (!ms)
 		ms = npc_cycle_ms(sprite, motion);
-	if (ms)
-		*phase = fmodf(*phase + dt * 1000 * rate / ms, 1.0f);
+	if (ms) {
+		*phase += dt * 1000 * rate / ms;
+		*phase -= (int)*phase;
+	}
 	return motion;
-}
-
-static void to_fixed(const float pos[3], int32_t out[3])
-{
-	for (int i = 0; i < 3; i++)
-		out[i] = (int32_t)(pos[i] * 256);
 }
 
 /* Draws the character the offline viewer walks, a Hume with no gear. */
@@ -673,7 +796,8 @@ static void add_offline_self(const float pos[3], float yaw, float pace,
 
 static bool is_crystal(const struct xi_entity *e)
 {
-	return !strncmp(e->name, "Home Point", 10);
+	return !strncmp(e->name, "Home Point", 10) ||
+	       !strncmp(e->name, "HomePoint", 9);
 }
 
 /*
@@ -775,6 +899,8 @@ static struct gear_look *our_look(const struct xi_zone *z,
 #define DRESS_REACH 20.0f
 /* the most a character is moved to stand on the floor (yalms) */
 #define SNAP_MAX 3.0f
+/* a floor this little above one is a step or a slope, not a counter */
+#define SNAP_STEP 0.6f
 /* yalms either way: characters further are not drawn or moved */
 #define SHOW_REACH 24.0f
 
@@ -925,6 +1051,7 @@ static void log_parts(void)
 						 "gait", "add" };
 	char line[120];
 	int i, n = 0, begun, dropped, behind, reads, looks;
+	struct npc_work work;
 
 	for (i = 0; i < PARTS; i++)
 		n += snprintf(line + n, sizeof(line) - n, " %s:%lu", name[i],
@@ -934,6 +1061,12 @@ static void log_parts(void)
 	gear_counts(&reads, &looks);
 	log_line("gear: %d dressed at most, %d read, %d let go\n", dressed_most,
 		 reads, looks);
+	work = npc_worked();
+	log_line(
+		"pictures: %lu drawn again (%lu dressed, %lu not there), %lu unpacked, %lu ms\n",
+		(unsigned long)work.drawn, (unsigned long)work.dressed,
+		(unsigned long)work.missing, (unsigned long)work.unpacked,
+		ticks_us(work.ticks, 1000));
 	map_loads(&begun, &dropped, &behind);
 	log_line("map chunks: %d loaded, %d given up, %d frames behind\n",
 		 begun, dropped, behind);
@@ -982,31 +1115,45 @@ static struct pose *pose_for(int i, uint32_t frame)
 }
 
 /*
- * The characters near enough to be drawn, or nearly so. Looking through
- * every entity takes 2 ms, so it is done every NEAR_EVERY frames.
+ * The characters near enough to be drawn, or nearly so, looked for every
+ * NEAR_EVERY frames.
  */
 #define NEAR_EVERY 4
 #define NEAR_MOST 256
 #define NEAR_REACH (SHOW_REACH + 4.0f)
-static int characters_near(const struct xi_zone *z, uint32_t frame,
-			   const uint16_t **list)
+static uint16_t near_list[NEAR_MOST];
+static int nnear;
+
+static void find_near(const struct xi_zone *z)
 {
-	static uint16_t near[NEAR_MOST];
-	static int n;
-	int i;
+	static int32_t away[NEAR_MOST];
+	const uint16_t *list;
+	int j, k, n = entities_listed(&list);
 
-	*list = near;
-	if (frame % NEAR_EVERY)
-		return n;
-	n = 0;
-	for (i = 0; i < XI_ENTITIES && n < NEAR_MOST; i++) {
-		const struct xi_entity *e = &z->entity[i];
+	nnear = 0;
+	for (k = 0; k < n; k++) {
+		const struct xi_entity *e = &z->entity[list[k]];
+		int32_t dx, dz, d;
 
-		if (e->seen && fabsf(e->pos[0] - z->pos[0]) < NEAR_REACH &&
-		    fabsf(e->pos[2] - z->pos[2]) < NEAR_REACH)
-			near[n++] = (uint16_t)i;
+		if (!e->seen)
+			continue;
+		dx = (int32_t)((e->pos[0] - z->pos[0]) * 16);
+		dz = (int32_t)((e->pos[2] - z->pos[2]) * 16);
+		if (abs(dx) >= (int)(NEAR_REACH * 16) ||
+		    abs(dz) >= (int)(NEAR_REACH * 16))
+			continue;
+		d = dx * dx + dz * dz;
+		if (nnear < NEAR_MOST)
+			nnear++;
+		else if (d >= away[NEAR_MOST - 1])
+			continue;
+		for (j = nnear - 1; j > 0 && away[j - 1] > d; j--) {
+			away[j] = away[j - 1];
+			near_list[j] = near_list[j - 1];
+		}
+		away[j] = d;
+		near_list[j] = list[k];
 	}
-	return n;
 }
 
 /*
@@ -1014,10 +1161,12 @@ static int characters_near(const struct xi_zone *z, uint32_t frame,
  * gives. That height is for where the character is, but it is drawn
  * behind that on a slope, so it can stand inside the ground. One who
  * walks is looked for every few frames, one who stands only once.
+ * col_floor() gives the highest floor in reach, which for one beside a
+ * counter or under an awning is its top: the nearer of two is taken.
  */
 static float floor_under(struct pose *p, const float place[3], bool turn)
 {
-	float h;
+	float h, low;
 
 	if (!turn || (p->floor_found &&
 		      !memcmp(p->floor_at, place, sizeof(p->floor_at))))
@@ -1026,6 +1175,10 @@ static float floor_under(struct pose *p, const float place[3], bool turn)
 	p->floor_off = 0.0f;
 	p->floor_found =
 		col_floor(place[0], place[1], place[2], SNAP_MAX, 0, &h);
+	if (p->floor_found &&
+	    col_floor(place[0], place[1], place[2], SNAP_STEP, 0, &low) &&
+	    fabsf(low - place[1]) < fabsf(h - place[1]))
+		h = low;
 	if (p->floor_found && fabsf(h - place[1]) < SNAP_MAX)
 		p->floor_off = h - place[1];
 	return p->floor_off;
@@ -1037,12 +1190,11 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 	static uint64_t we_died;
 	static struct work our_work;
 	static uint32_t frame;
-	const uint16_t *near;
 	struct pose *pose;
 	struct gear_look look;
 	struct gear_look *dress = NULL;
 	int32_t at[3];
-	int i, k, n, motion, sprite, swing, dressed = 0;
+	int i, k, motion, sprite, swing, dressed = 0;
 	uint16_t phase;
 
 	part_at = systemCounterGetTicks();
@@ -1061,12 +1213,13 @@ static void add_characters(const struct xi_zone *z, float pace, float dt)
 			swing >= 0 ? swing : motion, phase, NULL);
 	part_end(PART_OURS);
 	frame++;
-	n = characters_near(z, frame, &near);
-	for (k = 0; k < n; k++) {
-		const struct xi_entity *e = &z->entity[near[k]];
+	if (!(frame % NEAR_EVERY))
+		find_near(z);
+	for (k = 0; k < nnear; k++) {
+		const struct xi_entity *e = &z->entity[near_list[k]];
 		float place[3], their_pace, dx, dz;
 
-		i = near[k];
+		i = near_list[k];
 		if ((e->kind != XI_PLAYER && e->kind != XI_DRESSED &&
 		     e->kind != XI_MODEL) ||
 		    !e->seen || e->id == z->login->character ||
@@ -1176,7 +1329,7 @@ static void shade_vblank(void)
 	REG_BLDCNT = BLEND_FADE_BLACK | BLEND_SRC_BG0 | BLEND_SRC_BG2 |
 		     BLEND_SRC_BACKDROP | BLEND_DST_BG0 | BLEND_DST_BG2 |
 		     BLEND_DST_BG3;
-	REG_BLDY = BLDY_EVY(dark);
+	REG_BLDY = BLDY_EVY(dark > map3d_night() ? dark : map3d_night());
 	/* an event's fade takes the room and the characters too */
 	if (fade) {
 		REG_BLDCNT = (fade < 0 ? BLEND_FADE_BLACK : BLEND_FADE_WHITE) |
@@ -1185,6 +1338,16 @@ static void shade_vblank(void)
 			     BLEND_DST_BG0 | BLEND_DST_BG2 | BLEND_DST_BG3;
 		REG_BLDY = BLDY_EVY(abs(fade));
 	}
+}
+
+/* the loading screen's black, else the lightning's white */
+static void bright_vblank(void)
+{
+	int black = loading_dark(), white = weather_flash();
+
+	REG_MASTER_BRIGHT = black ? 2 << 14 | black :
+			    white ? 1 << 14 | white :
+				    0;
 }
 
 /* the largest block the heap can give, in KB: what is left to load into */
@@ -1223,6 +1386,9 @@ static void say_problem(const char *fmt, int zone)
 	log_line("%s\n", line);
 }
 
+/* the loading screen's steps in open_zone */
+#define OPEN_STEPS 4
+
 /*
  * Opens a zone's map, NPCs and collision from the data folder, in
  * place of the zone's open. Inside our Mog House, room's in place of the
@@ -1234,6 +1400,7 @@ static void open_zone(int zone, int room)
 
 	house_close();
 	ships_close();
+	loading_begin(zone);
 	snprintf(dir, sizeof(dir), room ? "%s/maps/mh%d" : "%s/maps/%d",
 		 data_dir(), room ? room : zone);
 	if (map_open(dir))
@@ -1242,17 +1409,21 @@ static void open_zone(int zone, int room)
 		map3d_indoors();
 	else
 		map3d_sky(zone);
+	loading_step(1, OPEN_STEPS);
 	doors_open(dir);
 	if (npc_open(dir) && !room)
 		say_problem("No NPCs in zone %d.", zone);
+	loading_step(2, OPEN_STEPS);
 	if (room ? !move_open_room(room) : !move_open(zone))
 		say_problem("No collision for zone %d.", zone);
 	if (room)
 		house_open(room);
+	loading_step(3, OPEN_STEPS);
 	log_line("zone %d room %d open, %d KB free, %d in one piece\n", zone,
 		 room, total_free_kb(), largest_free_kb());
 	lines_open(zone);
 	dialog_zone(zone);
+	loading_step(OPEN_STEPS, OPEN_STEPS);
 }
 
 /*
@@ -1267,12 +1438,37 @@ static double vana_seconds(const struct xi_zone *z)
 
 #define AURORA_WEATHER 16
 
+/*
+ * Whether the zone's collision is over our head, so the rain stops under
+ * a roof. A line goes up ROOF_UP yalms from ROOF_FROM over our feet,
+ * clear of the floor we stand on, every 16 frames (FFXI's up is -y).
+ */
+#define ROOF_FROM 2.0f
+#define ROOF_UP 30.0f
+static bool roofed(const float at[3], unsigned int frames)
+{
+	static bool over;
+
+	if (!(frames & 15)) {
+		float from[3] = { at[0], at[1] - ROOF_FROM, at[2] };
+		float to[3] = { at[0], at[1] - ROOF_FROM - ROOF_UP, at[2] };
+
+		over = col_ready() && col_ray(from, to, 0) < 1.0f;
+	}
+	return over;
+}
+
+/* the weather the sky last showed, for the falling rain and snow */
+static int sky_weather;
+
 /* the sky's colours from the hour and the weather, fine offline */
 static void sky_now(const struct xi_zone *z)
 {
 	double seconds = vana_seconds(z);
 	float hour = (float)fmod(seconds / 144.0, 24.0);
-	int weather = z ? z->weather : 0;
+	/* settings.txt's weather_offline=, to try one with no server */
+	int weather = z ? z->weather :
+			  atoi(settings_get("weather_offline", "0"));
 
 	/* a scene has its own hour, and the weather of the place it was made */
 	if (ev_hour() >= 0)
@@ -1282,6 +1478,9 @@ static void sky_now(const struct xi_zone *z)
 	else if (cutscene_area())
 		weather = AURORA_WEATHER;
 	map3d_weather(hour, weather);
+	if (weather != sky_weather)
+		log_line("weather %d\n", weather);
+	sky_weather = weather;
 	if (cutscene_area() == 541)
 		map3d_scene_sky();
 }
@@ -1337,7 +1536,7 @@ static void draw_info(struct xi_zone *z, int fps, int walk_ms, int cx, int cy,
 static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		     int walk_ms, int cx, int cy, int room, const char *near)
 {
-	const char *hint = "A command  L/R foe  Y friend  X menu";
+	const char *hint = "A act  B+</> target  START menu";
 	/* an event's line is the top screen's; its questions are asked here */
 	bool asked = dialog_open() &&
 		     (!dialog_reading() || dialog_item_shown());
@@ -1348,6 +1547,10 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		mapview_draw(zone, z ? z->pos : me, z);
 		return;
 	}
+	/* the menu has the party's rows as well */
+	page_set_tall(tab_shown() == TAB_MENU && !chat_typing() && !asked &&
+		      !death_open() && !shop_open() && !command_open() &&
+		      !dialog_typing() && !group_typing() && !ask_typing());
 	/* the keyboard has the whole screen */
 	if (chat_typing()) {
 		chat_draw();
@@ -1395,7 +1598,8 @@ static void draw_tab(struct xi_zone *z, const float *me, int zone, int fps,
 		draw_info(z, fps, walk_ms, cx, cy, room, near);
 		break;
 	}
-	party_draw(z);
+	if (!page_tall)
+		party_draw(z);
 	tabs_draw(dialog_reading() ? "A next" : hint);
 }
 
@@ -1413,7 +1617,7 @@ static const char *tag_name(const struct xi_zone *z, int i)
 }
 
 struct tag {
-	int i, x, y;
+	int i, x, y, depth;
 	float far;
 };
 
@@ -1458,66 +1662,83 @@ static void effects_show(const struct xi_zone *z)
 }
 
 /*
- * The HUD from the zone: names over heads, the target's first with its
- * HP, then the nearest others' that Options show; and the cross bar's
- * layer (crossbar_layer()) while L or R is held
+ * The names over heads, the target's first with its HP, then the nearest
+ * others' that Config shows, and the target's arrow
  */
-static void hud_online(const struct xi_zone *z, int layer)
+static void tags_online(const struct xi_zone *z)
 {
 	static const float nowhere[3];
 	const float *me = z->self_index < XI_ENTITIES ?
 				  z->entity[z->self_index].pos :
 				  nowhere;
 	struct tag tag[HUD_LABELS];
-	int first = 0, n, i, k, x, y, hpp;
+	int first = 0, n, i, j, k, x, y, hpp, depth;
 	int32_t at[3];
 
 	if (g_target >= 0 && nametag_shown(z, g_target, g_target) &&
 	    tag_name(z, g_target)) {
 		to_fixed(z->entity[g_target].pos, at);
-		if (npc_head(z->entity[g_target].id, &x, &y) ||
-		    npc_at(at, &x, &y))
-			tag[first++] = (struct tag){ g_target, x, y, 0 };
+		if (npc_head(z->entity[g_target].id, &x, &y, &depth) ||
+		    npc_at(at, &x, &y, &depth))
+			tag[first++] = (struct tag){ g_target, x, y, depth, 0 };
 	}
 	/* the nearest others, in tag[first] to tag[n - 1] */
-	for (i = 0, n = first; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
-		float dx = e->pos[0] - me[0], dz = e->pos[2] - me[2];
-		float far = dx * dx + dz * dz;
+	for (j = 0, n = first; j < nnear; j++) {
+		const struct xi_entity *e = &z->entity[near_list[j]];
+		float dx, dz, far;
 
-		if (!e->seen || e->hidden || i == g_target ||
-		    (n == HUD_LABELS && far >= tag[n - 1].far) ||
+		i = near_list[j];
+		if (!e->seen || e->hidden || i == g_target)
+			continue;
+		dx = e->pos[0] - me[0];
+		dz = e->pos[2] - me[2];
+		far = dx * dx + dz * dz;
+		if ((n == HUD_LABELS && far >= tag[n - 1].far) ||
 		    !nametag_shown(z, i, g_target) || !tag_name(z, i) ||
-		    !npc_head(e->id, &x, &y))
+		    !npc_head(e->id, &x, &y, &depth))
 			continue;
 		if (n < HUD_LABELS)
 			n++;
 		for (k = n - 1; k > first && tag[k - 1].far > far; k--)
 			tag[k] = tag[k - 1];
-		tag[k] = (struct tag){ i, x, y, far };
+		tag[k] = (struct tag){ i, x, y, depth, far };
 	}
 	for (k = n; k < HUD_LABELS; k++)
-		hud_label(k, NULL, 0, 0, 0);
+		hud_label(k, NULL, 0, 0, 0, 0);
 	for (k = 0; k < n; k++) {
 		const struct xi_entity *e = &z->entity[tag[k].i];
 
 		hpp = k < first && (e->monster || e->is_player) ? e->hpp : -1;
-		hud_label(k, tag_name(z, tag[k].i), hpp, tag[k].x, tag[k].y);
+		hud_label(k, tag_name(z, tag[k].i), hpp, tag[k].x, tag[k].y,
+			  tag[k].depth);
 	}
 	x = first ? tag[0].x : 0;
 	y = first ? tag[0].y : 0;
 	if (g_target >= 0 && z->entity[g_target].seen && !first) {
 		to_fixed(z->entity[g_target].pos, at);
-		if (!npc_head(z->entity[g_target].id, &x, &y) &&
-		    !npc_at(at, &x, &y))
+		if (!npc_head(z->entity[g_target].id, &x, &y, &depth) &&
+		    !npc_at(at, &x, &y, &depth))
 			x = y = -100;
 	}
 	hud_mark(g_target >= 0 && z->entity[g_target].seen, x, y, first,
 		 camera_locked());
+}
+
+/* the cross bar's layer (crossbar_layer()) while L or R is held */
+static void hud_online(const struct xi_zone *z, int layer)
+{
 	sub = 2;
 	crossbar_draw(z, layer);
 	sub = 3;
 	effects_show(z);
+}
+
+/* a made-up name over the player, for the offline viewer */
+static void tags_sample(void)
+{
+	hud_label(0, "Brunhilde", 100, SCREEN_WIDTH / 2, 70,
+		  map3d_player_depth());
+	hud_mark(true, SCREEN_WIDTH / 2, 70, true, false);
 }
 
 /* the HUD with made-up values, to see it in the offline viewer */
@@ -1543,14 +1764,12 @@ static void hud_sample(int layer, int frames)
 
 	hud_cast("Cure II", frames % 120 * 100 / 120);
 	hud_effects(effect, left, 3);
-	hud_label(0, "Brunhilde", 100, SCREEN_WIDTH / 2, 70);
-	hud_mark(true, SCREEN_WIDTH / 2, 70, true, false);
 	hud_bar(slot, layer ? (layer - 1) % 2 + 1 : 0);
 	if (frames % 1800 == 1) {
 		hud_say("Brunhilde", npc);
 		chat_line(0, "Brunhilde: Welcome to my shop.");
 	} else if (frames % 1800 == 900) {
-		hud_say("Tell", "Cid>> The airship is ready.");
+		hud_note("Tell", "Cid>> The airship is ready.");
 		chat_line(3, "Cid>> The airship is ready.");
 	}
 }
@@ -1623,6 +1842,8 @@ int main(void)
 	int zoom = 256, zone = 0, seconds = 0;
 	uint32_t changes = 0, moved = 0;
 	bool housed = false;
+	/* the server has put us somewhere */
+	bool placed = false;
 	/* the Mog House room open, or 0 */
 	int house = 0;
 	bool turned = false;
@@ -1648,6 +1869,7 @@ int main(void)
 	icons_init();
 	dialog_init();
 	crossbar_init();
+	weather_init();
 	music_init();
 	z = go_online();
 	if (z) {
@@ -1682,6 +1904,9 @@ int main(void)
 		/* settings.txt's pos=x,y,z, in yalms, to try a place */
 		sscanf(settings_get("pos", ""), "%f,%f,%f", &me[0], &me[1],
 		       &me[2]);
+		/* and yaw=degrees, to look from there one way */
+		if (*settings_get("yaw", ""))
+			map3d_set_yaw(atof(settings_get("yaw", "")));
 	}
 	map_project(start, &cx, &cy, &depth);
 	irqSet(IRQ_VBLANK, watch);
@@ -1690,7 +1915,7 @@ int main(void)
 	for (;;) {
 		uint32_t held, down;
 		int layer;
-		bool tapped;
+		bool tapped, free_keys;
 		touchPosition touch = { 0 };
 		bool changed, was_typing;
 		const char *near;
@@ -1719,10 +1944,10 @@ int main(void)
 					"%d fps, %d KB free, %d in one piece\n",
 					fps, total_free_kb(),
 					largest_free_kb());
-				log_line("music %lu frames short\n",
-					 (unsigned long)music_short());
 				log_steps();
 				log_parts();
+				log_keys(z);
+				log_flush();
 			}
 		}
 		shown++;
@@ -1731,6 +1956,7 @@ int main(void)
 		scanKeys();
 		held = keysHeld();
 		down = keysDown();
+		presses += down != 0;
 		if (down & KEY_TOUCH)
 			touchRead(&touch);
 		/* an event or a Raise offer takes the screen from the keys */
@@ -1749,10 +1975,17 @@ int main(void)
 		if (mapview_shown() && down & KEY_TOUCH &&
 		    touch.py < SCREEN_HEIGHT - 8)
 			mapview_zoom();
-		tapped = friend_tap(held, down, keysUp(),
-				    !chat_typing() && !dialog_open() &&
-					    !death_open() && !shop_open() &&
-					    !menu_open() && !command_open());
+		free_keys = !chat_typing() && !dialog_open() && !death_open() &&
+			    !shop_open() && !menu_open() && !command_open();
+		tapped = y_tap(held, down, keysUp(), free_keys);
+		if (free_keys && down & KEY_X && z && z->logged_in &&
+		    !(held & (KEY_L | KEY_R | KEY_Y | KEY_B)))
+			target_party_step(z, 1);
+		/* a scene, a page or a keyboard keeps START from the menu */
+		if (dialog_open() || death_open() || shop_open() ||
+		    command_open() || cutscene_running() || chat_typing() ||
+		    group_typing() || ask_typing())
+			down &= ~KEY_START;
 		down = dialog_input(down, touch.px, touch.py);
 		if (!chat_typing() && !dialog_open())
 			down = death_input(down);
@@ -1787,8 +2020,10 @@ int main(void)
 			/* a tell begun from a page types with touches */
 			if (!was_typing || !chat_typing())
 				down &= ~KEY_TOUCH;
-		} else if (!chat_typing() &&
-			   camera_keys(&held, &down, keysUp(), dt)) {
+			b_ours = b_used = false;
+		} else if (chat_typing()) {
+			b_ours = b_used = false;
+		} else if (camera_keys(z, &held, &down, keysUp(), dt)) {
 			turned = true;
 		}
 		photo_keys(&held, &down);
@@ -1810,8 +2045,6 @@ int main(void)
 				last_tap = 0;
 			} else {
 				last_tap = now;
-				if (z && z->logged_in)
-					target_party_step(z, 1);
 			}
 		}
 		switch (chat_button(down, touch.px, touch.py)) {
@@ -1832,11 +2065,10 @@ int main(void)
 			break;
 		}
 		if (!chat_typing() && !group_typing() && !ask_typing())
-			layer = battle_input(z && z->logged_in &&
-						     !cutscene_running() ?
-						     z :
-						     NULL,
-					     down, held, keysUp());
+			layer = battle_input(
+				z && z->logged_in && !cutscene_running() ? z :
+									   NULL,
+				down, held);
 		chat_input(z, down, touch.px, touch.py);
 		{
 			const uint32_t other = KEY_Y | KEY_B | KEY_L | KEY_R;
@@ -1867,21 +2099,12 @@ int main(void)
 					log_line("lid shut: logging out\n");
 				}
 			}
-			if (down & KEY_START && !chat_typing() &&
-			    !group_typing() && !ask_typing()) {
-				uint64_t now = xi_ms();
-
-				/* a second Start leaves without the wait */
-				if (logout_at && now - logout_at < LOGOUT_MS) {
-					logout_at = 0;
-					net_leave();
-				} else {
-					xi_zone_logout(z);
-					logout_at = now;
-				}
-			}
+			if (shop_logout_asked())
+				log_out(z);
 			step_to(STEP_NET);
+			logout_watch(z);
 			if (!net_poll()) {
+				logout_at = 0;
 				/* the map hides the text pages below */
 				mapview_show(false);
 				/* no signing in again until someone is there */
@@ -1920,6 +2143,8 @@ int main(void)
 			/* a new zone, or a place the server put us in it */
 			if (z->changes != changes || z->moved != moved) {
 				if (z->changes != changes) {
+					entities_all(z);
+					loading_begin(0);
 					shop_close();
 					group_close();
 					craft_close();
@@ -1930,17 +2155,24 @@ int main(void)
 				changes = z->changes;
 				moved = z->moved;
 				lines_arrived();
+				placed = true;
 			}
 			/* told once the login that says so has come */
 			if (z->logged_in && z->in_mog_house != housed) {
 				housed = z->in_mog_house;
 				if (housed)
-					chat_line(0, "Leave: More, Options.");
+					chat_line(0, "Leave: Menu, Config.");
 			}
 			if (z->logged_in) {
 				uint64_t t = xi_ms();
 
 				step_to(STEP_WALK);
+				entities_frame(z);
+				/* a scene can put us under the floor */
+				if (placed && !cutscene_running()) {
+					move_unsink(z->pos);
+					placed = false;
+				}
 				went = walk(z, held, dt);
 				/* walking cancels the server's countdown */
 				if (went > 0)
@@ -2019,6 +2251,9 @@ int main(void)
 			step_to(STEP_TURN);
 			npc_turned();
 		}
+		view.x = x;
+		view.y = y;
+		view.zoom = zoom;
 		step_to(STEP_VIEW);
 		changed |= map_view(x, y, zoom);
 		step_to(STEP_DOORS);
@@ -2031,6 +2266,10 @@ int main(void)
 			demo_effects(at);
 		step_to(STEP_FX);
 		fx_draw(z && z->logged_in ? z : NULL, x, y);
+		if (z)
+			tags_online(z);
+		else
+			tags_sample();
 		step_to(STEP_MAP);
 		map_flush();
 		step_to(STEP_HUD);
@@ -2041,14 +2280,22 @@ int main(void)
 			hud_sample(layer, frames);
 		sub = 4;
 		if (!(frames & 3) && (!z || z->logged_in))
-			radar_draw(z, z ? z->pos : me, zone, vana_seconds(z));
+			radar_draw(z, z ? z->pos : me, zone, vana_seconds(z),
+				   sky_weather);
 		sub = 5;
 		hud_hide(ev_hud_hidden() || photo_active());
 		hud_draw();
+		weather_frame(sky_weather,
+			      map_is_3d() && !house && !room &&
+				      !loading_shown() && !photo_active() &&
+				      !roofed(z ? z->pos : me, frames));
 		sub = 0;
 
 		frames++;
-		if (keysDown() || g_tab_dirty || !(frames & 15)) {
+		loading_tick(zone && (!z || z->logged_in) && map_ready());
+		if (loading_shown()) {
+			/* the loading screen has the tab's place */
+		} else if (keysDown() || g_tab_dirty || !(frames & 15)) {
 			g_tab_dirty = 0;
 			uint64_t began = systemCounterGetTicks();
 			uint32_t keys = keysDown();
@@ -2061,17 +2308,25 @@ int main(void)
 		}
 		step_to(STEP_LOAD);
 		map_work();
+		gallery_work();
 		if (!heapguard_check())
 			stop("Heap guard: a block was broken. See log.txt");
 		step_to(STEP_IDLE);
 		cothread_yield_irq(IRQ_VBLANK);
 		step_to(STEP_VBLANK);
-		npc_vblank();
-		fx_vblank();
-		photo_vblank();
+		if (!gallery_vblank(menu_open() && !loading_shown() &&
+				    !dialog_open() && !death_open() &&
+				    !shop_open() && !command_open() &&
+				    !cutscene_running())) {
+			npc_vblank();
+			fx_vblank();
+			hud_labels_vblank();
+			photo_vblank();
+		}
 		map_vblank();
 		hud_vblank();
 		shade_vblank();
+		bright_vblank();
 		oamUpdate(&oamMain);
 		step_to(STEP_MUSIC);
 		music_frame();

@@ -20,6 +20,7 @@
 #include <nds.h>
 
 #include "data.h"
+#include "entities.h"
 #include "fx.h"
 #include "lz11.h"
 #include "map.h"
@@ -361,7 +362,7 @@ static bool place_of(const struct xi_zone *z, uint32_t id, int *x, int *y,
 		     int32_t *depth)
 {
 	int32_t at[3];
-	int i, d;
+	int i, k, d;
 
 	if (z && id && id == z->login->character) {
 		for (i = 0; i < 3; i++)
@@ -370,19 +371,14 @@ static bool place_of(const struct xi_zone *z, uint32_t id, int *x, int *y,
 		*depth = d;
 		return true;
 	}
-	for (i = 0; z && id && i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
-
-		if (!e->seen || e->id != id)
-			continue;
-		at[0] = (int32_t)(e->pos[0] * 256);
-		at[1] = (int32_t)(e->pos[1] * 256);
-		at[2] = (int32_t)(e->pos[2] * 256);
-		map_project(at, x, y, &d);
-		*depth = d;
-		return true;
-	}
-	return false;
+	k = z && id ? entity_find(z, id) : -1;
+	if (k < 0)
+		return false;
+	for (i = 0; i < 3; i++)
+		at[i] = (int32_t)(z->entity[k].pos[i] * 256);
+	map_project(at, x, y, &d);
+	*depth = d;
+	return true;
 }
 
 /* Stands a cell in the 3D map, at the depth of its step on the line. */

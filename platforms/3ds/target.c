@@ -111,6 +111,40 @@ void target_step(const struct xi_zone *z, const float me[3], float yaw,
 		g_target = pick;
 }
 
+int target_side(const struct xi_zone *z, const float me[3], int dir,
+		int (*where)(const struct xi_zone *z, int i, int *x))
+{
+	int now = 0, best = 0, end = 0, pick = -1, first = -1;
+	int from = g_target >= 0 && where(z, g_target, &now);
+
+	/* places across the screen, two at the same one by their index */
+	now = (now * XI_ENTITIES + g_target) * dir;
+	for (int i = 0; i < XI_ENTITIES; ++i) {
+		int x;
+
+		if (i == g_target || !target_ok(z, i) ||
+		    target_in_party(z, i) ||
+		    target_distance(z, me, i) > TARGET_REACH ||
+		    !where(z, i, &x))
+			continue;
+		x = (x * XI_ENTITIES + i) * dir;
+		if (first < 0 || x < end) {
+			end = x;
+			first = i;
+		}
+		if (from && x > now && (pick < 0 || x < best)) {
+			best = x;
+			pick = i;
+		}
+	}
+	if (pick < 0)
+		pick = first;
+	if (pick < 0)
+		return 0;
+	g_target = pick;
+	return 1;
+}
+
 void target_party_step(const struct xi_zone *z, int dir)
 {
 	int list[XI_MEMBERS + 1], n = 0, at = -1;

@@ -30,6 +30,11 @@
  * this high, or no step would pass MAX_STEP.
  */
 #define SETTLE_MAX 16.0f
+/*
+ * A home point can put us this far under the floor, as Mhaura's does by
+ * 0.75. No step finds a floor more than STEP_UP over us.
+ */
+#define SUNK_MAX 1.5f
 
 bool move_open(int zone)
 {
@@ -76,6 +81,32 @@ static bool meets(const float pos[3], float x, float h, float z, float dx,
 	return col_ray(a, b, 0) < 1.0f;
 }
 
+/*
+ * Puts pos up on a floor just over it, when there is none underfoot. With
+ * down, also lets it down to one further below.
+ */
+static void settle(float pos[3], bool down)
+{
+	float h, up;
+	bool floor;
+
+	if (doors_floor(pos[0], pos[1], pos[2], &h))
+		return;
+	floor = col_floor(pos[0], pos[1], pos[2], STEP_UP, 1, &h);
+	if (floor && h - pos[1] <= MAX_STEP)
+		return;
+	if (col_floor(pos[0], pos[1], pos[2], SUNK_MAX, 0, &up) && up < pos[1])
+		pos[1] = up;
+	else if (down && floor && h - pos[1] <= SETTLE_MAX)
+		pos[1] = h;
+}
+
+void move_unsink(float pos[3])
+{
+	if (col_ready())
+		settle(pos, false);
+}
+
 static bool try_step(float pos[3], float dx, float dz)
 {
 	float n = sqrtf(dx * dx + dz * dz);
@@ -89,10 +120,7 @@ static bool try_step(float pos[3], float dx, float dz)
 		pos[2] = z;
 		return true;
 	}
-	if (!doors_floor(pos[0], pos[1], pos[2], &h) &&
-	    col_floor(pos[0], pos[1], pos[2], STEP_UP, 1, &h) &&
-	    h - pos[1] > MAX_STEP && h - pos[1] <= SETTLE_MAX)
-		pos[1] = h;
+	settle(pos, true);
 	dx /= n;
 	dz /= n;
 	lift = doors_floor(x, pos[1], z, &h);

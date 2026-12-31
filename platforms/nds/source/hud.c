@@ -22,9 +22,14 @@
 #include "frame.h"
 #include "hud.h"
 #include "icons.h"
+#include "map.h"
+#include "map3d.h"
 #include "nametag.h"
+#include "npc.h"
 #include "page.h"
+#include "weather.h"
 
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define PAL 15
 #define FRAME_PAL 14
 /* bank E's character slots from here on, 4 KB each (npc.c) */
@@ -36,15 +41,23 @@
 #define PANEL 15
 #define PANEL_GFX G_GFX
 #define BOXES_GFX (G_GFX + 64 * 32 / 4)
-/* the HUD's OAM entries, after the characters' and before the ghost's */
+/* the HUD's OAM entries, after the characters' and before the weather's */
 #define FIRST_OAM 32
-#define LAST_OAM (SPRITE_COUNT - 3)
+#define LAST_OAM (WEATHER_OAM - 1)
+/* the box of a name over a head, in pixels, and its picture's bytes */
+#define LABEL_W 128
+#define LABEL_H 16
+#define LABEL_BYTES (LABEL_W * LABEL_H / 2)
 /*
- * the HP bar under a name over a head, and the gap from the head to
- * them, in pixels
+ * In a 3D map a name is a texture. From these depths (1/16 yalm) its
+ * letters are a size smaller, and two; it takes LABEL_STAY nearer than
+ * that to grow again, so that it does not flicker between two sizes.
  */
-#define LABEL_BAR 40
-#define LABEL_GAP 5
+#define LABEL_SMALL (9 * 16)
+#define LABEL_TINY (15 * 16)
+#define LABEL_STAY 12
+#define TEX_D 0x60000
+#define TEX_16 3
 /* a character a column, inside the talk window's edges */
 #define TALK_COLS (PAGE_COLS - 2)
 
@@ -156,7 +169,7 @@ static const struct {
 	SLOT_AT(210, 14, 32),
 	[RADAR] = { 0, 128, 64, 64, 64, PAL },
 	[MARK] = { 0, 0, 16, 16, 16, PAL },
-	[LABEL... EFFECT - 1] = { 0, 0, 128, 32, 16, PAL },
+	[LABEL... EFFECT - 1] = { 0, 0, LABEL_W, 32, LABEL_H, PAL },
 	[EFFECT... BOXES - 1] = { 0, 0, 16, 16, 16, PAL },
 };
 /* the RAM copies, a half word each four pixels */
@@ -165,13 +178,14 @@ static const struct {
 	((128 * 8 + 256 * 32 + (2 * HB_SLOTS + 1) * 16 * 16 + \
 	  HUD_LABELS * 128 * 16) /                            \
 	 4)
-static u16 tiles[BIG_TILES + SMALL_TILES];
+static u16 tiles[BIG_TILES + SMALL_TILES] __attribute__((aligned(4)));
 
 /* what the talk window holds: an event's line, or what was said last */
 static struct {
 	char by[32], text[600];
 	uint64_t at;
 	int page, adv;
+	bool note;
 } said;
 static struct {
 	char by[32], text[400];
@@ -267,30 +281,42 @@ static void box_clear(struct box *b)
 }
 
 /*
+ * A row of a glyph, a bit a column. Thin leaves out the second pixel of
+ * a stroke two wide, as an upright is: shrunk whole, a letter's uprights
+ * run together.
+ */
+static unsigned int glyph_row(const u16 *row, bool thin)
+{
+	unsigned int lit = 0;
+	int c;
+
+	for (c = 0; c < 8; c++)
+		lit |= (row[c >> 2] >> (c & 3) * 4 & 1u) << c;
+	return thin ? lit & ~(lit << 1 & ~(lit << 2) & ~(lit >> 1)) : lit;
+}
+
+/*
  * Text w x h pixels a letter: the 8 x 8 font shrunk, a pixel lit when
  * any of the font's it covers is.
  */
 static void box_text_sized(struct box *b, int px, int py, const char *s,
-			   int colour, int w, int h)
+			   int colour, int w, int h, bool thin)
 {
-	int r, c, i, j;
+	int r, c, j;
 
 	for (; *s && px < b->w; s++, px += w) {
 		const u16 *glyph = page_glyph(*s);
 
-		for (r = 0; r < h; r++)
-			for (c = 0; c < w; c++) {
-				bool lit = false;
+		for (r = 0; r < h; r++) {
+			unsigned int lit = 0;
 
-				for (j = r * 8 / h; j < (r + 1) * 8 / h; j++)
-					for (i = c * 8 / w;
-					     i < (c + 1) * 8 / w; i++)
-						lit |= (glyph[j * 2 + (i >> 2)] >>
-							(i & 3) * 4) &
-						       15;
-				if (lit)
+			for (j = r * 8 / h; j < (r + 1) * 8 / h; j++)
+				lit |= glyph_row(glyph + j * 2, thin);
+			for (c = 0; lit && c < w; c++)
+				if (lit & ((1u << (c + 1) * 8 / w) -
+					   (1u << c * 8 / w)))
 					put_pixel(b, px + c, py + r, colour);
-			}
+		}
 	}
 	b->dirty = true;
 }
@@ -298,7 +324,7 @@ static void box_text_sized(struct box *b, int px, int py, const char *s,
 static void box_text(struct box *b, int px, int py, const char *s,
 		     int colour)
 {
-	box_text_sized(b, px, py, s, colour, 8, 8);
+	box_text_sized(b, px, py, s, colour, 8, 8, false);
 }
 
 /* a bar w pixels long at px, py, percent of it in colour */
@@ -418,7 +444,19 @@ void hud_say(const char *by, const char *text)
 	if (!more)
 		said.page = said.adv = 0;
 	said.at = now;
+	said.note = false;
 	talk_changed = true;
+}
+
+void hud_note(const char *by, const char *text)
+{
+	hud_say(by, text);
+	said.note = true;
+}
+
+bool hud_talking(void)
+{
+	return !event.on && said.text[0] && said.by[0];
 }
 
 bool hud_say_next(void)
@@ -428,7 +466,7 @@ bool hud_say_next(void)
 	/* the next window of the line, or none left: the box goes */
 	said.adv++;
 	talk_changed = true;
-	return true;
+	return !said.note;
 }
 
 void hud_event(const char *speaker, const char *text, int skip)
@@ -645,7 +683,7 @@ static void draw_slot(struct box *b, const struct hud_slot *s, bool lit)
 		n = (int)strlen(two);
 		/* three letters fit only narrowed */
 		box_text_sized(b, (16 - n * (n > 2 ? 5 : 8)) / 2, 4, two, WHITE,
-			       n > 2 ? 5 : 8, 8);
+			       n > 2 ? 5 : 8, 8, false);
 		return;
 	}
 	snprintf(two, sizeof(two), "%.2s", s->name);
@@ -793,19 +831,114 @@ static void draw_dial(struct box *b)
 		}
 }
 
+/*
+ * The weather's signs, 8 x 8: '#' in the weather's colour, 'g' grey. The
+ * strong weathers show theirs twice, as the game does.
+ */
+enum sign {
+	SIGN_SUN,
+	SIGN_CLOUD,
+	SIGN_FOG,
+	SIGN_RAIN,
+	SIGN_WIND,
+	SIGN_SNOW,
+	SIGN_BOLT,
+	SIGN_STAR,
+	SIGN_MOON
+};
+static const char signs[][8][9] = {
+	[SIGN_SUN] = { "...#....", ".#...#..", "..###...", "#.###.#.",
+		       "..###...", ".#...#..", "...#....", "........" },
+	[SIGN_CLOUD] = { "........", "...##...", "..####..", ".######.",
+			 "########", "########", ".######.", "........" },
+	[SIGN_FOG] = { "........", "######..", "........", "..######",
+		       "........", "######..", "........", "..######" },
+	[SIGN_RAIN] = { "..gg....", ".gggg.g.", "gggggggg", ".gggggg.",
+			"........", "#..#..#.", ".#..#..#", "#..#..#." },
+	[SIGN_WIND] = { "........", "#####...", ".....#..", "#######.",
+			"......#.", "..####..", "........", "........" },
+	[SIGN_SNOW] = { "#..#..#.", ".#.#.#..", "..###...", "#######.",
+			"..###...", ".#.#.#..", "#..#..#.", "........" },
+	[SIGN_BOLT] = { "....##..", "...##...", "..##....", ".#####..",
+			"...##...", "..##....", ".##.....", ".#......" },
+	[SIGN_STAR] = { "...#....", "...#....", "..###...", "#######.",
+			"..###...", "...#....", "...#....", "........" },
+	[SIGN_MOON] = { "..###...", ".##.....", "##......", "##......",
+			"##......", ".##.....", "..###...", "........" },
+};
+
+/* by weather number: its sign, its colour and whether it shows twice */
+static const struct {
+	uint8_t sign, colour, twice;
+} weather_signs[] = {
+	[1] = { SIGN_SUN, GOLD, 0 },
+	[2] = { SIGN_CLOUD, WHITE, 0 },
+	[3] = { SIGN_FOG, GREY, 0 },
+	[4] = { SIGN_SUN, ORANGE, 0 },
+	[5] = { SIGN_SUN, ORANGE, 1 },
+	[6] = { SIGN_RAIN, BLUE, 0 },
+	[7] = { SIGN_RAIN, BLUE, 1 },
+	[8] = { SIGN_WIND, ORANGE, 0 },
+	[9] = { SIGN_WIND, ORANGE, 1 },
+	[10] = { SIGN_WIND, PALE_GREEN, 0 },
+	[11] = { SIGN_WIND, PALE_GREEN, 1 },
+	[12] = { SIGN_SNOW, CYAN, 0 },
+	[13] = { SIGN_SNOW, CYAN, 1 },
+	[14] = { SIGN_BOLT, PURPLE, 0 },
+	[15] = { SIGN_BOLT, PURPLE, 1 },
+	[16] = { SIGN_STAR, WHITE, 0 },
+	[17] = { SIGN_STAR, WHITE, 1 },
+	[18] = { SIGN_MOON, PURPLE, 0 },
+	[19] = { SIGN_MOON, PURPLE, 1 },
+};
+
+/* a sign at px, py with a dark edge, to read on the map */
+static void draw_sign(struct box *b, int px, int py, int sign, int colour)
+{
+	int x, y;
+
+	for (y = 0; y < 8; y++)
+		for (x = 0; x < 8; x++)
+			if (signs[sign][y][x] != '.') {
+				put_pixel(b, px + x - 1, py + y, BAR_BACK);
+				put_pixel(b, px + x + 1, py + y, BAR_BACK);
+				put_pixel(b, px + x, py + y - 1, BAR_BACK);
+				put_pixel(b, px + x, py + y + 1, BAR_BACK);
+			}
+	for (y = 0; y < 8; y++)
+		for (x = 0; x < 8; x++)
+			if (signs[sign][y][x] != '.')
+				put_pixel(b, px + x, py + y,
+					  signs[sign][y][x] == 'g' ? GREY :
+								     colour);
+}
+
+/* the weather's sign in the radar's top corners, clear of the dial */
+static void draw_weather(struct box *b, int weather)
+{
+	int n = (int)ARRAY_SIZE(weather_signs);
+
+	if (weather <= 0 || weather >= n)
+		return;
+	draw_sign(b, 1, 1, weather_signs[weather].sign,
+		  weather_signs[weather].colour);
+	if (weather_signs[weather].twice)
+		draw_sign(b, b->w - 9, 1, weather_signs[weather].sign,
+			  weather_signs[weather].colour);
+}
+
 /* whether the radar no longer shows these, which are noted */
 static bool radar_changed(const struct hud_mark *mark, int n, const char *time,
-			  const char *square)
+			  const char *square, int weather)
 {
 	static struct hud_mark was[64];
-	static char words[32];
-	static int count = -1;
-	char now[32];
+	static char time_was[8], square_was[16];
+	static int count = -1, weather_was;
 	bool same;
 	int i;
 
-	snprintf(now, sizeof(now), "%s %s", time, square);
-	same = n == count && !strcmp(words, now);
+	same = n == count && weather == weather_was &&
+	       !strcmp(time_was, time) && !strcmp(square_was, square);
 	for (i = 0; same && i < n; i++)
 		same = was[i].x == mark[i].x && was[i].y == mark[i].y &&
 		       was[i].letter == mark[i].letter &&
@@ -815,12 +948,14 @@ static bool radar_changed(const struct hud_mark *mark, int n, const char *time,
 	count = n <= 64 ? n : -1;
 	if (count > 0)
 		memcpy(was, mark, n * sizeof(*mark));
-	strcpy(words, now);
+	weather_was = weather;
+	snprintf(time_was, sizeof(time_was), "%s", time);
+	snprintf(square_was, sizeof(square_was), "%s", square);
 	return true;
 }
 
 void hud_radar(const struct hud_mark *mark, int n, const char *time,
-	       const char *square)
+	       const char *square, int weather)
 {
 	/* the dial alone, drawn the first time and copied after */
 	static u16 dial[64 * 64 / 4];
@@ -829,7 +964,7 @@ void hud_radar(const struct hud_mark *mark, int n, const char *time,
 	int i, x, y;
 
 	b->shown = true;
-	if (!radar_changed(mark, n, time, square))
+	if (!radar_changed(mark, n, time, square, weather))
 		return;
 	if (!drawn) {
 		box_clear(b);
@@ -856,17 +991,119 @@ void hud_radar(const struct hud_mark *mark, int n, const char *time,
 	}
 	box_edged(b, (b->w - 8 * (int)strlen(time)) / 2, 45, time, WHITE);
 	box_edged(b, (b->w - 8 * (int)strlen(square)) / 2, 55, square, GOLD);
+	draw_weather(b, weather);
 	b->used = b->w;
 }
 
-void hud_label(int k, const char *name, int hpp, int x, int y)
+_Static_assert(NPC_FX_TEX + NPC_FX_CELLS * 64 * 64 / 2 <= NPC_NAME_TEX,
+	       "the effects' textures run into the names'");
+_Static_assert(NPC_NAME_TEX + HUD_LABELS * LABEL_BYTES <= TEX_D + 0x20000,
+	       "the names' textures run out of bank D");
+
+/* while on, only the talk box is drawn */
+static bool all_hidden;
+
+/* The size of tag k's letters at depth, was the size it has. */
+static int label_size(int was, int depth)
 {
-	static char was[HUD_LABELS][48];
+	int size = nametag_size(), far = size;
+
+	if (!map_is_3d())
+		return size;
+	if (depth >= LABEL_SMALL - (was > size ? LABEL_STAY : 0))
+		far++;
+	if (depth >= LABEL_TINY - (was > size + 1 ? LABEL_STAY : 0))
+		far++;
+	return far < NAMETAG_SIZES ? far : NAMETAG_SIZES - 1;
+}
+
+/* Stands tag k in the 3D map, w pixels of it. */
+static void label_stand(int k, int w, int x, int y, int depth)
+{
+	const struct box *b = &boxes[LABEL + k];
+	struct map3d_sprite s = {
+		.x = x,
+		.y = y,
+		.dx = b->x - x,
+		.dy = b->y - y,
+		.w = w,
+		.h = LABEL_H,
+		.depth = depth,
+		/* 128 x 16, colour 0 clear */
+		.texture = (NPC_NAME_TEX + k * LABEL_BYTES) >> 3 | 4 << 20 |
+			   1 << 23 | TEX_16 << 26 | 1 << 29,
+		.palette = NPC_NAME_PALETTE / 16,
+		.alpha = 31,
+		.flat = true,
+	};
+
+	map3d_sprite(&s);
+}
+
+void hud_labels_refresh(void)
+{
+	int k;
+
+	for (k = 0; k < HUD_LABELS; k++)
+		boxes[LABEL + k].dirty = true;
+}
+
+void hud_labels_vblank(void)
+{
+	static bool was_3d;
+	bool any = false;
+	int k, row, col;
+
+	if (map_is_3d() != was_3d) {
+		was_3d = !was_3d;
+		hud_labels_refresh();
+	}
+	if (!was_3d)
+		return;
+	for (k = 0; k < HUD_LABELS; k++)
+		any |= boxes[LABEL + k].shown && boxes[LABEL + k].dirty;
+	if (!any)
+		return;
+	vramSetBankD(VRAM_D_LCD);
+	for (k = 0; k < HUD_LABELS; k++) {
+		struct box *b = &boxes[LABEL + k];
+		/* a tile's row of 8 pixels is a word */
+		const uint32_t *from = (const uint32_t *)b->tiles;
+		vuint32 *to = (vuint32 *)VRAM_D +
+			      (NPC_NAME_TEX - TEX_D + k * LABEL_BYTES) / 4;
+		int wide = b->sw / 8, tiles = wide * LABEL_H / 8;
+
+		if (!b->shown || !b->dirty)
+			continue;
+		for (row = 0; row < LABEL_H; row++)
+			for (col = 0; col < LABEL_W / 8; col++)
+				*to++ = from[(col / wide * tiles +
+					      row / 8 * wide + col % wide) *
+						     8 +
+					     row % 8];
+		b->dirty = false;
+	}
+	vramSetBankD(VRAM_D_TEXTURE_SLOT3);
+	vramSetBankF(VRAM_F_LCD);
+	for (k = 0; k < 16; k++)
+		VRAM_F[NPC_NAME_PALETTE / 2 + k] = palette[k];
+	vramSetBankF(VRAM_F_TEX_PALETTE);
+}
+
+void hud_label(int k, const char *name, int hpp, int x, int y, int depth)
+{
+	static struct {
+		char name[40];
+		int hpp, size;
+	} was[HUD_LABELS];
 	struct box *b = &boxes[LABEL + k];
-	char now[48];
 	static const uint8_t across[NAMETAG_SIZES] = { 8, 6, 5 };
 	static const uint8_t down[NAMETAG_SIZES] = { 8, 7, 6 };
-	int size = nametag_size(), step = across[size], tall = down[size];
+	/* the HP bar's length, and the gap from the head to the tag */
+	static const uint8_t bars[NAMETAG_SIZES] = { 40, 30, 25 };
+	static const uint8_t gaps[NAMETAG_SIZES] = { 5, 4, 3 };
+	int size = label_size(was[k].size, depth);
+	int step = across[size], tall = down[size], bar = bars[size];
 	int n, w, tx, ty;
 
 	b->shown = name;
@@ -875,26 +1112,29 @@ void hud_label(int k, const char *name, int hpp, int x, int y)
 	n = strlen(name);
 	if (n > (b->w - 2) / step)
 		n = (b->w - 2) / step;
-	w = n * step + 2 > LABEL_BAR ? n * step + 2 : LABEL_BAR;
+	w = n * step + 2 > bar ? n * step + 2 : bar;
 	b->x = x - w / 2;
 	/* the bar's room is under the name; with no bar the name drops */
-	b->y = y - 16 - LABEL_GAP + (hpp < 0 ? 6 : 0);
-	snprintf(now, sizeof(now), "%s %d %d", name, hpp, size);
-	if (!strcmp(was[k], now))
+	b->y = y - LABEL_H - gaps[size] + (hpp < 0 ? 6 : 0);
+	if (map_is_3d() && !all_hidden)
+		label_stand(k, w, x, y, depth);
+	if (was[k].hpp == hpp && was[k].size == size &&
+	    !strncmp(was[k].name, name, sizeof(was[k].name) - 1))
 		return;
-	snprintf(was[k], sizeof(was[k]), "%s", now);
+	strncpy(was[k].name, name, sizeof(was[k].name) - 1);
+	was[k].hpp = hpp;
+	was[k].size = size;
 	box_clear(b);
 	/* no panel behind it: a dark edge keeps it readable on the map */
 	tx = (w - n * step) / 2;
 	ty = 9 - tall;
-	box_text_sized(b, tx - 1, ty, name, BAR_BACK, step, tall);
-	box_text_sized(b, tx + 1, ty, name, BAR_BACK, step, tall);
-	box_text_sized(b, tx, ty - 1, name, BAR_BACK, step, tall);
-	box_text_sized(b, tx, ty + 1, name, BAR_BACK, step, tall);
-	box_text_sized(b, tx, ty, name, WHITE, step, tall);
+	box_text_sized(b, tx - 1, ty, name, BAR_BACK, step, tall, step < 8);
+	box_text_sized(b, tx + 1, ty, name, BAR_BACK, step, tall, step < 8);
+	box_text_sized(b, tx, ty - 1, name, BAR_BACK, step, tall, step < 8);
+	box_text_sized(b, tx, ty + 1, name, BAR_BACK, step, tall, step < 8);
+	box_text_sized(b, tx, ty, name, WHITE, step, tall, step < 8);
 	if (hpp >= 0)
-		box_bar(b, (w - LABEL_BAR) / 2, 10, LABEL_BAR, hpp,
-			hpp > 25 ? GREEN : RED);
+		box_bar(b, (w - bar) / 2, 10, bar, hpp, hpp > 25 ? GREEN : RED);
 }
 
 /* the target's arrow: 13 pixels across, 7 down, pointing down */
@@ -1015,8 +1255,6 @@ static bool under_talk(int i)
 	return boxes[TALK].shown && i >= SLOT && i <= RADAR;
 }
 
-static bool all_hidden;
-
 void hud_hide(bool on)
 {
 	all_hidden = on;
@@ -1025,6 +1263,7 @@ void hud_hide(bool on)
 void hud_draw(void)
 {
 	int i, k, j = FIRST_OAM, pass;
+	bool three_d = map_is_3d();
 
 	talk_update();
 	/* the cast bar goes over the talk box, which a spell's own help is */
@@ -1038,6 +1277,7 @@ void hud_draw(void)
 			int n = (b->used + b->sw - 1) / b->sw;
 
 			if (!b->shown || under_talk(i) ||
+			    (three_d && i >= LABEL && i < EFFECT) ||
 			    (all_hidden && i != TALK) ||
 			    (pass && i != CAST && i != NAMES))
 				continue;
@@ -1060,17 +1300,23 @@ void hud_draw(void)
 		oamClearSprite(&oamMain, j);
 }
 
+static void copy_box(struct box *b)
+{
+	int k;
+
+	if (!b->dirty)
+		return;
+	for (k = 0; k < b->w * b->sh / 4; k++)
+		b->gfx[k] = b->tiles[k];
+	b->dirty = false;
+}
+
 void hud_vblank(void)
 {
-	int i, k;
+	bool three_d = map_is_3d();
+	int i;
 
-	for (i = 0; i < BOXES; i++) {
-		struct box *b = &boxes[i];
-
-		if (!b->dirty)
-			continue;
-		for (k = 0; k < b->w * b->sh / 4; k++)
-			b->gfx[k] = b->tiles[k];
-		b->dirty = false;
-	}
+	for (i = 0; i < BOXES; i++)
+		if (!three_d || i < LABEL || i >= EFFECT)
+			copy_box(&boxes[i]);
 }

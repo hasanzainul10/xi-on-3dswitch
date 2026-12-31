@@ -75,6 +75,19 @@
 /* the head's bytes read first, and the most a packed picture takes */
 #define HEAD_FIRST 1024
 #define PACKED_MOST (PICTURE * WIDEST * 9 / 8 + 16)
+/*
+ * The unpacked pictures a DSi keeps, 4 KB each: a crowd standing about
+ * goes round the same few. A picture's hash gives its set, and it is in
+ * one of the set's WAYS places.
+ */
+#define KEPT_SETS 64
+#define WAYS 4
+/*
+ * A motion shorter than this (ms) is one pose, held by a loop of two
+ * ticks: many of a town's NPCs stand so. Its frames look the same, and
+ * going round them would draw the NPC again every frame.
+ */
+#define POSE_MS 100
 /* the most characters added in a frame */
 #define ADDED 128
 /* a sprite's race and Look in npcs.bin */
@@ -85,13 +98,15 @@
 /* how far behind the map a pixel may be and still show, in 1/16 yalm */
 #define SLACK 5
 /*
- * With a 3D map, each slot's picture is a 256-colour texture in bank D,
- * texture slot 3, a 128 x 64 one's room each, its palette at its slot in
- * bank F. The player's see-through copy is drawn in front of all, this
- * faint, so what hides them lets them show through.
+ * With a 3D map, each slot's picture is a texture in bank D, texture slot
+ * 3, a 128 x 64 one's room each, its palette at its slot in bank F: in 256
+ * colours for the dressed, in 16 as it is unpacked for the others. The
+ * player's see-through copy is drawn in front of all, this faint, so what
+ * hides them lets them show through.
  */
 #define TEX_BASE 0x60000
 #define TEX_SLOT (SIZE * SIZE * WIDEST)
+#define TEX_16 3
 #define TEX_256 4
 #define GHOST_ALPHA 10
 /* frames until a slot whose picture was not there is drawn again */
@@ -147,6 +162,13 @@ struct cached {
 	int entry, feet, cols;
 };
 
+/* an unpacked picture kept: the k-th of a sprite's file */
+struct kept {
+	int sprite, k;
+	unsigned int used;
+	uint8_t *data;
+};
+
 /* each sprite's race and Look: face, then the eight slots */
 struct kind {
 	uint8_t race;
@@ -164,6 +186,7 @@ static bool unplaced;
 static uint32_t views = 1;
 static char folder[64];
 static struct cached cache[CACHED];
+static struct kept kept[KEPT_SETS][WAYS];
 static unsigned int ticks;
 static struct slot slots[SHOWN];
 /* each slot's first picture row with anything drawn, for a name's place */
@@ -172,6 +195,8 @@ static uint8_t head_of[SHOWN];
 static uint16_t ext_pal[SHOWN][256];
 /* the slots whose palette VRAM is to take */
 static uint16_t pal_dirty;
+/* for the log: pictures drawn again, unpacked, not there, and the ticks */
+static struct npc_work work;
 static uint32_t ghost_id;
 /* the ghost's tiles, as the player's slot was last drawn */
 static uint16_t ghost[FRAME / 2];
@@ -181,6 +206,8 @@ static uint8_t tex3d[SHOWN][TEX_SLOT];
 static uint16_t tex_dirty;
 /* how much of each slot's texture its picture takes */
 static int tex_bytes[SHOWN] = { [0 ... SHOWN - 1] = FRAME };
+/* the slots whose texture is in 16 colours */
+static uint16_t tex_packed;
 
 static int u16_at(const uint8_t *p)
 {
@@ -206,6 +233,11 @@ static void close_npcs(void)
 		free(cache[i].data);
 		cache[i].data = NULL;
 		cache[i].sprite = -1;
+	}
+	/* a zone's own sprites have the next one's numbers */
+	for (i = 0; i < KEPT_SETS * WAYS; i++) {
+		free(kept[i / WAYS][i % WAYS].data);
+		memset(&kept[i / WAYS][i % WAYS], 0, sizeof(kept[0][0]));
 	}
 	for (i = 0; i < SHOWN; i++)
 		slots[i].used = false;
@@ -498,6 +530,32 @@ static int frames_of(const struct cached *c, int motion)
 	return e < 0 ? 0 : *entry_at(c, e);
 }
 
+/*
+ * The place for picture k of a sprite: its own when it is kept (*have),
+ * else the one of its set used longest ago. NULL when there is no memory.
+ */
+static struct kept *kept_at(int sprite, int k, bool *have)
+{
+	struct kept *set = kept[(sprite * 37 + k) & (KEPT_SETS - 1)];
+	struct kept *old = set;
+	int i;
+
+	*have = false;
+	for (i = 0; i < WAYS; i++) {
+		if (set[i].used && set[i].sprite == sprite && set[i].k == k) {
+			set[i].used = ++ticks;
+			*have = true;
+			return &set[i];
+		}
+		if (set[i].used < old->used)
+			old = &set[i];
+	}
+	if (!old->data)
+		old->data = malloc(PICTURE * WIDEST);
+	old->used = 0;
+	return old->data ? old : NULL;
+}
+
 /* Unpacks one picture of a sprite file into out. False when it fails. */
 static bool picture(const struct cached *c, int motion, int frame, int facing,
 		    uint8_t *out)
@@ -505,8 +563,10 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
 	static uint8_t packed[PACKED_MOST];
 	const uint8_t *d = c->data, *places = d + MOTIONS_AT + c->entry * d[4];
 	const uint8_t *src;
+	struct kept *keep = NULL;
 	uint32_t at, end;
 	int e = entry_of(c, motion), k = 0, i;
+	bool have;
 
 	if (e < 0)
 		return false;
@@ -517,6 +577,13 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
 	end = u32_at(places + 4 * k + 4);
 	if (at >= end || end > (uint32_t)c->len)
 		return false;
+	if (isDSiMode()) {
+		keep = kept_at(c->sprite, k, &have);
+		if (have) {
+			memcpy(out, keep->data, PICTURE * c->cols);
+			return true;
+		}
+	}
 	src = d + at;
 	if (c->part) {
 		if (end - at > PACKED_MOST ||
@@ -524,8 +591,17 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
 			return false;
 		src = packed;
 	}
-	return lz11_size(src, end - at) == PICTURE * c->cols &&
-	       !lz11_decode(src, end - at, out);
+	work.unpacked++;
+	if (lz11_size(src, end - at) != PICTURE * c->cols ||
+	    lz11_decode(src, end - at, out))
+		return false;
+	if (keep) {
+		memcpy(keep->data, out, PICTURE * c->cols);
+		keep->sprite = c->sprite;
+		keep->k = k;
+		keep->used = ++ticks;
+	}
+	return true;
 }
 
 /*
@@ -534,15 +610,13 @@ static bool picture(const struct cached *c, int motion, int frame, int facing,
  */
 static void note_head(int slot, const uint8_t *px, int w, bool packed)
 {
-	int y, x;
+	int row = packed ? w / 2 : w, i;
 
-	for (y = 0; y < SIZE; y++)
-		for (x = 0; x < w; x++)
-			if (packed ? (px[(y * w + x) / 2] >> (x & 1) * 4) & 15 :
-				     px[y * w + x]) {
-				head_of[slot] = y;
-				return;
-			}
+	for (i = 0; i < row * SIZE; i++)
+		if (px[i]) {
+			head_of[slot] = i / row;
+			return;
+		}
 }
 
 /* Whether the map at a pixel is in front of a sprite's pixel at depth d. */
@@ -658,20 +732,20 @@ static bool draw_dressed(int slot, const struct npc *n, int frame, int facing)
 
 /*
  * Draws a character into a slot's texture and palette, for a 3D map: as
- * a picture is, row by row, a byte a pixel. False when its picture is
- * not there yet, and the slot is left clear.
+ * a picture is, row by row. False when its picture is not there yet, and
+ * the slot is left clear.
  */
 static bool draw_texture(int slot, const struct npc *n, int frame)
 {
 	static const uint8_t drawn[8] = { 0, 1, 2, 3, 4, 3, 2, 1 };
-	static uint8_t pix[PICTURE * WIDEST];
 	uint8_t *tex = tex3d[slot];
 	const struct cached *c;
 	int i;
 
-	memset(tex, 0, FRAME * WIDEST);
 	tex_dirty |= 1 << slot;
 	pal_dirty |= 1 << slot;
+	tex_packed &= ~(1 << slot);
+	tex_bytes[slot] = FRAME * n->cols;
 	if (n->dressed && frame >= 0 &&
 	    gear_draw(&n->look, n->motion, frame, drawn[n->facing & 7], tex,
 		      ext_pal[slot])) {
@@ -680,13 +754,15 @@ static bool draw_texture(int slot, const struct npc *n, int frame)
 	}
 	c = sprite_file(n->sprite);
 	if (!c || frame < 0 || c->cols != n->cols ||
-	    !picture(c, n->motion, frame, drawn[n->facing & 7], pix))
+	    !picture(c, n->motion, frame, drawn[n->facing & 7], tex)) {
+		memset(tex, 0, tex_bytes[slot]);
 		return false;
+	}
+	tex_packed |= 1 << slot;
+	tex_bytes[slot] = PICTURE * n->cols;
 	for (i = 0; i < 16; i++)
 		ext_pal[slot][i] = c->data[8 + 2 * i] | c->data[9 + 2 * i] << 8;
-	for (i = 0; i < SIZE * SIZE * n->cols; i++)
-		tex[i] = (pix[i / 2] >> ((i & 1) * 4)) & 15;
-	note_head(slot, pix, SIZE * n->cols, true);
+	note_head(slot, tex, SIZE * n->cols, true);
 	return true;
 }
 
@@ -704,7 +780,8 @@ static void stand(int slot, const struct npc *n, bool ghostly)
 		.depth = n->depth,
 		.texture = (TEX_BASE + slot * TEX_SLOT) >> 3 |
 			   (n->cols == 2 ? 4 : 3) << 20 | 3 << 23 |
-			   TEX_256 << 26 | 1 << 29,
+			   (tex_packed >> slot & 1 ? TEX_16 : TEX_256) << 26 |
+			   1 << 29,
 		.palette = slot * 256 * 2 / 16,
 		.flip = n->facing >= DRAWN,
 		.alpha = ghostly ? GHOST_ALPHA : 31,
@@ -850,7 +927,7 @@ static struct npc *nth(int i)
 static int frame_of(struct npc *n)
 {
 	const struct cached *c;
-	int frames;
+	int frames, e;
 
 	if (n->dressed) {
 		/* some kinds have fewer attacks, and battle layers no idle */
@@ -869,27 +946,33 @@ static int frame_of(struct npc *n)
 	n->cols = c->cols;
 	if (!frames_of(c, n->motion))
 		n->motion = MOTION_IDLE;
-	frames = frames_of(c, n->motion);
-	return frames ? n->phase * frames >> 16 : -1;
+	e = entry_of(c, n->motion);
+	if (e < 0 || !*entry_at(c, e))
+		return -1;
+	if (u16_at(entry_at(c, e) + 2) < POSE_MS)
+		return 0;
+	return n->phase * *entry_at(c, e) >> 16;
 }
 
+/* half of the widest name over a head, in pixels */
+#define NAME_HALF 64
 /* the last npc_draw()'s view, for npc_head() */
 static int view_x, view_y, view_zoom = 256;
 
-bool npc_at(const int32_t pos[3], int *sx, int *sy)
+bool npc_at(const int32_t pos[3], int *sx, int *sy, int *depth)
 {
-	int x, y, depth;
+	int x, y;
 
-	map_project(pos, &x, &y, &depth);
+	map_project(pos, &x, &y, depth);
 	*sx = (x - view_x) * view_zoom >> 8;
-	*sy = (y - (SIZE / 4 * map_sprite_scale(depth) >> 8) - view_y) *
+	*sy = (y - (SIZE / 4 * map_sprite_scale(*depth) >> 8) - view_y) *
 		      view_zoom >>
 	      8;
 	return *sx >= 0 && *sx < SCREEN_WIDTH && *sy >= 0 &&
 	       *sy < SCREEN_HEIGHT;
 }
 
-bool npc_head(uint32_t id, int *sx, int *sy)
+bool npc_head(uint32_t id, int *sx, int *sy, int *depth)
 {
 	int total = (show_listed ? nlisted : 0) + nadded, i;
 
@@ -906,8 +989,12 @@ bool npc_head(uint32_t id, int *sx, int *sy)
 		top = n->y - ((n->feet - row) * map_sprite_scale(n->depth) >> 8);
 		*sx = (n->x - view_x) * view_zoom >> 8;
 		*sy = (top - view_y) * view_zoom >> 8;
-		return *sx >= 0 && *sx < SCREEN_WIDTH && *sy >= 0 &&
-		       *sy < SCREEN_HEIGHT + SIZE;
+		*depth = n->depth;
+		/* the camera at our head: we are not drawn */
+		if (id == ghost_id && map3d_close_up())
+			return false;
+		return *sx > -NAME_HALF && *sx < SCREEN_WIDTH + NAME_HALF &&
+		       *sy >= 0 && *sy < SCREEN_HEIGHT + SIZE;
 	}
 	return false;
 }
@@ -982,11 +1069,19 @@ void npc_draw(int x, int y, int zoom, bool remask)
 		    s->frame != frame || s->dressed != n->dressed ||
 		    (n->dressed &&
 		     memcmp(&s->look, &n->look, sizeof(n->look)))) {
+			uint64_t began = systemCounterGetTicks();
+
 			s->retry = 0;
-			if (three_d && !draw_texture(k, n, frame))
+			if (three_d && !draw_texture(k, n, frame)) {
 				s->retry = RETRY;
-			else if (!three_d)
+				work.missing++;
+			} else if (!three_d) {
 				draw_slot(k, n, frame);
+			}
+			work.drawn++;
+			work.dressed += n->dressed;
+			work.ticks +=
+				(uint32_t)(systemCounterGetTicks() - began);
 			s->x = n->x;
 			s->y = n->y;
 			s->sprite = n->sprite;
@@ -997,7 +1092,6 @@ void npc_draw(int x, int y, int zoom, bool remask)
 			s->look = n->look;
 		}
 		if (three_d) {
-			tex_bytes[k] = FRAME * n->cols;
 			/* the camera at our head: we are not drawn */
 			if (n->id == ghost_id && map3d_close_up())
 				continue;
@@ -1023,6 +1117,14 @@ void npc_draw(int x, int y, int zoom, bool remask)
 		oamClearSprite(&oamMain, GHOST_OAM);
 	}
 	fresh = true;
+}
+
+struct npc_work npc_worked(void)
+{
+	struct npc_work w = work;
+
+	memset(&work, 0, sizeof(work));
+	return w;
 }
 
 void npc_refresh(void)

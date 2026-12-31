@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fartable.h"
 #include "items.h"
 #include "page.h"
 
@@ -99,7 +100,7 @@ void load_gear(const char *path)
 
 /* open_gear()'s file, and its rows found, by the item's low bits */
 #define FAR_ROWS 512
-static FILE *gear_file;
+static struct far_table gear_table;
 static struct far_row {
 	u16 id;
 	u8 known, found;
@@ -110,25 +111,20 @@ void open_gear(const char *path)
 {
 	u8 head[12];
 
-	gear_file = fopen(path, "rb");
-	if (!gear_file)
+	if (!far_open(&gear_table, path, head, sizeof(head)))
 		return;
-	if (fread(head, 12, 1, gear_file) == 1)
-		g_gear_row = !memcmp(head, "XE3E0002", 8) ? 16 :
-			     !memcmp(head, "XE3E0001", 8) ? 12 :
-							    0;
-	if (!g_gear_row) {
-		fclose(gear_file);
-		gear_file = NULL;
-		return;
-	}
-	memcpy(&g_ngear, head + 8, 4);
+	g_gear_row = !memcmp(head, "XE3E0002", 8) ? 16 :
+		     !memcmp(head, "XE3E0001", 8) ? 12 :
+						    0;
+	gear_table.row = g_gear_row;
+	g_ngear = gear_table.n;
+	if (!g_gear_row)
+		far_close(&gear_table);
 }
 
-/* row id read from the card by halves, or NULL */
+/* row id read from the card, or NULL */
 static const u8 *far_gear_row(u16 id)
 {
-	u32 lo = 0, hi = g_ngear;
 	/*
 	 * Two places for each id, so two that share one do not push each
 	 * other out each frame.
@@ -145,32 +141,15 @@ static const u8 *far_gear_row(u16 id)
 		c = &set[id >> 9 & 1];
 	c->id = id;
 	c->known = 1;
-	c->found = 0;
-	while (lo < hi) {
-		u32 mid = (lo + hi) / 2;
-		u16 number;
-
-		if (fseek(gear_file, 12 + (long)g_gear_row * mid, SEEK_SET) ||
-		    fread(c->row, g_gear_row, 1, gear_file) != 1)
-			return NULL;
-		memcpy(&number, c->row, 2);
-		if (number == id) {
-			c->found = 1;
-			return c->row;
-		}
-		if (number < id)
-			lo = mid + 1;
-		else
-			hi = mid;
-	}
-	return NULL;
+	c->found = far_row(&gear_table, id, c->row) >= 0;
+	return c->found ? c->row : NULL;
 }
 
 const u8 *gear_row(u16 id)
 {
 	u32 lo = 0, hi = g_ngear;
 
-	if (gear_file)
+	if (gear_table.open)
 		return far_gear_row(id);
 
 	while (g_gear_bin && lo < hi) {

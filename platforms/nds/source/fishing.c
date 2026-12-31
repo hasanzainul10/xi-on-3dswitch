@@ -82,7 +82,7 @@ bool fishing_busy(const struct xi_zone *z)
 static void say(const char *text)
 {
 	chat_line(0, text);
-	hud_say("Fishing", text);
+	hud_note("Fishing", text);
 }
 
 static bool rod_worn(const struct xi_zone *z)

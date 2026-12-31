@@ -123,6 +123,8 @@ static int ncache, nsets;
 static int file_reads, looks_dropped;
 static uint64_t load_until;
 static unsigned int ticks;
+/* ticks when the frame began: a set used since then is in use */
+static unsigned int frame_began;
 
 static int u16_at(const uint8_t *p)
 {
@@ -210,23 +212,25 @@ int gear_shot(int race, uint16_t ranged)
 
 static void load(struct file *f)
 {
-	char path[96], kind[8] = "";
+	char path[96], kind[8] = "", folder = 'g';
 	size_t len = 0;
 
 	if (f->kind == RIDE_KEY)
 		snprintf(kind, sizeof(kind), ".r");
 	else if (f->kind == MOUNT_KEY)
 		snprintf(kind, sizeof(kind), ".m");
-	else if (f->kind >= EMOTE_KEY && f->kind < SHOT_KEY)
+	else if (f->kind >= EMOTE_KEY && f->kind < SHOT_KEY) {
+		/* so many files that they have packs of their own */
+		folder = 'e';
 		snprintf(kind, sizeof(kind), ".e%u", f->kind - EMOTE_KEY);
-	else if (f->kind == WORK_KEY)
+	} else if (f->kind == WORK_KEY)
 		snprintf(kind, sizeof(kind), ".w");
 	else if (f->kind > SHOT_KEY)
 		snprintf(kind, sizeof(kind), ".s%u", f->kind - SHOT_KEY);
 	else if (f->kind)
 		snprintf(kind, sizeof(kind), ".k%u", f->kind);
-	snprintf(path, sizeof(path), "%s/g/%d/%d/%d%s.bin", data_dir(), f->race,
-		 f->slot, f->model, kind);
+	snprintf(path, sizeof(path), "%s/%c/%d/%d/%d%s.bin", data_dir(), folder,
+		 f->race, f->slot, f->model, kind);
 	f->data = card_read(path, &len);
 	f->len = (long)len;
 	if (f->data && !sane(f->data, f->len)) {
@@ -304,6 +308,7 @@ void gear_counts(int *reads, int *dropped)
 
 void gear_frame(void)
 {
+	frame_began = ticks;
 	load_until = 0;
 }
 
@@ -353,7 +358,7 @@ static void let_go(struct set *t)
 
 /*
  * The set of a look, its files found as the frame's reads allow; NULL
- * till it has them all
+ * till it has them all, or when the frame's looks have taken every set
  */
 static struct set *set_of(const struct gear_look *look)
 {
@@ -383,6 +388,13 @@ static struct set *set_of(const struct gear_look *look)
 		for (i = 1; i < nsets; i++)
 			if (sets[i].used < t->used)
 				t = &sets[i];
+		/*
+		 * With more looks about than sets, those asked for first
+		 * keep theirs. Else each would push out the next one's, and
+		 * all would be read again every frame.
+		 */
+		if (t->used > frame_began)
+			return NULL;
 		if (t->used)
 			looks_dropped++;
 		let_go(t);

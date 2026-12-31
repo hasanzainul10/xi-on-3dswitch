@@ -94,7 +94,10 @@ void log_line(const char *fmt, ...);
 
 /* the set of an event file and its dialogue in use */
 static FILE *g_evt, *g_msg;
-/* g_block_actor: the actor each block is for, read once at load */
+/*
+ * g_block_actor: the actor each block is for, read once at load. After
+ * the actors it holds each block's mask of event numbers (block_mask).
+ */
 static uint32_t g_blocks, *g_block_at, *g_block_size, *g_block_actor;
 /* the blocks in order of actor, then place: a search by actor is a bisection */
 static uint32_t *g_block_order;
@@ -375,6 +378,60 @@ static uint32_t first_of(uint32_t actor)
 	return lo;
 }
 
+/*
+ * A block's event numbers as 128 bits, hashed: a clear bit says the block
+ * does not have the number, so a search reads no block it does not need
+ * from the card.
+ */
+#define MASK_WORDS 4
+
+static uint32_t *block_mask(uint32_t i)
+{
+	return g_block_actor + g_blocks + MASK_WORDS * i;
+}
+
+static uint32_t mask_bit(uint16_t id)
+{
+	return (uint32_t)(id * 0x9E3779B1u) >> 25;
+}
+
+static int may_have(uint32_t i, uint16_t id)
+{
+	uint32_t bit = mask_bit(id);
+
+	return block_mask(i)[bit / 32] >> (bit % 32) & 1;
+}
+
+/* block i's actor and mask; every bit set when its numbers cannot be read */
+static void read_mask(uint32_t i)
+{
+	uint32_t *m = block_mask(i), events, n;
+	uint8_t w[64];
+
+	memset(m, 0xFF, 4 * MASK_WORDS);
+	if (g_block_size[i] < 8 || fseek(g_evt, g_block_at[i], SEEK_SET) ||
+	    fread(w, 8, 1, g_evt) != 1)
+		return;
+	g_block_actor[i] = rd32(w);
+	events = rd32(w + 4);
+	if (8 + 4 * (uint64_t)events > g_block_size[i] ||
+	    fseek(g_evt, 2 * events, SEEK_CUR))
+		return;
+	memset(m, 0, 4 * MASK_WORDS);
+	for (; events; events -= n) {
+		n = events < sizeof(w) / 2 ? events : sizeof(w) / 2;
+		if (fread(w, 2, n, g_evt) != n) {
+			memset(m, 0xFF, 4 * MASK_WORDS);
+			return;
+		}
+		for (uint32_t k = 0; k < n; ++k) {
+			uint32_t bit = mask_bit(w[2 * k] | w[2 * k + 1] << 8);
+
+			m[bit / 32] |= 1u << (bit % 32);
+		}
+	}
+}
+
 static int read_blocks(void)
 {
 	uint8_t w[4];
@@ -387,7 +444,7 @@ static int read_blocks(void)
 		return 0;
 	g_block_at = malloc(4 * g_blocks + 4);
 	g_block_size = malloc(4 * g_blocks + 4);
-	g_block_actor = malloc(4 * g_blocks + 4);
+	g_block_actor = malloc(4 * (1 + MASK_WORDS) * g_blocks + 4);
 	if (!g_block_at || !g_block_size || !g_block_actor)
 		return 0;
 	g_block_order = malloc(4 * g_blocks + 4);
@@ -404,10 +461,7 @@ static int read_blocks(void)
 	/* one pass now, so a search later reads no block it does not need */
 	for (uint32_t i = 0; i < g_blocks; ++i) {
 		g_block_actor[i] = 0xFFFFFFFF;
-		if (g_block_size[i] >= 4 &&
-		    !fseek(g_evt, g_block_at[i], SEEK_SET) &&
-		    fread(w, 4, 1, g_evt) == 1)
-			g_block_actor[i] = rd32(w);
+		read_mask(i);
 	}
 	for (uint32_t i = 0; i < g_blocks; ++i)
 		g_block_order[i] = i;
@@ -2580,6 +2634,8 @@ static int find_event(uint32_t actor_id, uint16_t id, int any)
 
 		if (g_block_actor[i] != actor_id)
 			break;
+		if (!may_have(i, any ? ANY_EVENT : id))
+			continue;
 		b = read_block(i);
 		if (b && event_in(b, g_block_size[i], id, any, &pc, &len)) {
 			use_block(b, i, id, any);
@@ -2647,6 +2703,8 @@ static int find_longest(uint16_t id)
 		best = m->best;
 	} else {
 		for (uint32_t i = 0; i < g_blocks; ++i) {
+			if (!may_have(i, id))
+				continue;
 			b = read_block(i);
 			if (b && event_in(b, g_block_size[i], id, 0, &pc,
 					  &len) &&
@@ -2776,7 +2834,6 @@ static int part_of(const uint8_t *b, uint16_t id, int *ends)
 static void start_parts(uint16_t id)
 {
 	uint32_t mine = rd32(g_ev.block), who, pc, len;
-	uint8_t head[4];
 	int parts = 0;
 
 	for (uint32_t i = 0; i < g_blocks; ++i) {
@@ -2784,11 +2841,8 @@ static void start_parts(uint16_t id)
 		uint8_t *b;
 		int k = -1, ends = 0, at;
 
-		if (fseek(g_evt, g_block_at[i], SEEK_SET) ||
-		    fread(head, 4, 1, g_evt) != 1)
-			continue;
-		who = rd32(head);
-		if (who == mine || who == ZONE_ACTOR)
+		who = g_block_actor[i];
+		if (who == mine || who == ZONE_ACTOR || !may_have(i, id))
 			continue;
 		b = read_block(i);
 		if (b && event_in(b, g_block_size[i], id, 0, &pc, &len))
@@ -2826,19 +2880,19 @@ int ev_start(uint32_t npc, uint16_t index, uint16_t id, const int32_t num[8])
 	g_reads = g_read_bytes = 0;
 	t0 = xi_ms();
 	found = find_set(npc, id);
+	if (found) {
+		g_zone_w[0] = g_zone_w[1] = 0;
+		for (int i = 0; i < 8; ++i)
+			g_zone_w[2 + i] = num[i];
+		g_ev.state = EV_RUN;
+		g_ev.zone_main = rd32(g_ev.block) == ZONE_ACTOR;
+		start_parts(id);
+	}
 	if (xi_ms() - t0 >= 20)
 		log_line("event start %d npc %08x: %d ms, %u blocks read, "
 			 "%u bytes\n", id, npc, (int)(xi_ms() - t0), g_reads,
 			 g_read_bytes);
-	if (!found)
-		return 0;
-	g_zone_w[0] = g_zone_w[1] = 0;
-	for (int i = 0; i < 8; ++i)
-		g_zone_w[2 + i] = num[i];
-	g_ev.state = EV_RUN;
-	g_ev.zone_main = rd32(g_ev.block) == ZONE_ACTOR;
-	start_parts(id);
-	return 1;
+	return found;
 }
 
 int ev_run(float dt)

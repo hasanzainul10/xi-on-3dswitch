@@ -59,6 +59,12 @@ void map3d_texture_over(uint32_t address, const void *texels, uint32_t bytes);
  */
 void map3d_weather(float hour, int weather);
 
+/*
+ * How far the hour darkens the map, 0 (day) to 16: the fade to black for
+ * the 3D layer's blend. map3d_weather() sets it; 0 indoors.
+ */
+int map3d_night(void);
+
 /* The sky of the opening's void (area 541), in place of the weather's. */
 void map3d_scene_sky(void);
 
@@ -98,9 +104,6 @@ bool map3d_camera_moved(void);
  */
 void map3d_tilt(float degrees, int closer);
 
-/* Moves the whole view up by px pixels (0 puts it back). */
-void map3d_shift(int px);
-
 /*
  * A cutscene's camera: at eye, looking at look (yalms, y down), with the
  * game's focal length (in pixels of a screen 480 high). The player's
@@ -139,6 +142,9 @@ int32_t map3d_player_depth(void);
  */
 uint32_t map3d_behind(void);
 
+/* True when the last view had no hole to fill. */
+bool map3d_ready(void);
+
 /* Sends the frame to the 3D engine: call it once a frame, last. */
 void map3d_flush(void);
 
@@ -157,6 +163,8 @@ struct map3d_sprite {
 	int alpha;
 	/* the see-through copy: drawn in front of everything */
 	bool ghost;
+	/* its pixels are the screen's at any depth, as a name's letters */
+	bool flat;
 };
 
 /* Draws s in the frame map3d_view() began, by its view. */

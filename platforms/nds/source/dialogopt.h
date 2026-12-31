@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * How dialogue shows, per kind of text, set in Options: its box (a
+ * How dialogue shows, per kind of text, set in Config: its box (a
  * window or a see-through band) and how many seconds before it moves on
  * by itself, 0 for never. Kept in settings.txt as dialog_say_style,
  * dialog_say_auto and so on.

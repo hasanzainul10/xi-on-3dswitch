@@ -195,7 +195,7 @@ static void rows(void)
 	if (t >= 0) {
 		add(R_CHECK, 0);
 		if (zone->entity[t].is_player) {
-			if (we_lead() && !target_in_party(zone, t))
+			if (group_can_invite(zone, t))
 				add(R_INVITE, 0);
 			add(R_TRADE, 0);
 			if (zone->entity[t].bazaar)
@@ -287,6 +287,19 @@ static void check(int i)
 	xi_zone_check(zone, zone->entity[i].id, (u16)i);
 }
 
+bool group_can_invite(struct xi_zone *z, int t)
+{
+	zone = z;
+	return z->entity[t].is_player && we_lead() && !target_in_party(z, t);
+}
+
+void group_invite(struct xi_zone *z, int t)
+{
+	zone = z;
+	xi_zone_invite(z, z->entity[t].id, (u16)t, 0);
+	say("You invite %s to your party.", name_of(z->entity[t].id));
+}
+
 /* row k chosen: with A pass is false, with Y true */
 static void choose(int k, bool pass)
 {
@@ -301,9 +314,7 @@ static void choose(int k, bool pass)
 	case R_INVITE:
 		if (t < 0)
 			break;
-		xi_zone_invite(zone, zone->entity[t].id, (u16)t, 0);
-		say("You invite %s to your party.",
-		    name_of(zone->entity[t].id));
+		group_invite(zone, t);
 		break;
 	case R_TRADE:
 		group_close();

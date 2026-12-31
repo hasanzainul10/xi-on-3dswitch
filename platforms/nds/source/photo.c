@@ -6,41 +6,40 @@
 
 #include "../../3ds/page.h"
 #include "data.h"
-#include "fx.h"
 #include "map.h"
-#include "map3d.h"
-#include "npc.h"
 #include "photo.h"
 
 /*
- * The capture unit can write only 256x64 pixels into the little video
- * memory left over, so a picture is three strips. The view is shifted up
- * by a strip between them. Bank D's tail holds the effects' cells and is
- * the one place a strip fits.
+ * The capture unit writes only to a bank the 3D engine is not reading, and
+ * the engine reads all four: A to C are the map's textures and D is the
+ * characters', the effects' and the names'. So D's textures are lent to
+ * another bank while the frame is captured into D. That is never B, which
+ * holds the colour indices of the compressed textures in A and C.
+ *
+ * With C lent, only C's surfaces are wrong. A second shot with A's texels
+ * turned over changes A's surfaces, so the pixels that stay the same are
+ * not A's, and the last shot, with A lent, has those right. The engine
+ * draws the last frame again until it is sent another, so the three shots
+ * are of one scene.
  */
-#define STRIPS 3
-#define STRIP_H 64
-#define STRIP_WORDS (256 * STRIP_H)
-#define TAIL_OFFSET 3 /* units of 32 KB */
-#define TAIL_WORDS (TAIL_OFFSET * 0x4000)
-#define SETTLE_FRAMES 3
+#define BLOCK_WORDS 0x1000 /* 16 KB */
+#define BANK_BLOCKS 8
+#define SHOT_BLOCKS 6
+#define ROWS_A_BLOCK 32
+/* a pixel to take from the last shot */
+#define NOT_A BIT(15)
+#define WHITE_OUT (1 << 14 | 16)
 
-enum state { IDLE, SETTLE, WAIT };
-
-static bool on;
-static enum state state;
-static int strip, wait;
-static bool in_lcd;
-static uint16_t *shot;
+static bool on, asked;
+/*
+ * a lent bank's own textures, and the picture. A shot leaves the end of D
+ * free, so the last blocks of the textures are kept there.
+ */
+static uint32_t *kept[SHOT_BLOCKS], *shot[SHOT_BLOCKS];
 
 bool photo_active(void)
 {
 	return on;
-}
-
-bool photo_busy(void)
-{
-	return state != IDLE;
 }
 
 bool photo_enter(void)
@@ -58,21 +57,10 @@ void photo_keys(uint32_t *held, uint32_t *down)
 {
 	if (!on)
 		return;
-	if (state == IDLE) {
-		if (*down & KEY_A) {
-			shot = malloc(STRIPS * STRIP_WORDS * 2);
-			if (!shot) {
-				chat_line(0, "No memory for a picture.");
-			} else {
-				strip = 0;
-				in_lcd = false;
-				state = SETTLE;
-				wait = SETTLE_FRAMES;
-			}
-		} else if (*down & KEY_B) {
-			on = false;
-		}
-	}
+	if (*down & KEY_A)
+		asked = true;
+	else if (*down & KEY_B)
+		on = false;
 	*held &= ~(KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_A);
 	*down = 0;
 }
@@ -109,7 +97,7 @@ static void save(void)
 	f = fopen(path, "wb");
 	if (!f) {
 		chat_line(0, "The picture could not be saved.");
-		log_line("photo: cannot write %s", path);
+		log_line("photo: cannot write %s\n", path);
 		return;
 	}
 	fputc('B', f);
@@ -129,10 +117,12 @@ static void save(void)
 	put32(f, 0);
 	put32(f, 0);
 	for (y = 191; y >= 0; y--) {
+		const uint16_t *from = (uint16_t *)shot[y / ROWS_A_BLOCK] +
+				       y % ROWS_A_BLOCK * 256;
 		uint8_t row[256 * 3];
 
 		for (x = 0; x < 256; x++) {
-			uint16_t c = shot[y * 256 + x];
+			uint16_t c = from[x];
 
 			row[x * 3] = (c >> 10 & 31) * 255 / 31;
 			row[x * 3 + 1] = (c >> 5 & 31) * 255 / 31;
@@ -141,91 +131,185 @@ static void save(void)
 		fwrite(row, 1, sizeof(row), f);
 	}
 	fclose(f);
-	log_line("photo: saved %s", path);
+	log_line("photo: saved %s\n", path);
 	chat_line(0, "Picture saved.");
 }
 
-static void start_capture(void)
+static void drop_blocks(void)
 {
-	uint16_t *tail = VRAM_D + TAIL_WORDS;
-	int i;
+	int k;
 
-	/* so that a capture that never wrote shows */
-	vramSetBankD(VRAM_D_LCD);
-	for (i = 0; i < STRIP_WORDS; i++)
-		tail[i] = 0;
-	if (!in_lcd)
-		vramSetBankD(VRAM_D_TEXTURE_SLOT3);
-	REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) |
-			 DCAP_SRC_A(DCAP_SRC_A_3DONLY) |
-			 DCAP_SIZE(DCAP_SIZE_256x64) |
-			 DCAP_OFFSET(TAIL_OFFSET) | DCAP_BANK(DCAP_BANK_VRAM_D);
-}
-
-/* True when the capture wrote something. */
-static bool take_strip(void)
-{
-	const uint16_t *tail = VRAM_D + TAIL_WORDS;
-	bool wrote = false;
-	int i;
-
-	vramSetBankD(VRAM_D_LCD);
-	for (i = 0; i < STRIP_WORDS; i++) {
-		shot[strip * STRIP_WORDS + i] = tail[i];
-		wrote |= tail[i] != 0;
+	for (k = 0; k < SHOT_BLOCKS; k++) {
+		free(kept[k]);
+		kept[k] = NULL;
+		free(shot[k]);
+		shot[k] = NULL;
 	}
-	vramSetBankD(VRAM_D_TEXTURE_SLOT3);
-	return wrote;
 }
 
-static void finish(bool ok)
+/* Blocks, as a plain DS has seldom so much memory in one piece. */
+static bool get_blocks(void)
 {
-	map3d_shift(0);
-	npc_refresh();
-	fx_refresh();
-	if (ok)
-		save();
-	else
-		chat_line(0, "The picture failed.");
-	free(shot);
-	shot = NULL;
-	state = IDLE;
+	bool all = true;
+	int k;
+
+	for (k = 0; k < SHOT_BLOCKS; k++) {
+		all &= !!(kept[k] = malloc(BLOCK_WORDS * 4));
+		all &= !!(shot[k] = malloc(BLOCK_WORDS * 4));
+	}
+	return all;
+}
+
+static vuint32 *bank(int k)
+{
+	return (vuint32 *)VRAM_A + k * BANK_BLOCKS * BLOCK_WORDS;
+}
+
+static vuint32 *kept_at(int b)
+{
+	return b < SHOT_BLOCKS ? kept[b] : bank(3) + b * BLOCK_WORDS;
+}
+
+static void banks_to_cpu(void)
+{
+	vramSetPrimaryBanks(VRAM_A_LCD, VRAM_B_LCD, VRAM_C_LCD, VRAM_D_LCD);
+}
+
+/*
+ * Moves D's textures from one bank to the next, D itself being the first.
+ * The bank they leave gets its own back, and those of the next are kept.
+ */
+static void lend(int from_bank, int to_bank)
+{
+	vuint32 *from = bank(from_bank), *to = bank(to_bank);
+	int b, i;
+
+	for (b = 0; b < BANK_BLOCKS; b++) {
+		vuint32 *own = kept_at(b);
+
+		for (i = 0; i < BLOCK_WORDS; i++) {
+			uint32_t t = *to;
+
+			*to++ = *from;
+			if (from_bank != 3)
+				*from = own[i];
+			from++;
+			own[i] = t;
+		}
+	}
+}
+
+/* Puts the textures of D, and of the bank they were lent to, back. */
+static void take_back(int k)
+{
+	vuint32 *from = bank(k), *to = bank(3);
+	int b, i;
+
+	for (b = 0; b < BANK_BLOCKS; b++) {
+		vuint32 *own = kept_at(b);
+
+		for (i = 0; i < BLOCK_WORDS; i++) {
+			uint32_t t = own[i];
+
+			*to++ = *from;
+			*from++ = t;
+		}
+	}
+}
+
+/* Turns every texel of A over, or back. */
+static void turn_over(void)
+{
+	vuint32 *at = bank(0);
+	int i;
+
+	for (i = 0; i < BANK_BLOCKS * BLOCK_WORDS; i++)
+		at[i] = ~at[i];
+}
+
+/* Captures the screen into D with D's textures in bank k, A or C. */
+static bool capture(int k)
+{
+	int tries;
+
+	vramSetPrimaryBanks(
+		k == 0 ? VRAM_A_TEXTURE_SLOT3 : VRAM_A_TEXTURE_SLOT0,
+		VRAM_B_TEXTURE_SLOT1,
+		k == 2 ? VRAM_C_TEXTURE_SLOT3 : VRAM_C_TEXTURE_SLOT2,
+		VRAM_D_LCD);
+	/* the engine starts a frame in the blank before it is shown */
+	cothread_yield_irq(IRQ_VBLANK);
+	REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) |
+			 DCAP_SRC_A(DCAP_SRC_A_COMPOSITED) |
+			 DCAP_SIZE(DCAP_SIZE_256x192) | DCAP_OFFSET(0) |
+			 DCAP_BANK(DCAP_BANK_VRAM_D);
+	for (tries = 0; tries < 3; tries++) {
+		cothread_yield_irq(IRQ_VBLANK);
+		if (!(REG_DISPCAPCNT & DCAP_ENABLE))
+			break;
+	}
+	banks_to_cpu();
+	if (tries < 3)
+		return true;
+	REG_DISPCAPCNT = 0;
+	return false;
+}
+
+/* Adds the shot in D, the first, second or last, to the picture. */
+static void add_shot(int nth)
+{
+	const vuint16 *from = VRAM_D;
+	int b, i;
+
+	for (b = 0; b < SHOT_BLOCKS; b++) {
+		uint16_t *to = (uint16_t *)shot[b];
+
+		for (i = 0; i < BLOCK_WORDS * 2; i++) {
+			uint16_t c = *from++ & ~NOT_A;
+
+			if (!nth || (nth == 2 && to[i] & NOT_A))
+				to[i] = c;
+			else if (nth == 1 && to[i] == c)
+				to[i] |= NOT_A;
+		}
+	}
 }
 
 void photo_vblank(void)
 {
-	if (state == IDLE)
+	uint16_t bright = REG_MASTER_BRIGHT;
+	bool ok;
+
+	if (!asked)
 		return;
-	if (state == SETTLE) {
-		if (--wait > 0)
-			return;
-		start_capture();
-		if (in_lcd)
-			vramSetBankD(VRAM_D_LCD);
-		state = WAIT;
-		wait = 2;
-		return;
-	}
-	if (--wait > 0 || REG_DISPCAPCNT & DCAP_ENABLE)
-		return;
-	if (!take_strip()) {
-		if (in_lcd) {
-			log_line("photo: capture wrote nothing");
-			finish(false);
-			return;
-		}
-		/* the bank must be plain video memory for the capture */
-		log_line("photo: capture needs the bank as LCD");
-		in_lcd = true;
-		state = SETTLE;
-		wait = 1;
+	asked = false;
+	if (!get_blocks()) {
+		drop_blocks();
+		log_line("photo: no memory\n");
+		chat_line(0, "No memory for a picture.");
 		return;
 	}
-	if (++strip == STRIPS) {
-		finish(true);
-		return;
-	}
-	map3d_shift(strip * STRIP_H);
-	state = SETTLE;
-	wait = SETTLE_FRAMES;
+	/* a flash hides the wrong textures; the capture is without it */
+	REG_MASTER_BRIGHT = WHITE_OUT;
+	banks_to_cpu();
+	lend(3, 2);
+	ok = capture(2);
+	add_shot(0);
+	turn_over();
+	ok &= capture(2);
+	add_shot(1);
+	turn_over();
+	lend(2, 0);
+	ok &= capture(0);
+	add_shot(2);
+	take_back(0);
+	vramSetPrimaryBanks(VRAM_A_TEXTURE_SLOT0, VRAM_B_TEXTURE_SLOT1,
+			    VRAM_C_TEXTURE_SLOT2, VRAM_D_TEXTURE_SLOT3);
+	cothread_yield_irq(IRQ_VBLANK);
+	REG_MASTER_BRIGHT = bright;
+	if (ok)
+		save();
+	else
+		chat_line(0, "The picture failed.");
+	drop_blocks();
 }

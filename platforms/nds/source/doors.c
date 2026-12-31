@@ -13,6 +13,7 @@
 #include "../../3ds/net/xinet.h"
 #include "../../3ds/page.h"
 #include "doors.h"
+#include "entities.h"
 #include "map.h"
 #include "map3d.h"
 #include "pak.h"
@@ -179,12 +180,14 @@ static bool moves(const struct leaf *d, const struct xi_entity *e)
 /* Finds each near leaf's entity. */
 static void scan(const struct xi_zone *z)
 {
-	int i, k;
+	const uint16_t *list;
+	int i, k, n;
 
 	for (k = 0; k < nnear; k++)
 		leaves[nearby[k]].entity = -1;
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
+	n = entities_listed(&list);
+	for (i = 0; i < n; i++) {
+		const struct xi_entity *e = &z->entity[list[i]];
 
 		if (!e->seen || e->kind != XI_OTHER)
 			continue;
@@ -192,7 +195,7 @@ static void scan(const struct xi_zone *z)
 			struct leaf *d = &leaves[nearby[k]];
 
 			if (d->entity < 0 && moves(d, e))
-				d->entity = (int16_t)i;
+				d->entity = (int16_t)list[i];
 		}
 	}
 }
@@ -295,12 +298,14 @@ bool doors_floor(float x, float y, float z, float *h)
 
 bool doors_shut(const float from[3], float x, float y, float z)
 {
-	int i;
+	const uint16_t *list;
+	int i, n;
 
 	if (!zone)
 		return false;
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &zone->entity[i];
+	n = entities_listed(&list);
+	for (i = 0; i < n; i++) {
+		const struct xi_entity *e = &zone->entity[list[i]];
 		float dx, dz, d;
 
 		if (!e->seen || e->kind != XI_OTHER ||

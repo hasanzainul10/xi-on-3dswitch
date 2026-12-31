@@ -35,6 +35,9 @@ void map_work(void);
  */
 void map_loads(int *begun, int *dropped, int *behind);
 
+/* True when no chunk in view is still to load. */
+bool map_ready(void);
+
 /*
  * Writes the scale and scroll map_view() set to the display. Call it in
  * the vertical blank, so a frame is not drawn half one way.

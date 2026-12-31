@@ -3,7 +3,8 @@
  * The bottom screen's text, on the libnds console, over boxes of the
  * window art: what page.c gives the DS beside the 3DS's page.h. The
  * party (party.c) is at the top, PARTY_ROWS rows from PARTY_Y. The tab
- * shown has TAB_ROWS rows from TAB_Y. HINT_Y and the row after it say
+ * shown has TAB_ROWS rows from TAB_Y: under the party, or from the top
+ * when the page is tall, as the menu is. HINT_Y and the row after it say
  * what the buttons do, and the last row is the tab row (ui_tabs.c).
  */
 #ifndef XINDS_PAGE_H
@@ -23,14 +24,24 @@
 #define PAGE_COLS 32
 #define PARTY_Y 0
 #define PARTY_ROWS 6
-#define TAB_Y 7
-#define TAB_ROWS 13
+#define TAB_Y (page_tall ? 0 : 7)
+#define TAB_ROWS (page_tall ? HINT_Y : TAB_LOW_ROWS)
+/* the tab's rows when it is under the party */
+#define TAB_LOW_ROWS 13
 #define HINT_Y 21
+/* page_list()'s rows, for the 3DS's fixed number of them */
+#undef PAGE_ROWS
+#define PAGE_ROWS (TAB_ROWS - 5)
+
+/* whether the tab has the party's rows too: page_set_tall() sets it */
+extern bool page_tall;
 
 /* the console and the frames set up on the sub screen */
 void page_init(void);
 /* the window art from the file at path (frame.h), once data is mounted */
 void page_art(const char *path);
+/* the tab with or without the party's rows, emptied when that changes */
+void page_set_tall(bool tall);
 /* the rows from first up to end emptied, their frames too */
 void page_clear(int from, int to);
 /* text at a row and column in a 0xRRGGBBAA colour, cut at the edge */
@@ -78,5 +89,8 @@ int page_wrap(int row, int rows, int skip, const char *text,
 void page_say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 /* the row of page_list()'s under a touch at pixel y, or -1 */
 int page_row_at(int py, int n, int top);
+
+/* Writes the log's waiting lines to the card. */
+void log_flush(void);
 
 #endif

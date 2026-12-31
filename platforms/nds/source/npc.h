@@ -77,15 +77,27 @@ void npc_refresh(void);
 int npc_cycle_ms(int sprite, int motion);
 
 /*
- * Where character id's head was on the screen at the last npc_draw():
- * false when it was not drawn or is off the screen.
+ * What drawing the characters took since the last call: pictures drawn
+ * again, how many of those dressed or not there, how many plain ones
+ * were unpacked, and the system counter's ticks for it all.
  */
+struct npc_work {
+	uint32_t drawn, dressed, missing, unpacked, ticks;
+};
+struct npc_work npc_worked(void);
+
 /*
  * Where a place in the zone shows on the top screen, for something with
- * no sprite: false when it is off the screen
+ * no sprite, and its depth as map_project() gives it: false when it is
+ * off the screen
  */
-bool npc_at(const int32_t pos[3], int *sx, int *sy);
-bool npc_head(uint32_t id, int *sx, int *sy);
+bool npc_at(const int32_t pos[3], int *sx, int *sy, int *depth);
+/*
+ * Where character id's head was at the last npc_draw(), the same way:
+ * false when it was not drawn, or is so far off the screen that a name
+ * over it would not show.
+ */
+bool npc_head(uint32_t id, int *sx, int *sy, int *depth);
 
 /* The name of the character whose feet are nearest map pixel (x, y). */
 const char *npc_near(int x, int y, int reach);
@@ -113,6 +125,9 @@ uint16_t *npc_fx_cell(int k);
  */
 #define NPC_FX_TEX 0x78000
 #define NPC_FX_PALETTE 0x1800
+/* the same for the names over heads (hud.c), after the effects' */
+#define NPC_NAME_TEX 0x7B000
+#define NPC_NAME_PALETTE 0x1840
 
 /*
  * On the 2D map: how much nearer each sprite row above the feet is, in

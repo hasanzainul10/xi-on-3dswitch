@@ -18,6 +18,7 @@
 #include "describe.h"
 #include "dialogopt.h"
 #include "fishing.h"
+#include "gallery.h"
 #include "logs.h"
 #include "macro.h"
 #include "map3d.h"
@@ -28,6 +29,7 @@
 #include "shop.h"
 #include "sound.h"
 #include "ui_tabs.h"
+#include "weather.h"
 
 #define WHITE 0xFFFFFFFFu
 #define GREY 0x9090A0FFu
@@ -39,6 +41,7 @@
 #define GRID_H 3
 /* a page with more squares than fit at that height */
 #define GRID_SHORT 2
+/* under the title */
 #define GRID_Y (TAB_Y + 1)
 
 enum {
@@ -62,21 +65,60 @@ enum {
 	PAGE_ACTIONS,
 	PAGES
 };
-/* the first page's squares past the pages it opens */
-#define LISTED (PAGE_STATUS - PAGE_TOP)
-enum { SQUARE_TRADE = LISTED, SQUARE_ACTIONS, SQUARE_MORE, SQUARES };
-/* more squares than this are drawn thin */
-#define GRID_TALL 8
+/*
+ * The squares: the first page's up to More, in the order of the 3DS's
+ * Main Menu, then the More page's. The last three are there only in our
+ * own Mog House.
+ */
+enum {
+	SQUARE_STATUS,
+	SQUARE_WORN,
+	SQUARE_ITEMS,
+	SQUARE_MAGIC,
+	SQUARE_ABILITY,
+	SQUARE_SKILL,
+	SQUARE_PARTY,
+	SQUARE_LINKSHELL,
+	SQUARE_MAP,
+	SQUARE_QUESTS,
+	SQUARE_MISSIONS,
+	SQUARE_KEY_ITEMS,
+	SQUARE_SYNTH,
+	SQUARE_ACTIONS,
+	SQUARE_TRADE,
+	SQUARE_CONFIG,
+	SQUARE_BAZAAR,
+	SQUARE_ROE,
+	SQUARE_UNITY,
+	SQUARE_MORE,
+	SQUARE_SEARCH,
+	SQUARE_FISH,
+	SQUARE_PHOTO,
+	SQUARE_GALLERY,
+	SQUARE_LOGOUT,
+	SQUARE_DBOX,
+	SQUARE_JOB,
+	SQUARE_VISITORS,
+	SQUARES
+};
+#define MORE_FIRST (SQUARE_MORE + 1)
+static const char *const square_name[SQUARES] = {
+	"Status",	 "Equipment",  "Items",	     "Magic",	"Abilities",
+	"Weapon Skills", "Party",      "Linkshell",  "Map",	"Quests",
+	"Missions",	 "Key Items",  "Synthesis",  "Actions", "Trade",
+	"Config",	 "Bazaar",     "Records",    "Unity",	"More",
+	"Search",	 "Fish",       "Photo Mode", "Gallery", "Log Out",
+	"Delivery Box",	 "Change Job", "Visitors",
+};
 
 /* the Equipment page: the 16 slots, then the two lockstyle rows */
 #define WORN_SLOTS 16
 #define WORN_LOCK WORN_SLOTS
 #define WORN_ROWS (WORN_SLOTS + 2)
 static const char *const page_name[PAGES] = {
-	"Menu",	     "Magic",	  "Abilities",	"Weapon Skills",
-	"Items",     "Equipment", "Status",	"Options",
-	"Equipment", "More",	  "Change Job", "Change Job",
-	"Actions",
+	"Menu",	      "Magic",	    "Abilities", "Weapon Skills", "Items",
+	"Equipment",  "Status",	    "Config",	 "Equipment",	  "More",
+	"Change Job", "Change Job", "Actions",
 };
 /* the macro lines the Actions page's first rows run */
 static const struct {
@@ -99,34 +141,6 @@ static const char *const emote[] = {
 	"think",   "hurray", "toss",
 };
 #define EMOTES ((int)(sizeof(emote) / sizeof(emote[0])))
-/*
- * The More page's squares: the logs first in enum log_kind's order, the
- * group pages in enum group_page's, the records' in enum records_page's.
- * The last two are there only in our own Mog House.
- */
-enum {
-	MORE_OPTIONS = LOG_KEY_ITEMS + 1,
-	MORE_PARTY,
-	MORE_SEARCH,
-	MORE_LINKSHELL,
-	MORE_BAZAAR,
-	MORE_SYNTH,
-	MORE_FISH,
-	MORE_ROE,
-	MORE_UNITY,
-	MORE_PHOTO,
-	/* these only in our own Mog House */
-	MORE_DBOX,
-	MORE_JOB,
-	MORE_VISITORS,
-	MORES
-};
-static const char *const more_name[MORES] = {
-	"Quests",    "Missions",     "Key Items",  "Options",
-	"Party",     "Search",	     "Linkshell",  "Bazaar",
-	"Synthesis", "Fish",	     "Records",	   "Unity",
-	"Photo",     "Delivery Box", "Change Job", "Visitors",
-};
 /* the jobs, from 1 */
 #define JOBS 22
 static const char *const job_long[JOBS] = {
@@ -138,7 +152,7 @@ static const char *const job_long[JOBS] = {
 };
 /* whether the job list is for the main job */
 static bool job_main;
-/* the Options page: a list of topics, and each topic's own rows */
+/* the Config page: a list of topics, and each topic's own rows */
 enum {
 	TOPIC_CAMERA,
 	TOPIC_NAMES,
@@ -151,7 +165,14 @@ static const char *const topic_label[TOPICS] = { "Camera", "Names",
 /* the open topic, or TOPIC_NONE for the list */
 static int topic = TOPIC_NONE;
 /* the camera topic's rows */
-enum { CAMERA_MODE, CAMERA_FOLLOW, CAMERA_NEAR, CAMERA_DEPTH, CAMERA_ROWS };
+enum {
+	CAMERA_MODE,
+	CAMERA_FOLLOW,
+	CAMERA_NEAR,
+	CAMERA_DEPTH,
+	CAMERA_WEATHER,
+	CAMERA_ROWS
+};
 /* the dialogue topic's rows: each type's box, then its seconds */
 #define DIALOG_ROWS (DIALOG_TYPES * 2)
 static const char *const camera_label[CAMERAS] = { "Drift", "Stay", "Centred" };
@@ -198,20 +219,20 @@ static bool own_house(void)
 static int squares(void)
 {
 	if (page == PAGE_MORE)
-		return own_house() ? MORES : MORE_DBOX;
-	return page == PAGE_TOP ? SQUARES : 0;
+		return (own_house() ? SQUARES : SQUARE_DBOX) - MORE_FIRST;
+	return page == PAGE_TOP ? MORE_FIRST : 0;
+}
+
+/* the square at place k of the page shown */
+static int square_id(int k)
+{
+	return page == PAGE_MORE ? MORE_FIRST + k : k;
 }
 
 static int grid_h(void)
 {
-	return squares() > GRID_TALL ? GRID_SHORT : GRID_H;
-}
-
-/* the squares' first row: a seventh row of them takes the title's */
-static int grid_y(void)
-{
-	return GRID_Y + (squares() + 1) / 2 * grid_h() > HINT_Y ? TAB_Y :
-								  GRID_Y;
+	return GRID_Y + (squares() + 1) / 2 * GRID_H > HINT_Y ? GRID_SHORT :
+								GRID_H;
 }
 
 /* a job's level (0x01B), 0 for one we do not have */
@@ -579,6 +600,12 @@ static void menu_row(int k, struct row *r)
 				 map3d_near());
 			return;
 		}
+		if (k == CAMERA_WEATHER) {
+			snprintf(r->left, sizeof(r->left), "Weather");
+			snprintf(r->right, sizeof(r->right), "%s",
+				 weather_on() ? "Shown" : "Off");
+			return;
+		}
 		if (k == CAMERA_DEPTH) {
 			snprintf(r->left, sizeof(r->left), "Depth buffer");
 			snprintf(r->right, sizeof(r->right), "%s",
@@ -724,7 +751,7 @@ static void lockstyle(bool keep)
 		p[n++].item = zone->bag[w->bag][w->slot].id;
 	}
 	xi_zone_lockstyle(zone, keep ? p : NULL, keep ? n : 0);
-	hud_say("", keep ? "Your lockstyle is on." : "Your lockstyle is off.");
+	chat_line(0, keep ? "Your lockstyle is on." : "Your lockstyle is off.");
 }
 
 /* pick k worn, or what is in the slot taken off, and back */
@@ -775,59 +802,128 @@ static void use(int action, u16 id, bool on_us)
 	log_line("use %d %u on %08lx\n", action, id, (unsigned long)who);
 }
 
+/* the menu shut, for what a square does outside it */
+static void shut(void)
+{
+	open = false;
+	page = PAGE_TOP;
+}
+
+static void choose_square(int id)
+{
+	switch (id) {
+	case SQUARE_STATUS:
+		enter(PAGE_STATUS);
+		return;
+	case SQUARE_WORN:
+		enter(PAGE_WORN);
+		return;
+	case SQUARE_ITEMS:
+		enter(PAGE_ITEMS);
+		return;
+	case SQUARE_MAGIC:
+		enter(PAGE_MAGIC);
+		return;
+	case SQUARE_ABILITY:
+		enter(PAGE_ABILITY);
+		return;
+	case SQUARE_SKILL:
+		enter(PAGE_SKILL);
+		return;
+	case SQUARE_ACTIONS:
+		enter(PAGE_ACTIONS);
+		return;
+	case SQUARE_CONFIG:
+		topic = TOPIC_NONE;
+		enter(PAGE_OPTIONS);
+		return;
+	case SQUARE_MORE:
+		enter(PAGE_MORE);
+		return;
+	case SQUARE_JOB:
+		enter(PAGE_JOBS);
+		return;
+	case SQUARE_MAP:
+		shut();
+		tab_show(TAB_MAP);
+		return;
+	case SQUARE_PHOTO:
+		shut();
+		photo_enter();
+		return;
+	case SQUARE_GALLERY:
+		gallery_open();
+		return;
+	}
+	if (!zone)
+		return;
+	switch (id) {
+	case SQUARE_PARTY:
+		group_open(zone, GROUP_PARTY);
+		break;
+	case SQUARE_SEARCH:
+		group_open(zone, GROUP_SEARCH);
+		break;
+	case SQUARE_LINKSHELL:
+		group_open(zone, GROUP_LINKSHELL);
+		break;
+	case SQUARE_QUESTS:
+		logs_open(zone, LOG_QUESTS);
+		break;
+	case SQUARE_MISSIONS:
+		logs_open(zone, LOG_MISSIONS);
+		break;
+	case SQUARE_KEY_ITEMS:
+		logs_open(zone, LOG_KEY_ITEMS);
+		break;
+	case SQUARE_ROE:
+		records_open(zone, RECORDS_ROE);
+		break;
+	case SQUARE_UNITY:
+		records_open(zone, RECORDS_UNITY);
+		break;
+	case SQUARE_SYNTH:
+		craft_open(zone, -1);
+		break;
+	case SQUARE_TRADE:
+		shop_trade(zone);
+		break;
+	case SQUARE_BAZAAR:
+		shop_prices(zone);
+		break;
+	case SQUARE_DBOX:
+		shop_dbox(zone);
+		break;
+	case SQUARE_VISITORS:
+		xi_zone_mog_open(zone, !zone->mog_open);
+		break;
+	case SQUARE_FISH:
+		shut();
+		fishing_cast(zone);
+		break;
+	case SQUARE_LOGOUT:
+		shut();
+		tab_show(TAB_LOG);
+		shop_logout(zone);
+		break;
+	}
+}
+
 /* the row k chosen: with A on_us is false, with Y true */
 static void choose(int k, bool on_us)
 {
 	if (page == PAGE_STATUS)
 		return;
-	if (page == PAGE_TOP) {
-		if (k == SQUARE_TRADE) {
-			if (zone)
-				shop_trade(zone);
-			return;
-		}
-		enter(k == SQUARE_MORE    ? PAGE_MORE :
-		      k == SQUARE_ACTIONS ? PAGE_ACTIONS :
-					    k + 1);
+	if (squares()) {
+		choose_square(square_id(k));
 		return;
 	}
 	if (page == PAGE_ACTIONS) {
 		char name[HB_NAME], line[HB_LINE];
 
 		action_line(k, name, sizeof(name), line, sizeof(line));
-		open = false;
-		page = PAGE_TOP;
+		shut();
 		macro_line_now(zone, line);
-		return;
-	}
-	if (page == PAGE_MORE) {
-		if (k == MORE_OPTIONS) {
-			topic = TOPIC_NONE;
-			enter(PAGE_OPTIONS);
-		} else if (k == MORE_PHOTO) {
-			open = false;
-			page = PAGE_TOP;
-			photo_enter();
-		} else if (k == MORE_JOB)
-			enter(PAGE_JOBS);
-		else if (zone && k == MORE_VISITORS)
-			xi_zone_mog_open(zone, !zone->mog_open);
-		else if (zone && k == MORE_BAZAAR)
-			shop_prices(zone);
-		else if (zone && k == MORE_SYNTH)
-			craft_open(zone, -1);
-		else if (zone && k == MORE_FISH) {
-			open = false;
-			page = PAGE_TOP;
-			fishing_cast(zone);
-		} else if (zone && k == MORE_DBOX)
-			shop_dbox(zone);
-		else if (zone && (k == MORE_ROE || k == MORE_UNITY))
-			records_open(zone, (enum records_page)(k - MORE_ROE));
-		else if (zone && k >= MORE_PARTY)
-			group_open(zone, (enum group_page)(k - MORE_PARTY));
-		else if (zone)
-			logs_open(zone, (enum log_kind)k);
 		return;
 	}
 	if (page == PAGE_OPTIONS) {
@@ -844,6 +940,8 @@ static void choose(int k, bool on_us)
 		} else if (topic == TOPIC_CAMERA && k == CAMERA_NEAR) {
 			map3d_set_near(map3d_near() >= 32 ? 4 :
 						       map3d_near() * 2);
+		} else if (topic == TOPIC_CAMERA && k == CAMERA_WEATHER) {
+			weather_set_on(!weather_on());
 		} else if (topic == TOPIC_CAMERA && k == CAMERA_DEPTH) {
 			map3d_set_wbuf(!map3d_wbuf());
 		} else if (topic == TOPIC_CAMERA) {
@@ -914,7 +1012,7 @@ static void back(void)
 	else if (page == PAGE_OPTIONS && topic != TOPIC_NONE) {
 		topic = TOPIC_NONE;
 		enter(PAGE_OPTIONS);
-	} else if (page == PAGE_OPTIONS || page == PAGE_JOBS)
+	} else if (page == PAGE_JOBS)
 		enter(PAGE_MORE);
 	else if (page == PAGE_JOB_LIST)
 		enter(PAGE_JOBS);
@@ -958,20 +1056,29 @@ static struct hb_slot menu_slot(int k)
 	return s;
 }
 
-void menu_command(struct xi_zone *z, enum menu_list to)
+/* the pages other files draw, shut */
+static void close_pages(void)
 {
-	static const int pages[] = { PAGE_MAGIC, PAGE_ABILITY, PAGE_SKILL,
-				     PAGE_ITEMS };
-
-	zone = z;
-	open = true;
-	tab_show(TAB_MENU);
 	logs_close();
 	records_close();
 	bags_close();
 	group_close();
 	craft_close();
+	gallery_close();
+}
+
+void menu_command(struct xi_zone *z, enum menu_list to)
+{
+	static const int pages[] = { PAGE_MAGIC, PAGE_ABILITY, PAGE_SKILL,
+				     PAGE_ITEMS, PAGE_MAGIC };
+
+	zone = z;
+	open = true;
+	tab_show(TAB_MENU);
+	close_pages();
 	enter(pages[to]);
+	if (to == MENU_TRUST)
+		enter_kind(MAGIC_TRUST);
 }
 
 void menu_moogle(struct xi_zone *z)
@@ -986,14 +1093,9 @@ void menu_moogle(struct xi_zone *z)
 		return;
 	open = true;
 	tab_show(TAB_MENU);
-	logs_close();
-	records_close();
-	bags_close();
-	group_close();
-	craft_close();
+	close_pages();
 	enter(PAGE_MORE);
-	at[PAGE_MORE] = MORE_DBOX;
-	list_move(0, MORES, PAGE_ROWS, &at[PAGE_MORE], &top[PAGE_MORE]);
+	at[PAGE_MORE] = SQUARE_DBOX - MORE_FIRST;
 }
 
 void menu_group(struct xi_zone *z, enum group_page to)
@@ -1001,12 +1103,8 @@ void menu_group(struct xi_zone *z, enum group_page to)
 	zone = z;
 	open = true;
 	tab_show(TAB_MENU);
-	logs_close();
-	records_close();
-	bags_close();
-	group_close();
-	craft_close();
-	enter(PAGE_MORE);
+	close_pages();
+	enter(PAGE_TOP);
 	group_open(z, to);
 }
 
@@ -1015,9 +1113,9 @@ static int square_at(int px, int py)
 {
 	int k;
 
-	if (py < grid_y() * 8)
+	if (py < GRID_Y * 8 || py >= HINT_Y * 8)
 		return -1;
-	k = (py - grid_y() * 8) / (grid_h() * 8) * 2 + px / (GRID_W * 8);
+	k = (py - GRID_Y * 8) / (grid_h() * 8) * 2 + px / (GRID_W * 8);
 	return k < squares() ? k : -1;
 }
 
@@ -1037,19 +1135,15 @@ static void square_move(uint32_t down, int *c)
 uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		    int touch_x, int touch_y)
 {
-	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_UP |
-			      KEY_DOWN | KEY_LEFT | KEY_RIGHT;
+	const uint32_t mine = KEY_A | KEY_B | KEY_X | KEY_Y | KEY_START |
+			      KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT;
 	int k, *c;
 
 	zone = z;
-	if (down & KEY_X && !(held & (KEY_L | KEY_R)) && !menu_open()) {
+	if (down & KEY_START && !menu_open()) {
 		open = true;
 		tab_show(TAB_MENU);
-		logs_close();
-		records_close();
-		bags_close();
-		group_close();
-		craft_close();
+		close_pages();
 		enter(PAGE_TOP);
 		sound_play(SOUND_CONFIRM);
 		return down & ~mine;
@@ -1057,18 +1151,13 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 	if (tab_shown() != TAB_MENU)
 		return down;
 	/*
-	 * A log, bag, group or synthesis page has the buttons, but for X
-	 * which closes the menu
+	 * A log, bag, group, synthesis or gallery page has the buttons, but
+	 * for START which closes the menu
 	 */
 	if (logs_shown() || records_shown() || bags_shown() || group_shown() ||
-	    craft_shown()) {
-		if (down & KEY_X && !(held & (KEY_L | KEY_R)) &&
-		    !group_typing()) {
-			logs_close();
-			records_close();
-			bags_close();
-			group_close();
-			craft_close();
+	    craft_shown() || gallery_shown()) {
+		if (down & KEY_START && !group_typing()) {
+			close_pages();
 			open = false;
 			page = PAGE_TOP;
 			tab_show(TAB_LOG);
@@ -1085,6 +1174,8 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 			group_input(z, down, touch_x, touch_y);
 		} else if (craft_shown()) {
 			craft_input(z, down, touch_y);
+		} else if (gallery_shown()) {
+			gallery_input(down, touch_y);
 		} else {
 			bags_input(z, down, touch_y);
 		}
@@ -1142,7 +1233,7 @@ uint32_t menu_input(struct xi_zone *z, uint32_t down, uint32_t held,
 		crossbar_set(layer, slot, s);
 		return down & ~mine;
 	}
-	if (down & KEY_X) {
+	if (down & KEY_START) {
 		open = false;
 		page = PAGE_TOP;
 		tab_show(TAB_LOG);
@@ -1182,6 +1273,21 @@ static void stat_line(int row, int col, const char *label, const char *v)
 	page_text(row, col + 14 - (int)strlen(v), v, WHITE);
 }
 
+/* our jobs and levels ("WAR75/NIN37"), or "" before the server says */
+static void jobs_text(char *out, size_t size)
+{
+	const struct xi_stats *s = zone ? &zone->stats : NULL;
+
+	out[0] = 0;
+	if (!s || !s->level)
+		return;
+	if (s->sub_level)
+		snprintf(out, size, "%s%u/%s%u", job_name(s->job), s->level,
+			 job_name(s->sub_job), s->sub_level);
+	else
+		snprintf(out, size, "%s%u", job_name(s->job), s->level);
+}
+
 /* Status: our jobs, HP, MP and TP, attack and defence, the 7 stats */
 static void draw_status(void)
 {
@@ -1191,8 +1297,7 @@ static void draw_status(void)
 	char v[24];
 	int i;
 
-	snprintf(v, sizeof(v), "%s%u/%s%u", job_name(s->job), s->level,
-		 job_name(s->sub_job), s->sub_level);
+	jobs_text(v, sizeof(v));
 	if (stat_sec) {
 		count();
 		page_list(stat_title[stat_sec], v, n, at[PAGE_STATUS],
@@ -1200,7 +1305,7 @@ static void draw_status(void)
 			  "Left/Right section  B back");
 		return;
 	}
-	page_list("Status", s->level ? v : "", 0, 0, 0, menu_row, NULL,
+	page_list("Status", v, 0, 0, 0, menu_row, NULL,
 		  "Right skills and effects  B back");
 	snprintf(v, sizeof(v), "%lu/%ld", (unsigned long)zone->hp,
 		 (long)s->hp_max);
@@ -1244,25 +1349,23 @@ static const char *keys_of(void)
 	return "A on target  Y on you  B back";
 }
 
-/* a page of squares, the one at lit highlighted */
+/* a page of squares, the one at lit highlighted, our jobs in the title */
 static void draw_squares(int lit)
 {
+	char jobs[24];
 	int k;
 
+	jobs_text(jobs, sizeof(jobs));
 	page_clear(TAB_Y, TAB_Y + TAB_ROWS);
-	if (grid_y() > TAB_Y)
-		page_text(TAB_Y, 1, page == PAGE_MORE ? "More" : "Main Menu",
-			  GOLD);
+	page_frame(0, TAB_Y, PAGE_COLS, 1, false);
+	page_text(TAB_Y, 1, page == PAGE_MORE ? "More" : "Main Menu", GOLD);
+	page_text(TAB_Y, PAGE_COLS - 1 - (int)strlen(jobs), jobs, WHITE);
 	for (k = 0; k < squares(); k++) {
-		int x = k % 2 * GRID_W, y = grid_y() + k / 2 * grid_h();
-		const char *name =
-			page == PAGE_MORE && k == MORE_VISITORS ?
-				(zone->mog_open ? "Shut House" : "Open House") :
-			page == PAGE_MORE   ? more_name[k] :
-			k < LISTED	    ? page_name[k + 1] :
-			k == SQUARE_TRADE   ? "Trade" :
-			k == SQUARE_ACTIONS ? "Actions" :
-					      "More";
+		int id = square_id(k);
+		int x = k % 2 * GRID_W, y = GRID_Y + k / 2 * grid_h();
+		const char *name = id != SQUARE_VISITORS ? square_name[id] :
+				   zone->mog_open	 ? "Shut House" :
+							   "Open House";
 
 		/* a short square has room for its name in a thin frame only */
 		if (grid_h() == GRID_SHORT)
@@ -1315,7 +1418,7 @@ void menu_draw(void)
 
 	if (!open) {
 		draw_squares(-1);
-		page_keys("X or a touch opens");
+		page_keys("START or a touch opens");
 		return;
 	}
 	if (logs_shown()) {
@@ -1336,6 +1439,10 @@ void menu_draw(void)
 	}
 	if (craft_shown()) {
 		craft_draw(zone);
+		return;
+	}
+	if (gallery_shown()) {
+		gallery_draw();
 		return;
 	}
 	if (squares()) {

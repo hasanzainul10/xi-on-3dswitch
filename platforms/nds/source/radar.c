@@ -8,6 +8,7 @@
 #include "../../3ds/datadir.h"
 #include "../../3ds/gmap.h"
 #include "../../3ds/target.h"
+#include "entities.h"
 #include "hud.h"
 #include "map.h"
 #include "radar.h"
@@ -55,15 +56,21 @@ static void near_us(const struct xi_zone *z, const float me[3])
 {
 	bool monsters = sees_monsters(z->stats.job) ||
 			sees_monsters(z->stats.sub_job);
-	int i;
+	const uint16_t *list;
+	int i, k, n = entities_listed(&list);
 
-	for (i = 0; i < XI_ENTITIES; i++) {
-		const struct xi_entity *e = &z->entity[i];
-		float dx = e->pos[0] - me[0], dz = e->pos[2] - me[2];
+	for (k = 0; k < n; k++) {
+		const struct xi_entity *e = &z->entity[list[k]];
+		float dx, dz;
 		uint32_t colour;
 
+		i = list[k];
 		if (!e->seen || e->hidden || e->kind == XI_NONE ||
-		    i == z->self_index || dx * dx + dz * dz > RANGE * RANGE)
+		    i == z->self_index)
+			continue;
+		dx = e->pos[0] - me[0];
+		dz = e->pos[2] - me[2];
+		if (dx * dx + dz * dz > RANGE * RANGE)
 			continue;
 		if (target_in_party(z, i))
 			colour = 0xC070FFFFu;
@@ -80,7 +87,7 @@ static void near_us(const struct xi_zone *z, const float me[3])
 }
 
 void radar_draw(const struct xi_zone *z, const float me[3], int zone,
-		double seconds)
+		double seconds, int weather)
 {
 	const struct game_map *m;
 	/* a Vana'diel minute is 2.4 Earth seconds */
@@ -110,5 +117,5 @@ void radar_draw(const struct xi_zone *z, const float me[3], int zone,
 	m = gmap_ours(zone, me);
 	if (m)
 		gmap_square(m, me, square, sizeof(square));
-	hud_radar(marks, nmarks, time, square);
+	hud_radar(marks, nmarks, time, square, weather);
 }

@@ -5,11 +5,11 @@
 #include <nds.h>
 
 #include "../../3ds/chatlog.h"
-#include "../../3ds/event.h"
 #include "../../3ds/target.h"
 #include "camera.h"
 #include "chat.h"
 #include "crossbar.h"
+#include "dialog.h"
 #include "hud.h"
 #include "keys.h"
 #include "macro.h"
@@ -20,7 +20,7 @@
 /* the log's rows and columns, inside its window */
 /* the buttons are a box of their own above the chat box */
 #define BUTTON_BOX 3
-#define LOG_ROWS (TAB_ROWS - BUTTON_BOX - 2)
+#define LOG_ROWS (TAB_LOW_ROWS - BUTTON_BOX - 2)
 /* the rows of buttons over the log, and how wide each is */
 #define BUTTON_ROW (TAB_Y + 1)
 #define BUTTON_ROWS 1
@@ -28,13 +28,11 @@
 #define LOG_COLS (PAGE_COLS - 2)
 
 static bool typing;
-/* set while a player's line is logged: it is not a system message */
-static bool from_players;
 static char text[TEXT_MAX + 1];
 static int length;
 
 /* a line said, on the Main log, the chat log and its kind's own log */
-void chat_log(u8 kind, const char *line)
+void chat_line(u8 kind, const char *line)
 {
 	u32 c = chat_colour(kind);
 
@@ -46,21 +44,75 @@ void chat_log(u8 kind, const char *line)
 		hist_add(3, line, c);
 }
 
-/*
- * as chat_log, and the game's own words are put on the top band too,
- * except an event's line that its own box already shows
- */
-void chat_line(u8 kind, const char *line)
-{
-	if (kind == 0 && !from_players && ev_state() != EV_TEXT)
-		hud_say("", line);
-	chat_log(kind, line);
-}
-
 static const char *self_name(const struct xi_zone *z)
 {
 	return z->self_index < XI_ENTITIES ? z->entity[z->self_index].name :
 					     NULL;
+}
+
+/*
+ * Who a script speaks for in c, with the words in *words, or NULL for a
+ * player's line. The server sends a script's line in our own name, with
+ * the NPC's in the text or not at all, or in the name of the NPC talked to.
+ */
+static const char *script_says(const struct xi_zone *z, const struct xi_chat *c,
+			       const char **words)
+{
+	static char by[SAID_BY];
+	const char *self = self_name(z);
+	const struct xi_entity *e;
+
+	*words = c->text;
+	if (c->kind == 3 || !c->name[0])
+		return NULL;
+	if (script_line(c, self, words)) {
+		snprintf(by, sizeof(by), "%.*s", (int)(*words - 3 - c->text),
+			 c->text);
+		return by;
+	}
+	if (self && !strncmp(c->name, self, sizeof(c->name) - 1))
+		return "";
+	if (g_target < 0 || g_target >= XI_ENTITIES)
+		return NULL;
+	e = &z->entity[g_target];
+	return !e->is_player && !strncmp(c->name, e->name, 15) ? c->name : NULL;
+}
+
+/* the server's own messages, said by no one */
+static bool system_kind(u8 kind)
+{
+	return kind == 6 || kind == 7 || kind == 29;
+}
+
+/* whether we are at an NPC, whose script may be what speaks */
+static bool at_npc(const struct xi_zone *z)
+{
+	if (dialog_open())
+		return true;
+	return g_target >= 0 && g_target < XI_ENTITIES &&
+	       !z->entity[g_target].is_player && !z->entity[g_target].monster;
+}
+
+/*
+ * An NPC's words go in the talk window, and a notice only in the log. A
+ * script's menu speaks in our own name, so at an NPC the window has those
+ * too.
+ */
+static void show_line(const struct xi_zone *z, const struct xi_chat *c)
+{
+	const char *words, *by = script_says(z, c, &words);
+	bool notice = system_kind(c->kind);
+	bool window;
+
+	/* Unity and the Assist Channels are players' */
+	if ((c->kind >= 33 && c->kind <= 35) ||
+	    (!by && (c->name[0] || (c->kind && !notice))))
+		return;
+	window = (by && by[0]) || (!notice && at_npc(z));
+	log_line("%s line, kind %u: %.60s\n", window ? "script" : "notice",
+		 c->kind, c->text);
+	if (window)
+		hud_say(by, words);
 }
 
 void chat_poll(struct xi_zone *z)
@@ -73,12 +125,11 @@ void chat_poll(struct xi_zone *z)
 	for (; seen < z->nchats; ++seen) {
 		const struct xi_chat *c = &z->chat[seen % XI_CHATS];
 
+		show_line(z, c);
 		chat_text(c, self_name(z), line, sizeof(line));
-		from_players = c->name[0];
 		chat_line(c->kind, line);
-		from_players = false;
 		if (c->kind == 3)
-			hud_say("Tell", line);
+			hud_note("Tell", line);
 	}
 }
 
@@ -97,16 +148,14 @@ void chat_say(struct xi_zone *z, int kind, const char *to, const char *line)
 			xi_zone_tell(z, to, line);
 		snprintf(shown, sizeof(shown), ">>%s : %s", to, line);
 		chat_line(3, shown);
-		hud_say("Tell", shown);
+		hud_note("Tell", shown);
 		return;
 	}
 	if (z)
 		xi_zone_say(z, kind, line);
 	/* the server does not send our own lines back */
 	own_line(kind, me, line, shown, sizeof(shown));
-	from_players = true;
 	chat_line((u8)kind, shown);
-	from_players = false;
 }
 
 static void say(struct xi_zone *z)

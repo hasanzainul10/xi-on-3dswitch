@@ -229,6 +229,7 @@ def zone(pack=None, chars=None, char=None, offline=False):
                             ('platforms/3ds/listmove.c', flags),
                             ('platforms/3ds/chatlog.c', flags),
                             ('platforms/3ds/target.c', flags),
+                            ('platforms/3ds/fartable.c', flags),
                             ('platforms/3ds/names.c', flags),
                             ('platforms/3ds/battletext.c', flags),
                             ('platforms/3ds/commands.c', flags),

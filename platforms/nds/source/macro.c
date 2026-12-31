@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: MIT */
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -223,7 +222,7 @@ static void search(struct xi_zone *z, const char *what)
 /* mounts are key items 3072 + n; the name starts at its first letter */
 #define MOUNT_KEY_ITEMS 3072
 
-static const char *mount_name(int k)
+const char *mount_name(int k)
 {
 	const char *s = name_in(&g_key_item_names, (u16)(MOUNT_KEY_ITEMS + k));
 
@@ -375,7 +374,7 @@ static u32 do_line(struct xi_zone *z, const char *text)
 	case HB_ATTACK:
 		if (t >= 0)
 			g_target = t;
-		target_fight(z, z->pos, NAN, !g_engaged);
+		battle_attack(z, !g_engaged);
 		break;
 	case HB_RANGED:
 		if (t >= 0)
@@ -387,7 +386,7 @@ static u32 do_line(struct xi_zone *z, const char *text)
 		break;
 	case HB_ATTACKOFF:
 		if (g_engaged)
-			target_fight(z, z->pos, NAN, 0);
+			battle_attack(z, 0);
 		break;
 	case HB_EQUIP:
 		equip(z, &c);

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
- * Targeting and battle on the DS. L or R tapped picks the next target
- * (3DS target.c), B lets it go, and A opens the command menu for it
- * (command.h). The battle's lines (3DS battletext.c) go to the log, and an
- * attack plays its actor's swing or shot.
+ * Targeting and battle on the DS. A picks the nearest target (3DS
+ * target.c), then talks to an NPC or opens the command menu for the rest
+ * (command.h). B lets the target go, but not one we fight. The battle's
+ * lines (3DS battletext.c) go to the log, and an attack plays its
+ * actor's swing or shot.
  */
 #ifndef XINDS_BATTLE_H
 #define XINDS_BATTLE_H
@@ -18,17 +19,17 @@ void battle_init(void);
 /* the battle's news since the last call: lines, swings, a lost target */
 void battle_poll(struct xi_zone *z);
 /*
- * The buttons: down pressed this frame, held still down, up let go. The
- * cross bar's layer (crossbar_layer()) while L or R is held past a tap,
- * else 0.
+ * The buttons: down pressed this frame, held still down. The cross bar's
+ * layer (crossbar_layer()) while L or R is held past a tap, else 0.
  */
-int battle_input(struct xi_zone *z, uint32_t down, uint32_t held,
-		 uint32_t up);
+int battle_input(struct xi_zone *z, uint32_t down, uint32_t held);
 /* a ranged attack on the monster targeted */
 void battle_shoot(struct xi_zone *z);
 /* fights the target (face it first), or stops */
 void battle_attack(struct xi_zone *z, int on);
-/* talks to the target */
+/* while fighting: the target fought in place of the one we fight */
+void battle_switch(struct xi_zone *z);
+/* talks to the target, or says it is too far */
 void battle_talk(struct xi_zone *z);
 /*
  * The swing or shot character id plays (motion.h), with its phase (0 to

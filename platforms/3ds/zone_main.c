@@ -29580,8 +29580,7 @@ static void free_tables(void)
 		memset(names[i], 0, sizeof(*names[i]));
 	}
 	for (size_t i = 0; i < ARRAY_SIZE(far); ++i) {
-		if (far[i]->f)
-			fclose(far[i]->f);
+		far_close(&far[i]->table);
 		memset(far[i], 0, sizeof(*far[i]));
 	}
 	free(g_spell_info);

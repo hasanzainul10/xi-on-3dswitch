@@ -32,6 +32,7 @@
 
 #include <nds.h>
 
+#include "gallery.h"
 #include "lz11.h"
 #include "map.h"
 #include "map3d.h"
@@ -167,6 +168,7 @@ int map_open(const char *dir)
 	uint8_t *data;
 	int i, cells;
 
+	gallery_release();
 	close_map();
 	snprintf(folder, sizeof(folder), "%s", dir);
 	/* a 3D map needs nothing of the 2D one's, nor its rooms */
@@ -418,6 +420,20 @@ void map_loads(int *begun, int *dropped, int *behind)
 	*dropped = loads_dropped;
 	*behind = (int)map3d_behind();
 	loads_begun = loads_dropped = 0;
+}
+
+bool map_ready(void)
+{
+	int i;
+
+	if (three_d)
+		return map3d_ready();
+	if (job.s)
+		return false;
+	for (i = 0; slots && i < 4; i++)
+		if (slots[i].wanted)
+			return false;
+	return true;
 }
 
 static void drop_job(void)
@@ -759,16 +775,37 @@ void map_ground(float right[2], float ahead[2])
 	ahead[1] = len ? axes[8] / len : 1;
 }
 
+/* the tangent of a 16th of a turn, by 4096 */
+#define TAN_16TH 1697
+
 int map_facing(float yaw)
 {
-	float ax = axes[6], az = axes[8], len = sqrtf(ax * ax + az * az);
-	float vx = cosf(yaw), vz = -sinf(yaw);
-	float sx = vx * axes[0] + vz * axes[2];
-	float sy = (vx * ax + vz * az) / len * 4096;
-	int k = (int)lroundf(atan2f(sy, sx) / (float)(M_PI / 4));
+	/* the ground's part of the depth axis, 4096 long, for one view */
+	static int32_t of[2], ahead[2];
+	int angle = (int)(yaw * (DEGREES_IN_CIRCLE / (2 * (float)M_PI)));
+	int vx = cosLerp(angle), vz = -sinLerp(angle), sx, sy, k;
 
+	if (axes[6] != of[0] || axes[8] != of[1]) {
+		float ax = axes[6], az = axes[8];
+		float len = sqrtf(ax * ax + az * az);
+
+		of[0] = axes[6];
+		of[1] = axes[8];
+		ahead[0] = (int32_t)(ax / len * 4096);
+		ahead[1] = (int32_t)(az / len * 4096);
+	}
+	sx = (vx * axes[0] + vz * axes[2]) >> 12;
+	sy = (vx * ahead[0] + vz * ahead[1]) >> 12;
 	/* k counts eighths of a turn from screen right, anticlockwise */
-	return (k + 10) % 8;
+	if (abs(sy) * 4096 < abs(sx) * TAN_16TH)
+		k = sx > 0 ? 0 : 4;
+	else if (abs(sx) * 4096 < abs(sy) * TAN_16TH)
+		k = sy > 0 ? 2 : 6;
+	else if (sx > 0)
+		k = sy > 0 ? 1 : 7;
+	else
+		k = sy > 0 ? 3 : 5;
+	return (k + 2) % 8;
 }
 
 static struct slot *slot_at(int x, int y)

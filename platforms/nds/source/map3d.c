@@ -28,13 +28,12 @@
 #define SPRITE_ID 3
 #define GHOST_ID 4
 #define SKY_ID 6
-/* a cell's side (yalms), and the lists it sees at most */
-#define CELL_YALMS 8
+/* the lists a cell sees at most */
 #define SIGHT_MOST 256
 #define CELL_BYTES 20
 #define SIGHT_BYTES 20
-/* how near a cell's edge the next is read ahead (1/16 yalm) */
-#define AHEAD_EDGE 32
+/* how near a cell's edge the next is read ahead, a share of its side */
+#define AHEAD_SHARE 4
 /*
  * lists loaded at once, and a list's groups at most. A town's view takes
  * more than a megabyte of lists: only the DSi has the memory for it.
@@ -50,6 +49,7 @@
  */
 #define SPARE_BYTES (96 * 1024)
 #define GROUPS 128
+#define READ_TRIES 3
 /*
  * the camera (1/16 yalm): what it sees, from NEAR to FAR, the place it
  * looks at over the player's feet, and how far it stands from it
@@ -63,6 +63,13 @@ static bool w_buffer;
 #define FAR_FROM (12 * 16)
 /* and from here on, as many as it takes to fit the view in BUDGET */
 #define FAR_LEAST (4 * 16)
+/*
+ * a list's triangles have their middles in its tile and in a band of
+ * heights this tall (mesh_nds.py), and most reach no more than LIST_OVER
+ * past them
+ */
+#define BAND (32 * 16)
+#define LIST_OVER (8 * 16)
 #define EYE 16
 #define AWAY_MIN (3 * 16)
 #define AWAY_MAX (15 * 16)
@@ -102,22 +109,31 @@ static bool w_buffer;
  */
 #define BUDGET 3500
 #define BUDGET_MOST 5500
+/*
+ * A group's cost counts its polygons off the screen too, so the engine
+ * can fill before BUDGET. Then the far copies go by a budget that falls
+ * by half the cost left out and climbs back by FIT_CLIMB a frame while
+ * the engine has FIT_ROOM polygons spare, never under FIT_LEAST.
+ */
+#define FIT_LEAST 1024
+#define FIT_CLIMB 16
+#define FIT_ROOM 256
 /* the groups a frame draws at most */
 #define FRAME_GROUPS 1024
 /*
- * the fog starts FOG_FROM (1/16 yalm) from the camera and is whole by
- * FAR. The 3D engine fogs by depths of 15 bits, z over w from -1 to 1
+ * the fog starts this far from the camera and is whole by view_end. The
+ * 3D engine fogs by depths of 15 bits, z over w from -1 to 1
  * made 0 to 0x7FFF, from its fog's offset over 32 steps of 0x400 >> its
  * shift each: near the far plane, depths grow slowly, so those few
  * yalms are only a few dozen of them.
  */
-#define FOG_FROM (24 * 16)
+#define FOG_FROM (view_end * 4 / 5)
 /* the colour the camera sees where nothing is, before a zone's sky */
 #define NO_SKY 0x607080
 /* the see-through copy stands this far from the camera (1/16 yalm) */
 #define GHOST_AWAY 6
 /* where a far piece ends when shrunk (shrink()), 1/16 yalm */
-#define SHRUNK_TO (FAR - 16)
+#define SHRUNK_TO (view_end - 16)
 /* how far the sky stands (1/16 yalm): behind all the map */
 #define SKY_AWAY (FAR - 4)
 /* the sky's rows: three from its colours, then the fog's */
@@ -130,6 +146,24 @@ static bool w_buffer;
 #define PIECES 64
 /* polygons short of full, the map stops */
 #define ROOM_LEFT 32
+/*
+ * The 3D engine draws up to 48 lines ahead of the screen, and each polygon
+ * costs time on every line it crosses. Where too many cross, as when the
+ * camera looks level down a street, the buffer runs out and those lines
+ * come out blank on a real DS. melonDS doesn't show it. So with fewer than
+ * LINES_LOW left the view ends nearer, the fog with it, and past
+ * LINES_EASY it goes back out (1/16 yalm a frame).
+ */
+#define LINES_LOW 6
+#define LINES_EASY 16
+#define LINES_LEAST 2
+#define REACH_LEAST (12 * 16)
+#define REACH_IN 8
+#define REACH_OUT 1
+/* the fit's fall when the line buffer is low */
+#define FIT_FALL 256
+/* how long a wait for the geometry engine goes before it is a fault */
+#define GE_WAIT_MOST 4000000
 /*
  * texture memory, banks A to D in LCD mode: the map's textures fill A to
  * C, and D is the characters' (npc.c)
@@ -177,6 +211,14 @@ static int32_t start[3];
  */
 static struct entry *entries;
 static int nentries;
+/*
+ * each list's box from its tile's middle, in yalms: all zero till a copy
+ * has loaded. It outlives the copy, else a list whose guessed box is in
+ * view and whose own is not would load again and again. NULL without room.
+ */
+static struct bounds {
+	int8_t least[3], most[3];
+} *bounds;
 static uint32_t lists_at;
 static bool on;
 /*
@@ -189,6 +231,8 @@ struct cell {
 };
 static struct cell *cells;
 static int ncells;
+/* a cell's side (1/16 yalm) */
+static int cell_side = 8 * 16;
 static uint32_t sights_at;
 /* the cell the player is in, and what it sees, or -1 for none */
 static int here = -1;
@@ -268,7 +312,12 @@ static int most_polys, most_verts;
 static int most_over_cost, most_cut, cut_frames, pieces_left;
 /* the engine's counts once the map's groups are sent, and the frames over */
 static int most_map_polys, most_map_verts, over_frames, biggest_group;
-static int frame_over_cost, frame_cut;
+/* how far the view goes now, its least since map3d_behind(), and the fog's */
+static int view_end = FAR, view_end_lowest = FAR, fog_reach;
+static int under_frames, overflow_frames, fewest_lines = 99, ge_stuck;
+static int frame_over_cost, frame_cut, frame_cut_cost;
+/* the far copies' budget now, and its lowest since map3d_behind() */
+static int fit_budget = BUDGET, fit_lowest = BUDGET;
 
 static struct {
 	int e;
@@ -355,6 +404,8 @@ void map3d_close(void)
 	free_cache();
 	free(entries);
 	entries = NULL;
+	free(bounds);
+	bounds = NULL;
 	nentries = 0;
 	free(cells);
 	cells = NULL;
@@ -428,6 +479,16 @@ static const float sky_up[SKY_ROWS - 1] = { 0.36f, 0.1f, 0.0f };
 static unsigned int sky_rgb[SKY_ROWS];
 static bool sky_on;
 static unsigned int fog_rgb = NO_SKY;
+/*
+ * How far the hour fades the 3D layer to black, in 16ths (main.c sets
+ * the blend). The sky and the fog are drawn brighter by as much, so
+ * only the map and what stands on it darken. The game's world tint
+ * gives it: NIGHT_FULL or more is full day, and night stops at
+ * NIGHT_MOST so the map stays readable.
+ */
+#define NIGHT_FULL 0xC0
+#define NIGHT_MOST 9
+static int night;
 
 /* Sets the fog's colour and the colour behind everything (0xRRGGBB). */
 static void set_fog(unsigned int rgb)
@@ -448,20 +509,33 @@ static int fog_depth(int d)
 	return (int)((z + 1) / 2 * 0x7FFF);
 }
 
-/* The fog's shift: its 32 steps the fewest depths that reach FAR. */
+/* The fog's shift: its 32 steps the fewest depths to the view's end. */
 static int fog_shift(void)
 {
-	int span = fog_depth(FAR) - fog_depth(FOG_FROM), shift = 10;
+	int span = fog_depth(view_end) - fog_depth(FOG_FROM), shift = 10;
 
 	while (shift > 0 && (0x400 >> shift) * 32 < span)
 		shift--;
 	return shift;
 }
 
+/* Puts the fog where the view ends now. */
+static void place_fog(void)
+{
+	int i, shift = fog_shift(), from = fog_depth(FOG_FROM);
+	/* whole at the step the view's end is in */
+	int steps = (fog_depth(view_end) - from) / (0x400 >> shift) + 1;
+
+	fog_reach = view_end;
+	glFogShift(shift);
+	glFogOffset(from);
+	for (i = 0; i < 32; i++)
+		glFogDensity(i, i >= steps ? 127 : i * 127 / steps);
+}
+
 static void start_3d(void)
 {
 	static bool done;
-	int i, steps;
 
 	if (!done) {
 		done = true;
@@ -473,14 +547,7 @@ static void start_3d(void)
 			 w_buffer ? "W" : "Z");
 		glInit();
 		glEnable(GL_TEXTURE_2D | GL_BLEND | GL_FOG);
-		glFogShift(fog_shift());
-		glFogOffset(fog_depth(FOG_FROM));
-		/* whole at the step the far plane is in */
-		steps = (fog_depth(FAR) - fog_depth(FOG_FROM)) /
-				(0x400 >> fog_shift()) +
-			1;
-		for (i = 0; i < 32; i++)
-			glFogDensity(i, i >= steps ? 127 : i * 127 / steps);
+		place_fog();
 		set_fog(NO_SKY);
 		glClearPolyID(63);
 		glClearDepth(GL_MAX_DEPTH);
@@ -561,6 +628,7 @@ static int read_tables(uint32_t at, int size)
 		}
 	}
 	free(table);
+	bounds = calloc((size_t)nentries + 1, sizeof(*bounds));
 	return 0;
 }
 
@@ -665,6 +733,8 @@ int map3d_open(const char *dir)
 	for (i = 0; i < 3; i++)
 		start[i] = (int32_t)u32_at(head + 16 + 4 * i);
 	tile = s16_at(head + 30);
+	/* older files have 0 here, from when cells were all 8 yalms */
+	cell_side = (s16_at(head + 6) ? s16_at(head + 6) : 8) * 16;
 	wanted = -1;
 	for (i = 0; i < CACHE; i++)
 		cache[i].e = -1;
@@ -676,6 +746,8 @@ int map3d_open(const char *dir)
 		file = NULL;
 		free(entries);
 		entries = NULL;
+		free(bounds);
+		bounds = NULL;
 		return -1;
 	}
 	on = true;
@@ -744,9 +816,39 @@ void map3d_texture_over(uint32_t address, const void *texels, uint32_t bytes)
 	copy_texture((address << 3) - 2 * SLOT_BYTES, texels, bytes);
 }
 
+/* the hour's fade from the world's tint, 0xRRGGBB */
+static int night_of(unsigned int world)
+{
+	int light =
+		((world >> 16 & 255) + (world >> 8 & 255) + (world & 255)) / 3;
+	int n = (NIGHT_FULL - light) * 16 / NIGHT_FULL;
+
+	return n < 0 ? 0 : n > NIGHT_MOST ? NIGHT_MOST : n;
+}
+
+/* rgb brighter by what the night's fade takes away */
+static unsigned int unfaded(unsigned int rgb)
+{
+	unsigned int out = 0;
+	int shift;
+
+	for (shift = 0; shift < 24; shift += 8) {
+		int c = (int)(rgb >> shift & 255) * 16 / (16 - night);
+
+		out |= (unsigned int)(c > 255 ? 255 : c) << shift;
+	}
+	return out;
+}
+
+int map3d_night(void)
+{
+	return on ? night : 0;
+}
+
 void map3d_indoors(void)
 {
 	indoors = true;
+	night = 0;
 	sky_on = false;
 	set_fog(0);
 }
@@ -755,6 +857,7 @@ void map3d_sky(int zone)
 {
 	indoors = false;
 	sky_on = false;
+	night = 0;
 	if (!sky_zone(zone))
 		set_fog(NO_SKY);
 }
@@ -773,14 +876,17 @@ void map3d_weather(float hour, int weather)
 
 	if (indoors)
 		return;
+	night = 0;
 	if (sky_lighting(hour, name, &light) ||
-	    sky_lighting(hour, "fine", &light))
-		set_fog(light.fog);
+	    sky_lighting(hour, "fine", &light)) {
+		night = night_of(light.world);
+		set_fog(unfaded(light.fog));
+	}
 	sky_on = sky_at(hour, name, c, h) || sky_at(hour, "fine", c, h);
 	if (!sky_on)
 		return;
 	for (i = 0; i < SKY_ROWS - 1; i++)
-		sky_rgb[i] = sky_colour(c, h, sky_up[i]);
+		sky_rgb[i] = unfaded(sky_colour(c, h, sky_up[i]));
 	/* the far map fades to the fog's colour, so the sky ends in it */
 	sky_rgb[SKY_ROWS - 1] = fog_rgb;
 }
@@ -789,6 +895,7 @@ void map3d_scene_sky(void)
 {
 	int i;
 
+	night = 0;
 	/* the dusk of the opening's void, which the area's sky file lacks */
 	for (i = 0; i < SKY_ROWS - 1; i++) {
 		float k = sky_up[i] * 7.0f;
@@ -970,6 +1077,60 @@ static int first_at(int row, int col)
 }
 
 /*
+ * The box list e's triangles have their middles in, from its tile's middle,
+ * and over more to each side. A list's height is its triangles' median,
+ * anywhere in its band, and one on the edge of two may be of either.
+ */
+static struct group tile_box(const struct entry *e, int over)
+{
+	int band = floor_div(e->height, BAND) * BAND;
+	bool edge = e->height == band;
+	int high = edge ? BAND : BAND / 2, across = tile * 8 + over;
+	int up = edge ? 0 : band + BAND / 2 - e->height;
+
+	return (struct group){
+		.mid = { 0, (int16_t)up, 0 },
+		.half = { (int16_t)across, (int16_t)(high + over),
+			  (int16_t)across },
+	};
+}
+
+/* Keeps the box round loaded list c's groups in bounds. */
+static void keep_bounds(int c, const struct entry *e)
+{
+	bool far = e >= &entries[nentries];
+	int i, k, n = cache[c].ngroups;
+	struct bounds *b;
+	struct group tile_all;
+
+	if (!bounds || !n)
+		return;
+	b = &bounds[e - entries - (far ? nentries : 0)];
+	if (far && b->most[0] > b->least[0])
+		return;
+	tile_all = tile_box(e, 0);
+	for (i = 0; i < 3; i++) {
+		int least = INT16_MAX, most = INT16_MIN;
+
+		for (k = 0; k < n; k++) {
+			const struct group *g = &cache[c].groups[k];
+
+			/* one a far copy has kept none of may be anywhere */
+			if (!g->cost)
+				g = &tile_all;
+			if (g->mid[i] - g->half[i] < least)
+				least = g->mid[i] - g->half[i];
+			if (g->mid[i] + g->half[i] > most)
+				most = g->mid[i] + g->half[i];
+		}
+		least = floor_div(least, 16);
+		most = floor_div(most, 16) + 1;
+		b->least[i] = (int8_t)(least < INT8_MIN ? INT8_MIN : least);
+		b->most[i] = (int8_t)(most > INT8_MAX ? INT8_MAX : most);
+	}
+}
+
+/*
  * Finds a loaded list's groups: how many, then each one's box and own
  * list. False if they do not fit what was loaded.
  */
@@ -999,6 +1160,7 @@ static bool find_groups(int c, const struct entry *e, const uint32_t *list)
 		at += 5 + list[at + 4];
 	}
 	cache[c].ngroups = n;
+	keep_bounds(c, e);
 	return true;
 }
 
@@ -1045,7 +1207,7 @@ static bool in_view_to(const int32_t mid[3], int32_t r, int32_t far)
 
 static bool in_view(const int32_t mid[3], int32_t r)
 {
-	return in_view_to(mid, r, FAR);
+	return in_view_to(mid, r, view_end);
 }
 
 /*
@@ -1058,14 +1220,9 @@ static struct side {
 	int32_t n[3], size[3], from;
 } sides[SIDES] DTCM_BSS;
 
-/* Pixels the view is moved up, for the photo's strips. */
-static int shift_px;
-
 /* Sets the sides from the camera's axes and lens. */
 static void set_sides(void)
 {
-	/* the strip's middle, as a tangent: what is shown of the view */
-	int32_t mid = tan_y * 2 * shift_px / SCREEN_HEIGHT;
 	int i, k;
 
 	for (i = 0; i < 3; i++) {
@@ -1076,13 +1233,13 @@ static void set_sides(void)
 		sides[1].n[i] = -ahead;
 		sides[2].n[i] = (ahead * tan_x >> 12) + side;
 		sides[3].n[i] = (ahead * tan_x >> 12) - side;
-		sides[4].n[i] = (ahead * (tan_y + mid) >> 12) + rise;
-		sides[5].n[i] = (ahead * (tan_y - mid) >> 12) - rise;
+		sides[4].n[i] = (ahead * tan_y >> 12) + rise;
+		sides[5].n[i] = (ahead * tan_y >> 12) - rise;
 		for (k = 0; k < SIDES; k++)
 			sides[k].size[i] = abs(sides[k].n[i]);
 	}
 	sides[0].from = NEAR << 12;
-	sides[1].from = -FAR * 4096;
+	sides[1].from = -view_end * 4096;
 }
 
 /*
@@ -1253,18 +1410,11 @@ static void fit(int left)
 	}
 }
 
-void map3d_shift(int px)
-{
-	shift_px = px;
-}
-
 /* Sets the camera's lens: what is NEAR to FAR from it, in yalms. */
 static void project(void)
 {
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
-	if (shift_px)
-		glTranslatef32(0, shift_px * 2 * 4096 / SCREEN_HEIGHT, 0);
 	gluPerspectivef32(view_angle, inttof32(SCREEN_WIDTH) / SCREEN_HEIGHT,
 			  inttof32(NEAR) / 16, inttof32(FAR) / 16);
 	glMatrixMode(GL_MODELVIEW);
@@ -1308,15 +1458,38 @@ static int lacks(int i, const int32_t mid[3])
 	return far ? i + nentries : -1;
 }
 
+/*
+ * The box list i's groups are in, from its tile's middle: its own once a
+ * copy has loaded, else the most it is likely to be.
+ */
+static struct group list_box(int i)
+{
+	const struct bounds *b = bounds ? &bounds[i] : NULL;
+	struct group box = { 0 };
+	int k;
+
+	if (!b || b->most[0] <= b->least[0])
+		return tile_box(&entries[i], LIST_OVER);
+	for (k = 0; k < 3; k++) {
+		box.mid[k] = (int16_t)((b->least[k] + b->most[k]) * 8);
+		box.half[k] = (int16_t)((b->most[k] - b->least[k]) * 8);
+	}
+	return box;
+}
+
 /* Puts list i, its groups in mask, in the frame if it is in view. */
 static void consider(int i, const uint64_t mask[2])
 {
 	const struct entry *e = &entries[i];
-	int32_t mid[3] = { (e->col * tile * 2 + tile) * 8, e->height,
-			   (e->row * tile * 2 + tile) * 8 };
+	const struct group box = list_box(i);
+	int32_t at[3] = { (e->col * tile * 2 + tile) * 8 - eye[0],
+			  e->height - eye[1],
+			  (e->row * tile * 2 + tile) * 8 - eye[2] };
+	int32_t mid[3] = { at[0] + eye[0], e->height, at[2] + eye[2] };
+	int32_t ahead, away;
 	int k, far = list_away(e), want;
 
-	if (!in_view(mid, tile * 16))
+	if (!box_in_view(&box, at, &ahead, &away))
 		return;
 	want = lacks(i, mid);
 	if (e->slot < 0 && entries[i + nentries].slot < 0) {
@@ -1380,7 +1553,7 @@ static int first_copy(int i)
 void map3d_view(void)
 {
 	/* the doors' cost is not known yet: the last frame's is near it */
-	int i, left = BUDGET - leaves_cost - kept_last;
+	int i, left = fit_budget - leaves_cost - kept_last;
 
 	if (!on)
 		return;
@@ -1402,6 +1575,8 @@ void map3d_view(void)
 	pick.far = INT32_MAX;
 	pick.better = -1;
 	pick.better_far = INT32_MAX;
+	project();
+	set_sides();
 	/* what the player's cell sees, or without one, all round */
 	if (here >= 0) {
 		for (i = 0; i < nsight; i++)
@@ -1422,14 +1597,27 @@ void map3d_view(void)
 	for (i = 0; wanted < 0 && ahead_cell >= 0 && i < nahead; i++)
 		if (ahead[i].list < nentries)
 			wanted = first_copy(ahead[i].list);
-	project();
-	set_sides();
 	nnear = 0;
 	memset(count, 0, sizeof(count));
 	for (i = 0; i < pick.n; i++)
 		gather(pick.shown[i], pick.mask[i]);
 	arrange();
 	fit(left);
+}
+
+/*
+ * Waits for the geometry engine to finish its commands. A wait that never
+ * ends would freeze the game with nothing in the log, so it gives up and
+ * counts it.
+ */
+static void ge_wait(void)
+{
+	int n = GE_WAIT_MOST;
+
+	while ((GFX_STATUS & GE_BUSY) && --n)
+		;
+	if (!n)
+		ge_stuck++;
 }
 
 /* whether the 3D engine's polygon or vertex memory is nearly full */
@@ -1439,8 +1627,7 @@ static bool engine_full(void)
 	int room = ROOM_LEFT + kept_cost;
 
 	/* the counts are of what the engine has worked through */
-	while (GFX_STATUS & GE_BUSY)
-		;
+	ge_wait();
 	polygons = GFX_POLYGON_RAM_USAGE;
 	vertices = GFX_VERTEX_RAM_USAGE;
 
@@ -1462,12 +1649,23 @@ static void draw_map(void)
 		const struct near *at = &near[order[i]];
 		const struct group *g = &cache[at->c].groups[at->k];
 
+		/*
+		 * fit() may take a far copy that kept none of the group, and
+		 * an empty list would send the engine a DMA of the most words
+		 */
+		if (!g->cost)
+			continue;
 		if (g->cost > left) {
 			frame_over_cost++;
 			continue;
 		}
 		if (engine_full()) {
 			frame_cut = nnear - i;
+			for (; i < nnear; i++)
+				frame_cut_cost +=
+					cache[near[order[i]].c]
+						.groups[near[order[i]].k]
+						.cost;
 			break;
 		}
 		if (at->c != last) {
@@ -1479,8 +1677,7 @@ static void draw_map(void)
 		if (g->cost > biggest_group)
 			biggest_group = g->cost;
 	}
-	while (GFX_STATUS & GE_BUSY)
-		;
+	ge_wait();
 	if (GFX_POLYGON_RAM_USAGE > most_map_polys)
 		most_map_polys = GFX_POLYGON_RAM_USAGE;
 	if (GFX_VERTEX_RAM_USAGE > most_map_verts)
@@ -1493,8 +1690,8 @@ static void draw_map(void)
 /* The cell (an index in cells) under a place (1/16 yalm), or -1. */
 static int cell_at(const int32_t p[3])
 {
-	int col = floor_div(p[0], CELL_YALMS * 16);
-	int row = floor_div(p[2], CELL_YALMS * 16);
+	int col = floor_div(p[0], cell_side);
+	int row = floor_div(p[2], cell_side);
 	int lo = 0, hi = ncells, best = -1, gap = INT32_MAX;
 
 	while (lo < hi) {
@@ -1558,7 +1755,7 @@ static bool read_sight(int k, struct sight *out, int *n)
  */
 static void read_ahead(void)
 {
-	const int side = CELL_YALMS * 16, near = AHEAD_EDGE;
+	const int side = cell_side, near = cell_side / AHEAD_SHARE;
 	int32_t p[3] = { player_at[0], player_at[1], player_at[2] };
 	int x = p[0] - floor_div(p[0], side) * side;
 	int z = p[2] - floor_div(p[2], side) * side;
@@ -1663,6 +1860,11 @@ int32_t map3d_player_depth(void)
 	return along(player_at, 6);
 }
 
+bool map3d_ready(void)
+{
+	return !on || wanted < 0 || wanted_for != FOR_HOLE;
+}
+
 uint32_t map3d_behind(void)
 {
 	uint32_t n = skipped;
@@ -1675,6 +1877,16 @@ uint32_t map3d_behind(void)
 	log_line("3d: after the map: %d polygons, %d vertices at most, %d "
 		 "frames over the engine's limits, biggest group %d\n",
 		 most_map_polys, most_map_verts, over_frames, biggest_group);
+	log_line("3d: far copies' budget %d now, %d at the lowest\n",
+		 fit_budget, fit_lowest);
+	log_line(
+		"3d: line buffer ran out in %d frames, %d lines at the fewest; memory overflowed in %d; view ends at %d now, %d at the nearest (1/16 yalm); engine stuck %d times\n",
+		under_frames, fewest_lines, overflow_frames, view_end,
+		view_end_lowest, ge_stuck);
+	under_frames = overflow_frames = ge_stuck = 0;
+	fewest_lines = 99;
+	view_end_lowest = view_end;
+	fit_lowest = fit_budget;
 	log_line("3d: at %ld, %ld, %ld (1/16 yalm)\n", (long)player_at[0],
 		 (long)player_at[1], (long)player_at[2]);
 	log_line("3d: yaw %d, tilt %d, %d away, %d now, %lu cells read late\n",
@@ -1800,8 +2012,7 @@ static void draw_pieces(void)
 	pieces_drawn = 0;
 	for (i = 0; i < npieces; i++) {
 		/* the counts are of what the engine has worked through */
-		while (GFX_STATUS & GE_BUSY)
-			;
+		ge_wait();
 		if (!pieces[i].kept &&
 		    (GFX_POLYGON_RAM_USAGE + pieces[i].cost > POLYGONS ||
 		     GFX_VERTEX_RAM_USAGE + 3 * pieces[i].cost > VERTICES)) {
@@ -1816,14 +2027,81 @@ static void draw_pieces(void)
 	}
 }
 
+/* Moves the far copies' budget after the map's groups went. */
+static void fit_follow(void)
+{
+	if (frame_cut_cost) {
+		fit_budget -= frame_cut_cost / 2;
+		if (fit_budget < FIT_LEAST)
+			fit_budget = FIT_LEAST;
+	} else if (fit_budget < BUDGET && view_end == FAR &&
+		   (GFX_RDLINES_COUNT & 63) >= LINES_EASY &&
+		   GFX_POLYGON_RAM_USAGE < POLYGONS - FIT_ROOM &&
+		   GFX_VERTEX_RAM_USAGE < VERTICES - 3 * FIT_ROOM) {
+		fit_budget += FIT_CLIMB;
+		if (fit_budget > BUDGET)
+			fit_budget = BUDGET;
+	}
+	if (fit_budget < fit_lowest)
+		fit_lowest = fit_budget;
+}
+
+/*
+ * Reads how the last frame the engine drew went, and moves the view's end:
+ * nearer when it ran low on lines or memory, or groups were left out with
+ * the far copies' budget at its least, and back out when it has room.
+ */
+static void engine_faults(int polys, int verts)
+{
+	uint32_t control = GFX_CONTROL;
+	int lines = GFX_RDLINES_COUNT & 63;
+	bool under = (control & GL_COLOR_UNDERFLOW) || lines < LINES_LEAST;
+	bool over = (control & GL_POLY_OVERFLOW) || polys > POLYGONS ||
+		    verts > VERTICES;
+	bool least = fit_budget <= FIT_LEAST;
+
+	if (control & (GL_COLOR_UNDERFLOW | GL_POLY_OVERFLOW))
+		GFX_CONTROL = control;
+	if (lines < fewest_lines)
+		fewest_lines = lines;
+	if (under)
+		under_frames++;
+	if (control & GL_POLY_OVERFLOW)
+		overflow_frames++;
+	if (under || over || lines < LINES_LOW) {
+		fit_budget -= FIT_FALL;
+		if (fit_budget < FIT_LEAST)
+			fit_budget = FIT_LEAST;
+		if (fit_budget < fit_lowest)
+			fit_lowest = fit_budget;
+	}
+	/* a band shows already: both at once */
+	if (under || over || (least && (lines < LINES_LOW || frame_cut)))
+		view_end -= REACH_IN;
+	else if (lines >= LINES_EASY && !frame_cut &&
+		 polys < POLYGONS - FIT_ROOM && verts < VERTICES - 3 * FIT_ROOM)
+		view_end += REACH_OUT;
+	if (view_end < REACH_LEAST)
+		view_end = REACH_LEAST;
+	if (view_end > FAR)
+		view_end = FAR;
+	if (view_end < view_end_lowest)
+		view_end_lowest = view_end;
+	/* the fog's place takes slow sums: only once it is off by a step */
+	if (abs(view_end - fog_reach) >= REACH_IN ||
+	    (view_end == FAR && fog_reach != FAR))
+		place_fog();
+}
+
 void map3d_flush(void)
 {
 	if (on && !behind) {
 		int polys, verts;
 
-		frame_over_cost = frame_cut = 0;
+		frame_over_cost = frame_cut = frame_cut_cost = 0;
 		draw_sky();
 		draw_map();
+		fit_follow();
 		draw_pieces();
 		polys = GFX_POLYGON_RAM_USAGE;
 		verts = GFX_VERTEX_RAM_USAGE;
@@ -1837,6 +2115,7 @@ void map3d_flush(void)
 			most_cut = frame_cut;
 		if (frame_cut)
 			cut_frames++;
+		engine_faults(polys, verts);
 		glFlush(w_buffer ? GL_WBUFFERING : 0);
 	}
 	npieces = 0;
@@ -1864,7 +2143,7 @@ static void piece(const struct map3d_list *lists, int n, const int32_t pos[3],
 	int k, i = npieces;
 
 	if (!on || behind || i == PIECES ||
-	    !in_view_to(mid, reach, kept ? INT16_MAX : FAR))
+	    !in_view_to(mid, reach, kept ? INT16_MAX : view_end))
 		return;
 	pieces[i].lists = lists;
 	pieces[i].n = n;
@@ -1906,7 +2185,11 @@ void map3d_sprite(const struct map3d_sprite *s)
 	 * a unit of a vertex is a yalm and a picture's pixel 1/16 of one,
 	 * shrunk with the copy as it comes nearer (f32)
 	 */
-	int32_t px = s->ghost ? inttof32(GHOST_AWAY) / s->depth : inttof32(1);
+	int32_t px = s->ghost ? inttof32(GHOST_AWAY) / s->depth :
+		     s->flat  ? inttof32(s->depth) / view_focal :
+				inttof32(1);
+	/* a flat one's edges, off the pixels' own so that none is lost */
+	int in = s->flat ? 256 / 4 : 0;
 	int u0 = s->flip ? s->w : 0, u1 = s->flip ? 0 : s->w;
 	int x0 = s->dx, x1 = s->dx + s->w, y0 = -s->dy, y1 = -s->dy - s->h;
 
@@ -1924,13 +2207,13 @@ void map3d_sprite(const struct map3d_sprite *s)
 	glColor3b(255, 255, 255);
 	glBegin(GL_QUADS);
 	glTexCoord2t16(u0 << 4, 0);
-	glVertex3v16(x0 * 256, y0 * 256, 0);
+	glVertex3v16(x0 * 256 + in, y0 * 256 - in, 0);
 	glTexCoord2t16(u1 << 4, 0);
-	glVertex3v16(x1 * 256, y0 * 256, 0);
+	glVertex3v16(x1 * 256 + in, y0 * 256 - in, 0);
 	glTexCoord2t16(u1 << 4, s->h << 4);
-	glVertex3v16(x1 * 256, y1 * 256, 0);
+	glVertex3v16(x1 * 256 + in, y1 * 256 - in, 0);
 	glTexCoord2t16(u0 << 4, s->h << 4);
-	glVertex3v16(x0 * 256, y1 * 256, 0);
+	glVertex3v16(x0 * 256 + in, y1 * 256 - in, 0);
 	glEnd();
 	glLoadIdentity();
 }
@@ -2012,6 +2295,36 @@ static bool make_room(const struct entry *e, int *c, uint8_t **packed,
 	}
 }
 
+/*
+ * Reads and unpacks a list. A read from a DSi's card can fail, or
+ * come back wrong, once and be right the next time.
+ */
+static bool load_list(const struct entry *e, uint8_t *packed, uint32_t *list)
+{
+	const char *failed = NULL;
+	int i;
+
+	for (i = 0; i < READ_TRIES; i++) {
+		if (i) {
+			/* what the last try left buffered is not to be used */
+			clearerr(file);
+			fflush(file);
+		}
+		if (read_at(lists_at + e->at, e->n, packed))
+			failed = "read";
+		else if (lz11_size(packed, e->n) != e->whole)
+			failed = "size";
+		else if (lz11_decode(packed, e->n, (uint8_t *)list))
+			failed = "unpack";
+		else
+			break;
+	}
+	if (failed)
+		log_line("%s: list %d: %s failed, %d of %d tries\n", path,
+			 wanted, failed, i, READ_TRIES);
+	return i < READ_TRIES;
+}
+
 bool map3d_work(void)
 {
 	const struct entry *e;
@@ -2032,10 +2345,7 @@ bool map3d_work(void)
 		if (!make_room(e, &c, &packed, &list))
 			return false;
 	}
-	if (!read_at(lists_at + e->at, e->n, packed) &&
-	    lz11_size(packed, e->n) == e->whole &&
-	    !lz11_decode(packed, e->n, (uint8_t *)list) &&
-	    find_groups(c, e, list)) {
+	if (load_list(e, packed, list) && find_groups(c, e, list)) {
 		DC_FlushRange(list, e->whole);
 		cache[c].list = list;
 		cache_bytes += e->whole;

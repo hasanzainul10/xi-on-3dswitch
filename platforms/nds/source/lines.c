@@ -94,8 +94,13 @@ void lines_open(int zone)
 static bool in_box(const struct line *l, const float pos[3])
 {
 	float dx = pos[0] - l->at[0], dz = pos[2] - l->at[2];
-	float c = cosf(l->turn), s = sinf(l->turn);
+	float reach = l->half[0] + l->half[2], c, s;
 
+	/* the DS works out sines slowly: most boxes are too far for any */
+	if (fabsf(dx) > reach || fabsf(dz) > reach)
+		return false;
+	c = cosf(l->turn);
+	s = sinf(l->turn);
 	return fabsf(dx * c - dz * s) <= l->half[0] &&
 	       fabsf(pos[1] - l->at[1]) <= l->half[1] &&
 	       fabsf(dx * s + dz * c) <= l->half[2];

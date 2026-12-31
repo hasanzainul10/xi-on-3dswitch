@@ -96,8 +96,7 @@ static void open_text_file(int file)
 {
 	char path[64];
 
-	if (texts.f)
-		fclose(texts.f);
+	far_close(&texts.table);
 	/* one file's cached texts must not answer for another's */
 	memset(&texts, 0, sizeof(texts));
 	snprintf(path, sizeof(path), "%s/logs/%dd.bin", data_dir(), file);
@@ -108,8 +107,7 @@ static void free_rows(void)
 {
 	while (nheld)
 		free(held[--nheld].names.bin);
-	if (texts.f)
-		fclose(texts.f);
+	far_close(&texts.table);
 	memset(&texts, 0, sizeof(texts));
 	nrows = 0;
 }
@@ -517,13 +515,13 @@ void logs_draw(struct xi_zone *z)
 	if (view == CHOOSE)
 		page_list(kind == LOG_QUESTS ? "Quests" : "Missions", NULL,
 			  choices(), choose_at[kind], choose_top[kind],
-			  choose_row, NULL, "A open  B back  X close");
+			  choose_row, NULL, "A open  B back  START close");
 	else if (view == ROWS)
 		page_list(title, NULL, nrows, at, top, log_row,
 			  zone->logs ? "None" : "Not sent yet",
 			  kind == LOG_KEY_ITEMS ?
-				  "B back  X close" :
-				  "A read  Y guide  B back  X close");
+				  "B back  START close" :
+				  "A read  Y guide  B back  START close");
 	else if (view == TEXT)
 		draw_text();
 }

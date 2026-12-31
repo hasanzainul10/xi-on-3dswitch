@@ -1086,6 +1086,7 @@ enum {
 	XI_DISENGAGE = 4,
 	XI_WEAPON_SKILL = 7,
 	XI_JOB_ABILITY = 9,
+	XI_SWITCH_TARGET = 0x0F, /* in a fight: fight this one instead */
 	XI_RANGED = 0x10, /* a ranged attack: shoot or throw */
 	XI_FISH = 0x0E, /* cast a line: /fish */
 	XI_HOME_POINT = 11,

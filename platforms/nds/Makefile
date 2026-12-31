@@ -19,7 +19,7 @@ $(error set NITROFSDIR to the folder tools/mappack_nds.py wrote)
 endif
 
 BLOCKSDSEXT	?= /opt/blocksds/external
-ARM7ELF		:= $(BLOCKSDS)/sys/arm7/main_core/arm7_dswifi_maxmod.elf
+ARM7ELF		:= build/arm7.elf
 LIBS		:= -ldswifi9 -lmm9 -lnds9 -lmbedtls -lmbedx509 -lmbedcrypto -lm
 LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/maxmod \
 		   $(BLOCKSDS)/libs/libnds \
@@ -30,7 +30,7 @@ LIBDIRS		:= $(BLOCKSDS)/libs/dswifi $(BLOCKSDS)/libs/maxmod \
 # WALKERS and HIST_TABS shrink the 3DS's shared tables to what the DS shows.
 # FAR_CACHED holds a page of names so the card is not read again each frame.
 DEFINES		:= -std=gnu11 -DXI_ENTITIES=2560 -DXI_SILENCE_MS=45000 \
-		   -DWALKERS=128 -DHIST_TABS=1 -DFAR_CACHED=10
+		   -DWALKERS=128 -DHIST_TABS=1 -DFAR_CACHED=18
 INCLUDEDIRS	:= shim
 
 # mbedTLS comes built with a server and every cipher: see source/tlstrim.c
@@ -64,3 +64,18 @@ LDFLAGS		+= $(foreach f,malloc calloc realloc free,-Wl,--wrap=$(f))
 endif
 
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile
+
+ARM7FLAGS	:= -mthumb -mcpu=arm7tdmi -O2 -Wall -D__NDS__ -D__BLOCKSDS__ \
+		   -DARM7 -ffunction-sections -fdata-sections \
+		   -specs=$(BLOCKSDS)/sys/crts/ds_arm7.specs
+
+$(ARM7ELF): arm7/main.c
+	@echo "  CC.7    $<"
+	$(V)$(MKDIR) -p $(@D)
+	$(V)$(CC) $(ARM7FLAGS) \
+		$(foreach d,libnds dswifi maxmod,-I$(BLOCKSDS)/libs/$(d)/include \
+		  -L$(BLOCKSDS)/libs/$(d)/lib) -o $@ $< \
+		-Wl,--defsym=vfprintf=__l_vfprintf \
+		-Wl,--start-group -lnds7 -ldswifi7 -lmm7 -lc -Wl,--end-group
+
+$(ROM): $(ARM7ELF)

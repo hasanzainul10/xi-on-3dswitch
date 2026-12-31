@@ -14,6 +14,7 @@
 #include "../../3ds/walk.h"
 #include "cutscene.h"
 #include "data.h"
+#include "entities.h"
 #include "map.h"
 #include "map3d.h"
 #include "page.h"
@@ -374,12 +375,7 @@ int cutscene_fade(void)
 
 static int entity_of(const struct xi_zone *z, uint32_t id)
 {
-	int i;
-
-	for (i = 0; i < XI_ENTITIES; i++)
-		if (z->entity[i].seen && z->entity[i].id == id)
-			return i;
-	return -1;
+	return entity_find(z, id);
 }
 
 /* The mark for actor id, in entity i, taken when it has none yet. */

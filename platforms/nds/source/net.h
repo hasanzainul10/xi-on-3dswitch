@@ -38,6 +38,9 @@ bool net_poll(void);
  * countdown.
  */
 void net_leave(void);
+
+/* how long the zone server has been silent */
+unsigned int net_quiet_ms(void);
 /* Why the zone ended, after net_poll said false. */
 const char *net_error(void);
 

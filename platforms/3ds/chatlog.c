@@ -50,15 +50,23 @@ void hist_add(int which, const char *line, u32 colour)
 	g_hist[which][k].count = 1;
 }
 
+/* the Assist Channels, Japanese and English */
+static int is_assist(u8 kind)
+{
+	return kind == 34 || kind == 35;
+}
+
 u32 chat_colour(u8 kind)
 {
-	return kind == 1  ? 0xFFA868FFu :
-	       kind == 3  ? 0xFF98D8FFu :
-	       kind == 4  ? 0x78E0FFFFu :
-	       kind == 5  ? 0x98FF98FFu :
-	       kind == 27 ? 0x98FFC8FFu :
-	       kind == 26 ? 0xFFD848FFu :
-			    0xFFFFFFFFu;
+	return kind == 1       ? 0xFFA868FFu :
+	       kind == 3       ? 0xFF98D8FFu :
+	       kind == 4       ? 0x78E0FFFFu :
+	       kind == 5       ? 0x98FF98FFu :
+	       kind == 27      ? 0x98FFC8FFu :
+	       kind == 26      ? 0xFFD848FFu :
+	       kind == 33      ? 0xD0F060FFu :
+	       is_assist(kind) ? 0xB0B8FFFFu :
+				 0xFFFFFFFFu;
 }
 
 int no_speaker(u8 kind)
@@ -82,16 +90,18 @@ int script_line(const struct xi_chat *c, const char *self,
 void chat_text(const struct xi_chat *c, const char *self, char *line,
 	       size_t size)
 {
-	const char *how = c->kind == 1	? "(shout) " :
-			  c->kind == 3	? "(tell) " :
-			  c->kind == 4	? "(party) " :
-			  c->kind == 5	? "(ls) " :
-			  c->kind == 27 ? "(ls2) " :
-			  c->kind == 26 ? "(yell) " :
-					  "";
+	const char *how = c->kind == 1	     ? "(shout) " :
+			  c->kind == 3	     ? "(tell) " :
+			  c->kind == 4	     ? "(party) " :
+			  c->kind == 5	     ? "(ls) " :
+			  c->kind == 27	     ? "(ls2) " :
+			  c->kind == 26	     ? "(yell) " :
+			  c->kind == 33	     ? "(unity) " :
+			  is_assist(c->kind) ? "(assist) " :
+					       "";
 
 	/* a script's line, in our name or none shown: its text alone */
-	if (no_speaker(c->kind) || script_line(c, self, NULL))
+	if (no_speaker(c->kind) || !c->name[0] || script_line(c, self, NULL))
 		snprintf(line, size, "%s", c->text);
 	else
 		snprintf(line, size, "%s%s: %s", how, c->name, c->text);

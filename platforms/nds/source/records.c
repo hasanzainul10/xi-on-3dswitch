@@ -4,9 +4,11 @@
  * for a plain DS, so a page holds its categories and each record's gates,
  * which the counts need, and reads a record and its text from the card.
  */
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <nds.h>
 
@@ -27,12 +29,19 @@
 #define RECORDS 4096
 #define RECORD 40
 #define NODE 16
+#define HEAD 20
+/* the records read at once for their gates */
+#define SOME 512
 #define SLOTS 64
 #define CURRENT 32 /* the game's list: 63, 42, then 0 to 29 */
 #define NAME 48
+#define ABOUT 512
 #define BODY 1024
-/* the names kept, a screen of them and the headings */
-#define CACHE 12
+/*
+ * the names and records kept: a tall page's 16 rows and its title, or
+ * each redraw reads them all from the card again
+ */
+#define CACHE 20
 /* a guide's first row, and how many it has with its title */
 #define GUIDE_Y (TAB_Y + 2)
 #define GUIDE_ROWS (TAB_ROWS - 3)
@@ -43,7 +52,7 @@ enum { ROE_NOT, ROE_SET, ROE_DONE, ROE_AGAIN, ROE_LOCKED };
 static const char *const said[] = { "", "Set", "Done", "Set again", "Locked" };
 
 struct roe {
-	FILE *f;
+	int fd;
 	u16 ncats, nsubs;
 	u32 nlisted, ngates, records_at;
 	/* each record's first gate and how many, 0 for no record */
@@ -54,12 +63,18 @@ struct roe {
 		char text[NAME];
 	} name[CACHE];
 	int next;
+	/* the records last read, by id + 1 as 0 is an empty place */
+	struct {
+		u16 id;
+		u8 r[RECORD];
+	} rec[CACHE];
+	int next_rec;
 	u16 current[CURRENT];
 	int ncurrent;
 	/* the guide's record, or -1, and its text */
 	int id;
 	u32 shown;
-	char title[NAME], body[BODY];
+	char title[NAME], about[ABOUT], body[BODY];
 	/* the text's rows scrolled past and in all, and the title's */
 	int skip, lines, title_rows;
 	/* the categories, sub-categories, listed ids and gates */
@@ -122,95 +137,109 @@ static u32 gate(u32 k)
 	return word(sub_at(roe->nsubs), 2 * roe->nlisted + 4 * k);
 }
 
-/* the file's head checked, and where its records start */
-static bool read_head(FILE *f, u8 *h, u32 *head_bytes)
+/*
+ * The file is read through a descriptor: a FILE left open holds one of
+ * libnds's few locks.
+ */
+static int open_file(void)
 {
-	if (fread(h, 1, 20, f) != 20 || memcmp(h, "XC3R0001", 8))
+	char path[64];
+
+	snprintf(path, sizeof(path), "%s/chronicle_roe.bin", data_dir());
+	return open(path, O_RDONLY);
+}
+
+/* the bytes read from offset where on, 0 when it cannot be read */
+static int read_at(int fd, u32 where, void *out, int size)
+{
+	int n;
+
+	if (lseek(fd, where, SEEK_SET) != (off_t)where)
+		return 0;
+	n = read(fd, out, size);
+	return n > 0 ? n : 0;
+}
+
+/* the file's head checked, and where its records start */
+static bool read_head(int fd, u8 *h, u32 *head_bytes)
+{
+	if (read_at(fd, 0, h, HEAD) != HEAD || memcmp(h, "XC3R0001", 8))
 		return false;
 	*head_bytes = NODE * (half(h, 8) + half(h, 10)) + 2 * word(h, 12) +
 		      4 * word(h, 16);
 	return true;
 }
 
-static FILE *open_file(void)
-{
-	char path[64];
-
-	snprintf(path, sizeof(path), "%s/chronicle_roe.bin", data_dir());
-	return fopen(path, "rb");
-}
-
-/* every record's gates, read a few records at a time */
+/*
+ * Every record's gates. The card is slow to start a read, so they come in
+ * large ones.
+ */
 static bool read_gates(struct roe *r)
 {
-	u8 some[32 * RECORD];
+	u8 *some = malloc(SOME * RECORD);
+	bool ok = some;
 	int i, k;
 
-	if (fseek(r->f, r->records_at, SEEK_SET))
-		return false;
-	for (i = 0; i < RECORDS; i += 32) {
-		if (fread(some, RECORD, 32, r->f) != 32)
-			return false;
-		for (k = 0; k < 32; k++) {
+	for (i = 0; i < RECORDS && ok; i += SOME) {
+		ok = read_at(r->fd, r->records_at + RECORD * i, some,
+			     SOME * RECORD) == SOME * RECORD;
+		for (k = 0; k < SOME && ok; k++) {
 			const u8 *p = some + RECORD * k;
 
 			r->gate_at[i + k] = (u16)word(p, 28);
 			r->ngate[i + k] = p[32];
 		}
 	}
-	return true;
+	free(some);
+	return ok;
 }
 
 static void unload(void)
 {
 	if (!roe)
 		return;
-	fclose(roe->f);
+	close(roe->fd);
 	free(roe);
 	roe = NULL;
 }
 
 static bool load(void)
 {
-	u8 h[20];
+	u8 h[HEAD];
 	u32 bytes;
-	FILE *f;
+	int fd;
 
 	if (roe)
 		return true;
-	f = open_file();
-	if (!f || !read_head(f, h, &bytes)) {
-		if (f)
-			fclose(f);
+	fd = open_file();
+	if (fd < 0)
 		return false;
-	}
-	roe = calloc(1, sizeof(*roe) + bytes);
+	if (read_head(fd, h, &bytes))
+		roe = calloc(1, sizeof(*roe) + bytes);
 	if (!roe) {
-		fclose(f);
+		close(fd);
 		return false;
 	}
-	roe->f = f;
+	roe->fd = fd;
 	roe->ncats = half(h, 8);
 	roe->nsubs = half(h, 10);
 	roe->nlisted = word(h, 12);
 	roe->ngates = word(h, 16);
-	roe->records_at = 20 + bytes;
+	roe->records_at = HEAD + bytes;
 	roe->id = -1;
-	if (fread(roe->head, 1, bytes, f) != bytes || !read_gates(roe)) {
+	if (read_at(fd, HEAD, roe->head, bytes) != (int)bytes ||
+	    !read_gates(roe)) {
 		unload();
 		return false;
 	}
 	return true;
 }
 
-/* the string at offset at of those after the records, into out */
-static void read_text(FILE *f, u32 strings, u32 where, char *out, int size)
+/* the string at offset where of those after the records, into out */
+static void read_text(int fd, u32 records_at, u32 where, char *out, int size)
 {
-	size_t n = 0;
-
-	if (!fseek(f, strings + where, SEEK_SET))
-		n = fread(out, 1, size - 1, f);
-	out[n] = 0;
+	out[read_at(fd, records_at + RECORDS * RECORD + where, out, size - 1)] =
+		0;
 }
 
 /* a name of the file's, kept for the next few times it is drawn */
@@ -224,35 +253,65 @@ static const char *text(u32 where)
 	k = roe->next;
 	roe->next = (k + 1) % CACHE;
 	roe->name[k].at = where;
-	read_text(roe->f, roe->records_at + RECORDS * RECORD, where,
-		  roe->name[k].text, NAME);
+	read_text(roe->fd, roe->records_at, where, roe->name[k].text, NAME);
 	return roe->name[k].text;
 }
 
 static void record(int id, u8 *out)
 {
-	if (fseek(roe->f, roe->records_at + RECORD * id, SEEK_SET) ||
-	    fread(out, 1, RECORD, roe->f) != RECORD)
+	int k;
+
+	for (k = 0; k < CACHE; k++)
+		if (roe->rec[k].id == id + 1) {
+			memcpy(out, roe->rec[k].r, RECORD);
+			return;
+		}
+	if (read_at(roe->fd, roe->records_at + RECORD * id, out, RECORD) !=
+	    RECORD) {
 		memset(out, 0, RECORD);
+		return;
+	}
+	k = roe->next_rec;
+	roe->next_rec = (k + 1) % CACHE;
+	roe->rec[k].id = (u16)(id + 1);
+	memcpy(roe->rec[k].r, out, RECORD);
+}
+
+/* a record's name and goal, also with the page shut */
+static const char *lookup(uint32_t id, u32 *goal)
+{
+	static char name[NAME];
+	u8 h[HEAD], r[RECORD];
+	u32 bytes;
+	int fd;
+
+	*goal = 0;
+	snprintf(name, sizeof(name), "an objective");
+	if (id >= RECORDS)
+		return name;
+	if (roe) {
+		record((int)id, r);
+		*goal = word(r, 8);
+		return word(r, 0) ? text(word(r, 0)) : name;
+	}
+	fd = open_file();
+	if (fd < 0)
+		return name;
+	if (read_head(fd, h, &bytes) &&
+	    read_at(fd, HEAD + bytes + RECORD * id, r, RECORD) == RECORD &&
+	    word(r, 0)) {
+		*goal = word(r, 8);
+		read_text(fd, HEAD + bytes, word(r, 0), name, sizeof(name));
+	}
+	close(fd);
+	return name;
 }
 
 const char *records_name(uint32_t id)
 {
-	static char name[NAME];
-	u8 h[20], r[4];
-	u32 bytes;
-	FILE *f = open_file();
+	u32 goal;
 
-	snprintf(name, sizeof(name), "an objective");
-	if (!f)
-		return name;
-	if (id < RECORDS && read_head(f, h, &bytes) &&
-	    !fseek(f, 20 + bytes + RECORD * id, SEEK_SET) &&
-	    fread(r, 1, 4, f) == 4 && word(r, 0))
-		read_text(f, 20 + bytes + RECORDS * RECORD, word(r, 0), name,
-			  sizeof(name));
-	fclose(f);
-	return name;
+	return lookup(id, &goal);
 }
 
 static bool is_done(int id)
@@ -421,14 +480,13 @@ static bool claimable(int id, u32 goal)
 static void write_guide(void)
 {
 	u8 r[RECORD];
-	char about[512], state[48];
+	char state[48];
 	int slot = slot_of(roe->id), st = status(roe->id, NULL, NULL);
 
 	record(roe->id, r);
 	roe->shown = zone->roe_changes;
 	snprintf(roe->title, sizeof(roe->title), "%s", text(word(r, 0)));
-	read_text(roe->f, roe->records_at + RECORDS * RECORD, word(r, 4), about,
-		  sizeof(about));
+	read_text(roe->fd, roe->records_at, word(r, 4), roe->about, ABOUT);
 	if (slot >= 0)
 		snprintf(state, sizeof(state), "%s  %lu/%lu", said[st],
 			 (unsigned long)(zone->roe_slot[slot] >> 12),
@@ -440,7 +498,8 @@ static void write_guide(void)
 	snprintf(roe->body, sizeof(roe->body),
 		 "%s\nRewards: %lu sparks, %lu EXP, %lu CP, %lu accolades\n%s",
 		 state, (unsigned long)word(r, 12), (unsigned long)word(r, 16),
-		 (unsigned long)word(r, 20), (unsigned long)word(r, 24), about);
+		 (unsigned long)word(r, 20), (unsigned long)word(r, 24),
+		 roe->about);
 	roe->lines = page_wrap(0, 0, 0, roe->body, WHITE);
 	roe->title_rows =
 		page_wrap(0, 0, 0, roe->title, GOLD) > 1 ? TITLE_ROWS : 1;
@@ -685,8 +744,16 @@ static int unity_choose(int k)
 	return 0;
 }
 
+/* on the card at once, so a hang right after it can be placed */
+static void note(const char *what, int id)
+{
+	log_line("records: %s %d\n", what, id);
+	log_flush();
+}
+
 static void open_guide(int id)
 {
+	note("guide", id);
 	roe->id = id;
 	roe->skip = 0;
 	view = GUIDE;
@@ -726,14 +793,18 @@ static void guide_input(uint32_t down)
 		roe->skip = roe->skip == most ? 0 : roe->skip + rows;
 	roe->skip = roe->skip < 0 ? 0 : roe->skip > most ? most : roe->skip;
 	record(roe->id, r);
-	if (down & KEY_A && status(roe->id, NULL, NULL) == ROE_NOT)
+	if (down & KEY_A && status(roe->id, NULL, NULL) == ROE_NOT) {
+		note("set", roe->id);
 		xi_zone_roe(zone, (u16)roe->id, 1);
-	else if (down & KEY_A && claimable(roe->id, word(r, 8)))
+	} else if (down & KEY_A && claimable(roe->id, word(r, 8))) {
+		note("claim", roe->id);
 		xi_zone_roe_claim(zone, (u16)roe->id);
-	else if (down & KEY_Y && slot_of(roe->id) >= 0)
+	} else if (down & KEY_Y && slot_of(roe->id) >= 0) {
+		note("take off", roe->id);
 		xi_zone_roe(zone, (u16)roe->id, 0);
-	else
+	} else {
 		return;
+	}
 	sound_play(SOUND_CONFIRM);
 }
 
@@ -838,29 +909,16 @@ void records_draw(struct xi_zone *z)
 			"Records" :
 			text(word(view == SUBS ? cat_at(cat) : sub_at(sub), 0)),
 		NULL, list_rows(), at[list_of()], top[list_of()], roe_row,
-		"None", "A open  B back  X close");
+		"None", "A open  B back  START close");
 }
 
 /* a set objective's progress, as the game says it */
 static const char *records_news(int id, u32 count)
 {
 	static char line[96];
-	u8 rec[RECORD];
-	char name[NAME];
-	FILE *f = open_file();
-	u8 h[20];
-	u32 bytes, goal = 0;
+	u32 goal;
+	const char *name = lookup((u32)id, &goal);
 
-	snprintf(name, sizeof(name), "an objective");
-	if (f && read_head(f, h, &bytes) &&
-	    !fseek(f, 20 + bytes + RECORD * id, SEEK_SET) &&
-	    fread(rec, 1, RECORD, f) == RECORD) {
-		goal = word(rec, 8);
-		read_text(f, 20 + bytes + RECORDS * RECORD, word(rec, 0), name,
-			  sizeof(name));
-	}
-	if (f)
-		fclose(f);
 	snprintf(line, sizeof(line), "Records of Eminence: %s (%lu/%lu)", name,
 		 (unsigned long)count, (unsigned long)goal);
 	return line;
@@ -878,6 +936,8 @@ void records_poll(const struct xi_zone *z)
 		u32 now = z->roe_slot[i], was = last[i];
 
 		last[i] = now;
+		if (primed && (now & 0xFFF) != (was & 0xFFF))
+			note("slot has", (int)(now & 0xFFF));
 		if (!primed || (now & 0xFFF) != (was & 0xFFF) ||
 		    (now & 0xFFF) == 0 || now >> 12 <= was >> 12)
 			continue;

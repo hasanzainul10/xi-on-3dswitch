@@ -22,6 +22,9 @@ enum group_page {
 void group_open(struct xi_zone *z, enum group_page page);
 /* the search's results: the members of the Unity led by leader */
 void group_unity(struct xi_zone *z, int leader);
+/* whether we may ask entity t to our party, and asking it */
+bool group_can_invite(struct xi_zone *z, int t);
+void group_invite(struct xi_zone *z, int t);
 bool group_shown(void);
 void group_close(void);
 /* the keyboard has the whole bottom screen */

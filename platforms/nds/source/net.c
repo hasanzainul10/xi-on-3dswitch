@@ -188,10 +188,12 @@ static void keep_link(void)
  * and the socket's errors, and one when it speaks again. It tells a lost
  * link from a socket that stopped taking packets.
  */
+static uint64_t heard;
+
 static void watch_silence(void)
 {
 	static uint32_t received;
-	static uint64_t heard, said;
+	static uint64_t said;
 	uint64_t now = xi_ms();
 
 	if (zone->received != received || !heard) {
@@ -228,6 +230,11 @@ bool net_poll(void)
 	}
 	watch_silence();
 	return true;
+}
+
+unsigned int net_quiet_ms(void)
+{
+	return heard ? (unsigned int)(xi_ms() - heard) : 0;
 }
 
 void net_leave(void)

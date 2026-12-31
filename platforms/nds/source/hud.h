@@ -27,6 +27,8 @@ void hud_cast(const char *what, int percent);
  * same speaker meanwhile follows it.
  */
 void hud_say(const char *by, const char *text);
+/* the same, for a line that is no NPC's: A does its own work as well */
+void hud_note(const char *by, const char *text);
 /*
  * An event's line, from its row skip on, which stays until the call with
  * text NULL.
@@ -35,9 +37,11 @@ void hud_subtitle(bool on);
 
 /*
  * A pressed: moves what was said on to its next window, or takes it
- * off. False when nothing said is up.
+ * off. False when A is still free: nothing said is up, or only a note.
  */
 bool hud_say_next(void);
+/* true while a line said by someone is up */
+bool hud_talking(void);
 /*
  * A text for the band to hold while it is asked for again each frame, in
  * pages of its own: a list's help on the row under the cursor, with
@@ -84,17 +88,26 @@ struct hud_mark {
 	uint32_t colour;
 };
 
-/* the radar, with the time and the map's square under its dial */
+/*
+ * the radar, with the time and the map's square under its dial, and the
+ * sign of weather (its number) in the top corner
+ */
 void hud_radar(const struct hud_mark *mark, int n, const char *time,
-	       const char *square);
+	       const char *square, int weather);
 
 /* how many names show over heads at once */
 #define HUD_LABELS 8
 /*
  * name tag k: a name in white with its HP bar (hpp -1 for none) under
- * it, over screen pixel x, y; name NULL hides it
+ * it, over screen pixel x, y; name NULL hides it. In a 3D map it stands
+ * in the map at depth (map_project()'s), so what is nearer hides it and
+ * a far one is smaller: call it before map_flush().
  */
-void hud_label(int k, const char *name, int hpp, int x, int y);
+void hud_label(int k, const char *name, int hpp, int x, int y, int depth);
+/* The names' pictures into texture memory: early in the vertical blank. */
+void hud_labels_vblank(void);
+/* Texture memory lost them: they are all copied again. */
+void hud_labels_refresh(void);
 /*
  * The arrow over the target, its point at screen pixel x, y, or over
  * name tag 0 when over_label and that tag shows. Gold, or red while

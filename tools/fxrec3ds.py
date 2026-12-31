@@ -99,9 +99,10 @@ MELEE_SNAP = 0.35
 # the world: a character drawn again in a space of its own (a job
 # ability's glow), left out
 FAR = 20.0
-# a sprite the PC turned to its camera, which looked along the line: its
-# face across the line (FACING_ALONG of it, in its plane's normal)
-FACES_CAMERA, FACING_ALONG = 32, 0.85
+# a sprite the PC turned to its camera, flat or curved (Protect's crystal):
+# its middle normal is where the camera looked (FACING, the cosine). A ring
+# about the caster or a solid is some degrees off, as the camera looks down
+FACES_CAMERA, FACING = 32, 0.9995
 
 
 def mat_mul(a, b):
@@ -141,7 +142,7 @@ def read_recording(path):
     """The frames: [(seconds, [draw, ...])], each draw a dict."""
     with open(path, 'rb') as f:
         data = f.read()
-    frames, at, inv, unview = [], 0, None, None
+    frames, at, inv, unview, forward = [], 0, None, None, None
     while at + 4 <= len(data):
         tag = data[at:at + 4]
         if tag == b'FRAM':
@@ -150,6 +151,7 @@ def read_recording(path):
             proj = struct.unpack_from('<16f', data, at + 76)
             inv = mat_inverse(mat_mul(view, proj))
             unview = mat_inverse(view)
+            forward = (view[2], view[6], view[10])
             frames.append((ms / 1000.0, []))
             at += 12 + 128
         elif tag == b'DRAW':
@@ -171,6 +173,7 @@ def read_recording(path):
                     'tex': h[0], 'blend': h[1], 'src': h[2], 'dst': h[3],
                     'atest': h[4], 'aref': h[5], 'zwrite': h[6],
                     'colorop': h[7], 'alphaop': h[8], 'shader': h[9],
+                    'forward': forward,
                     'corners': corners})
         else:
             break
@@ -203,63 +206,62 @@ def corner(c, halve, double_alpha):
     return (x, y, z), u, v, (r, g, b, a)
 
 
-def faces_camera(corners, line):
-    """Whether a draw's triangles face along the line, as a sprite the
-    PC turned to its camera does."""
-    dx, _, dz, _, _, _ = line
-    n = math.hypot(dx, dz)
-    sx = sy = sz = 0.0
+def faces_camera(corners, forward):
+    """Whether the PC turned a draw to its camera, which looked along
+    forward."""
+    total = [0.0, 0.0, 0.0]
     for i in range(0, len(corners) - 2, 3):
         a, b, c = (corners[i + k][0] for k in range(3))
         u = [b[j] - a[j] for j in range(3)]
         v = [c[j] - a[j] for j in range(3)]
-        x = u[1] * v[2] - u[2] * v[1]
-        y = u[2] * v[0] - u[0] * v[2]
-        z = u[0] * v[1] - u[1] * v[0]
+        n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+             u[0] * v[1] - u[1] * v[0])
         # each triangle's normal, turned to one side, summed
-        if x * dx + z * dz < 0:
-            x, y, z = -x, -y, -z
-        sx, sy, sz = sx + x, sy + y, sz + z
-    size = math.sqrt(sx * sx + sy * sy + sz * sz)
-    return size > 0 and (sx * dx + sz * dz) / (size * n) >= FACING_ALONG
+        side = 1 if sum(n[j] * forward[j] for j in range(3)) >= 0 else -1
+        total = [total[j] + side * n[j] for j in range(3)]
+    size = math.sqrt(sum(x * x for x in total))
+    return size > 0 and \
+        sum(total[j] * forward[j] for j in range(3)) >= FACING * size
 
 
-def upright(corners):
-    """A sprite's quads stood up, each about its middle. The PC turned
-    them to a camera that looked down; the 3DS's looks from elsewhere."""
+def pieces(corners):
+    """The corners' indices, in lists of triangles that share corners."""
+    found = []  # [places, indices]
+    for i in range(0, len(corners) - 2, 3):
+        places = {tuple(round(x, 3) for x in corners[i + k][0])
+                  for k in range(3)}
+        indices = [i, i + 1, i + 2]
+        apart = []
+        for piece in found:
+            if piece[0] & places:
+                places |= piece[0]
+                indices = piece[1] + indices
+            else:
+                apart.append(piece)
+        found = apart + [[places, indices]]
+    return [indices for _, indices in found]
+
+
+def upright(corners, forward):
+    """A sprite's corners stood up, each piece whole and about its
+    middle. The PC turned them to a camera that looked down; the 3DS's
+    looks from elsewhere."""
+    flat = math.hypot(forward[0], forward[2])
+    if flat < 1e-6:
+        return corners
+    ax, az = forward[0] / flat, forward[2] / flat
+    sin_t, cos_t = forward[1], flat
     out = list(corners)
-    for i in range(0, len(corners) - 5, 6):
-        quad = corners[i:i + 6]
-        a, b, c = (q[0] for q in quad[:3])
-        u = [b[j] - a[j] for j in range(3)]
-        v = [c[j] - a[j] for j in range(3)]
-        n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
-             u[0] * v[1] - u[1] * v[0]]
-        size = math.sqrt(sum(x * x for x in n))
-        flat = math.hypot(n[0], n[2])
-        if not size or not flat:
-            continue
-        n = [x / size for x in n]
-        level = (n[0] * size / flat, 0.0, n[2] * size / flat)
-        # the turn that takes the normal to level (Rodrigues)
-        axis = (n[1] * level[2] - n[2] * level[1],
-                n[2] * level[0] - n[0] * level[2],
-                n[0] * level[1] - n[1] * level[0])
-        sin_t = math.sqrt(sum(x * x for x in axis))
-        if sin_t < 1e-6:
-            continue
-        axis = [x / sin_t for x in axis]
-        cos_t = sum(n[j] * level[j] for j in range(3))
-        mid = [sum(q[0][j] for q in quad) / 6 for j in range(3)]
-        for k, q in enumerate(quad):
-            r = [q[0][j] - mid[j] for j in range(3)]
-            dot = sum(axis[j] * r[j] for j in range(3))
-            cross = (axis[1] * r[2] - axis[2] * r[1],
-                     axis[2] * r[0] - axis[0] * r[2],
-                     axis[0] * r[1] - axis[1] * r[0])
-            out[i + k] = (tuple(mid[j] + r[j] * cos_t + cross[j] * sin_t +
-                                axis[j] * dot * (1 - cos_t)
-                                for j in range(3)),) + tuple(q[1:])
+    for indices in pieces(corners):
+        mid = [sum(corners[i][0][j] for i in indices) / len(indices)
+               for j in range(3)]
+        for i in indices:
+            x, y, z = (corners[i][0][j] - mid[j] for j in range(3))
+            along, across = x * ax + z * az, x * az - z * ax
+            along, y = along * cos_t + y * sin_t, y * cos_t - along * sin_t
+            out[i] = ((mid[0] + along * ax + across * az, mid[1] + y,
+                       mid[2] + along * az - across * ax),) + \
+                tuple(corners[i][1:])
     return out
 
 
@@ -373,9 +375,9 @@ def convert(folder, model=False, melee=False):
             place = on_line(cs, (ox, oy, oz), line, parts.get(tex))
             if line:
                 flags |= ON_LINE | place[0] << 8
-                if faces_camera(cs, line):
+                if faces_camera(cs, d['forward']):
                     flags |= FACES_CAMERA
-                    cs = upright(cs)
+                    cs = upright(cs, d['forward'])
             halve = d['colorop'] == D3DTOP_MODULATE
             double_alpha = d['alphaop'] == D3DTOP_MODULATE2X
             # alpha doubled past 1 (a tint the game took in): the 3DS
@@ -404,7 +406,7 @@ def write(path, textures, frames, part):
         frames, part, fps = frames[::2], part // 2, fps // 2
         body = pack_rfx(textures, frames, part, fps)
     with open(path, 'wb') as f:
-        f.write(lz11.compress(body))
+        f.write(lz11.compress(bytes(body)))
     return fps
 
 

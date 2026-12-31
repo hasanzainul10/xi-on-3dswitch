@@ -104,6 +104,7 @@ struct piece {
 
 struct layer {
 	u32 frames;
+	int moves; /* 0 for an empty layer */
 	const u8 *kinds;
 	const u8 **bone; /* each bone's track, NULL when not moved */
 };
@@ -346,12 +347,14 @@ static const u8 *parse_motion(struct motion *mo, u32 nbones, const u8 *p)
 	for (int l = 0; l < LAYERS; ++l) {
 		struct layer *y = &mo->layer[l];
 
+		y->moves = 0;
 		memcpy(&y->frames, p, 4);
 		y->kinds = p + 4;
 		p += 4 + ((nbones + 3) & ~3u);
 		y->bone = calloc(nbones, sizeof(*y->bone));
 		for (u32 b = 0; b < nbones; ++b)
 			if (y->kinds[b]) {
+				y->moves = 1;
 				y->bone[b] = p;
 				p += track_bytes(p, y->frames);
 			}
@@ -1533,12 +1536,16 @@ static void mat_mul(float *out, const float *a, const float *b)
 	memcpy(out, r, sizeof(r));
 }
 
-/* a motion's frames for a kind: each bone from the last layer moving it */
-/* the layer bone b of mo is taken from, NULL for its rest */
+/*
+ * The layer bone b of mo is taken from, NULL for its rest. An action has
+ * one last layer for armed and unarmed, in the armed place: it moves what
+ * a model holds, as Nanaa Mihgo's in Windurst's opening.
+ */
 static const struct layer *layer_of(const struct motion *mo,
 				    const u32 weapon[4], int armed, u32 b)
 {
-	const int order[3] = { 0, 1, armed ? 2 : 3 };
+	const int last = armed || !mo->layer[3].moves ? 2 : 3;
+	const int order[3] = { 0, 1, last };
 	const struct layer *from = NULL;
 
 	for (int i = 0; i < 3; ++i) {

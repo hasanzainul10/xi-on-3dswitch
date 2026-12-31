@@ -1460,6 +1460,7 @@ static int fishing(int status)
 }
 
 static void keep_marks(int running);
+static int g_self_walks; /* 1 while an event's script walks us */
 static void mark_turned(u32 who, float yaw);
 static int status_of(u32 id);
 
@@ -1899,6 +1900,8 @@ static void walk(float dt)
 	/* a cutscene's camera sets its own, for this frame */
 	g_fov = FOV_DEGREES;
 	if (event_camera(dt)) {
+		/* the stick is not read here: only the script moves us */
+		g_me_moving = g_self_walks;
 		gear_hide(g_zone.login->character, g_self_hidden);
 		return;
 	}
@@ -8922,6 +8925,8 @@ static int place_actor(const struct ev_mark *m)
 		g_me[2] = m->pos[2];
 		if (m->turns)
 			g_me_yaw = m->yaw;
+		/* a walk's last mark has no turn */
+		g_self_walks = m->walks && m->turns;
 		if (!m->walks)
 			log_line("mark us at %.1f %.1f %.1f\n", m->pos[0],
 				 m->pos[1], m->pos[2]);
@@ -9015,7 +9020,7 @@ static void keep_marks(int running)
 		g_self_marked = 0;
 	}
 	if (!running)
-		g_nmarked = g_nawaited = 0;
+		g_nmarked = g_nawaited = g_self_walks = 0;
 }
 
 /* 1 when the running scene has put entity i somewhere */

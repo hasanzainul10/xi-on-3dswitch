@@ -9,12 +9,12 @@ gets a pack beside it, <folder>.pak, which the client finds a file in by
 an index it keeps in memory (platforms/nds/source/pak.c).
 
 The folders packed: each zone's map pieces (maps/<zone>), the gear
-layers (g/<race>/<slot>), the monsters' sprites (m), the NPCs'
-(npc/<race>), the sound effects (se, tools/sfx_nds.py) and the
-spells' effects (fx, tools/vfx_nds.py). npcs.bin and the 3D map,
-mesh.bin, are left in their folder, as the client reads them a piece at
-a time. So are any two files whose
-names hash the same.
+layers (g/<race>/<slot>), their emotes (e/<race>/<slot>), the monsters'
+sprites (m), the NPCs' (npc/<race>), the sound effects (se,
+tools/sfx_nds.py) and the spells' effects (fx, tools/vfx_nds.py).
+npcs.bin and the 3D map, mesh.bin, are left in their folder, as the
+client reads them a piece at a time. So are any two files whose names
+hash the same.
 
 A pack: "XNPK", how many files (u32), then each file's entry, sorted by
 name hash: the hash (FNV-1a of its name, u32), where it starts and how
@@ -29,7 +29,7 @@ import glob
 import os
 import struct
 
-FOLDERS = ('maps/*', 'g/*/*', 'm', 'npc/*', 'se', 'fx')
+FOLDERS = ('maps/*', 'g/*/*', 'e/*/*', 'm', 'npc/*', 'se', 'fx')
 LEFT_OUT = {'npcs.bin', 'mesh.bin'}
 
 
@@ -60,10 +60,13 @@ def pack(folder, remove):
         index += struct.pack('<3I', h, at, len(data))
         blobs.append(data)
         at += len(data)
-    with open(folder + '.pak', 'wb') as f:
+    # a new file, not written over the old one, which may be a hard link
+    # to a pack somewhere else
+    with open(folder + '.pak.new', 'wb') as f:
         f.write(b'XNPK' + struct.pack('<I', len(kept)) + index)
         for data in blobs:
             f.write(data)
+    os.replace(folder + '.pak.new', folder + '.pak')
     if remove:
         for _, n in kept:
             os.remove(os.path.join(folder, n))

@@ -30,6 +30,7 @@ in build 30251227_0, a pointer a race) gives each its own row, after the
 eight races' rows. Here they are bodies 9 to 11 (CHILDREN), so a body
 indexes the tables as a race does.
 """
+import functools
 import os
 import struct
 import sys
@@ -113,6 +114,20 @@ class Client:
                 return first + model if first else None
             model -= count
         return None
+
+
+@functools.lru_cache(maxsize=None)
+def files_of(game):
+    """One Files per game folder and process. A sprite worker makes
+    characters by the thousand, and each new Files reads every table."""
+    return Files(game)
+
+
+@functools.lru_cache(maxsize=None)
+def client_of(image):
+    """One Client per image and process: each new one reads the whole
+    client into memory."""
+    return Client(image)
 
 
 def character(client, race, look):

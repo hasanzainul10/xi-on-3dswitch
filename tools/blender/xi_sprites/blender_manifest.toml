@@ -1,0 +1,12 @@
+schema_version = "1.0.0"
+id = "xi_sprites"
+version = "0.1.0"
+name = "XI Sprites"
+tagline = "Draws DS sprites with the xi-on-anything tools"
+maintainer = "xi-on-anything"
+type = "add-on"
+blender_version_min = "4.2.0"
+license = ["SPDX:MIT"]
+
+[permissions]
+files = "Reads the game folder and writes sprites to the temp folder"

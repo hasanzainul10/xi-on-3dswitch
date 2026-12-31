@@ -18,6 +18,10 @@ try:
 except ImportError:  # the CPU draws instead
     moderngl = None
 
+# lists of textures on the GPU by id, the last used at the end
+UPLOADED = {}
+UPLOADED_MOST = 4
+
 VERTEX = '''
 #version 330
 in vec3 place;
@@ -128,11 +132,39 @@ class Textures:
 
 
 def textures_of(ch):
-    """ch's textures on the GPU, kept on ch."""
+    """ch's textures on the GPU. The last few lists of textures drawn
+    stay there, as one character is drawn many times and characters can
+    share a list."""
     ctx, _ = context()
-    if getattr(ch, 'gpu_textures', None) is None:
-        ch.gpu_textures = Textures(ctx, ch.textures)
-    return ch.gpu_textures
+    key = id(ch.textures)
+    if key in UPLOADED:
+        UPLOADED[key] = UPLOADED.pop(key)
+    else:
+        # the list is held too, so no other one can get its id
+        UPLOADED[key] = ch.textures, Textures(ctx, ch.textures)
+        if len(UPLOADED) > UPLOADED_MOST:
+            UPLOADED.pop(next(iter(UPLOADED)))[1].release()
+    return UPLOADED[key][1]
+
+
+@functools.lru_cache(maxsize=4)
+def target(w, h):
+    """A framebuffer of a size: colour, depth and triangle."""
+    ctx, _ = context()
+    return ctx.framebuffer([ctx.renderbuffer((w, h), 4, dtype='f4'),
+                            ctx.renderbuffer((w, h), 1, dtype='f4'),
+                            ctx.renderbuffer((w, h), 1, dtype='i4')],
+                           ctx.depth_renderbuffer((w, h)))
+
+
+def drawn_box(place, size, origin, px, right, up):
+    """The pixels (x0, y0, x1, y1) corners can reach on a picture of a
+    size, with a pixel to spare; None when they are all off it."""
+    sx = origin[0] + place @ right * px
+    sy = origin[1] - place @ up * px
+    x0, x1 = max(int(sx.min()) - 1, 0), min(int(sx.max()) + 2, size[0])
+    y0, y1 = max(int(sy.min()) - 1, 0), min(int(sy.max()) + 2, size[1])
+    return (x0, y0, x1, y1) if x0 < x1 and y0 < y1 else None
 
 
 def rasterize(ch, posed, size, origin, px, basis, light_gain, steps):
@@ -154,11 +186,7 @@ def rasterize(ch, posed, size, origin, px, basis, light_gain, steps):
     order = np.argsort(np.asarray(ch.tex), kind='stable')
     corner = (order[:, None] * 3 + np.arange(3)).ravel()
 
-    colour = ctx.renderbuffer((w, h), 4, dtype='f4')
-    depth = ctx.renderbuffer((w, h), 1, dtype='f4')
-    ids = ctx.renderbuffer((w, h), 1, dtype='i4')
-    zbuf = ctx.depth_renderbuffer((w, h))
-    fbo = ctx.framebuffer([colour, depth, ids], zbuf)
+    fbo = target(w, h)
     fbo.use()
     fbo.clear(0.0, 0.0, 0.0, 0.0, depth=1.0)
     ctx.enable(moderngl.DEPTH_TEST)
@@ -194,17 +222,25 @@ def rasterize(ch, posed, size, origin, px, basis, light_gain, steps):
                    first=3 * start)
         start = end
 
-    rgb = np.frombuffer(fbo.read(components=4, attachment=0, dtype='f4'),
-                        'f4').reshape(h, w, 4)[::-1]
-    zs = np.frombuffer(fbo.read(components=1, attachment=1, dtype='f4'),
-                       'f4').reshape(h, w)[::-1]
-    got = np.frombuffer(fbo.read(components=1, attachment=2, dtype='i4'),
-                        'i4').reshape(h, w)[::-1]
-    for item in (vao, vbo, fbo, colour, depth, ids, zbuf):
-        item.release()
-    drawn = rgb[..., 3] > 0
     out = np.zeros((h, w, 4), np.uint8)
-    out[..., :3] = rgb[..., :3].astype(np.uint8)
-    out[..., 3] = np.where(drawn, 255, 0)
-    return (out, np.where(drawn, zs.astype(np.float64), np.inf),
-            np.where(drawn, got, -1).astype(np.int32))
+    far = np.full((h, w), np.inf)
+    ids = np.full((h, w), -1, np.int32)
+    box = drawn_box(tris.reshape(-1, 3), size, origin, px, right, up)
+    if box:
+        x0, y0, x1, y1 = box
+        part = np.s_[y0:y1, x0:x1]
+
+        def read(attachment, components, kind):
+            data = fbo.read((x0, h - y1, x1 - x0, y1 - y0), components,
+                            attachment=attachment, dtype=kind)
+            return np.frombuffer(data, kind).reshape(
+                y1 - y0, x1 - x0, components)[::-1]
+        rgb = read(0, 4, 'f4')
+        drawn = rgb[..., 3] > 0
+        out[part][..., :3] = rgb[..., :3].astype(np.uint8)
+        out[part][..., 3] = np.where(drawn, 255, 0)
+        far[part] = np.where(drawn, read(1, 1, 'f4')[..., 0], np.inf)
+        ids[part] = np.where(drawn, read(2, 1, 'i4')[..., 0], -1)
+    vao.release()
+    vbo.release()
+    return out, far, ids

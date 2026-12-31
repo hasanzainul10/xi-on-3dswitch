@@ -89,19 +89,26 @@ def keep_tris(ch, keep):
         setattr(ch, name, getattr(ch, name)[keep])
 
 
+def character_of(args, look):
+    """The character Views draws a Look with: args.race in args.motion,
+    in its proportions."""
+    return getattr(args, 'character', sprite_nds.Character)(
+        args.game, args.image, args.race, look, args.motion,
+        sprite_nds.profile_of(args.proportions, args.race),
+        getattr(args, 'kind', None))
+
+
 class Views:
     """A Look drawn from every drawn facing at the chosen frames. With
     only (a slot), the other slots keep just their class 0 triangles,
     which no hide byte hides, so a part the Look may hide does not cut
     holes in the slot's layer. args.character, if set, is the
-    sprite_nds.Character subclass to draw with.
+    sprite_nds.Character subclass to draw with. ch, if given, is the
+    character already made by character_of(), which is changed here.
     """
 
-    def __init__(self, args, look, frames, only=None):
-        self.ch = getattr(args, 'character', sprite_nds.Character)(
-            args.game, args.image, args.race, look, args.motion,
-            sprite_nds.profile_of(args.proportions, args.race),
-            getattr(args, 'kind', None))
+    def __init__(self, args, look, frames, only=None, ch=None):
+        self.ch = ch or character_of(args, look)
         if only is not None:
             keep_tris(self.ch, (self.ch.slot == only) | (self.ch.cls == 0))
         self.full = sprite_nds.render_full(self.ch, args, frames)
@@ -122,52 +129,93 @@ class Views:
 
     def owners(self, view):
         """For each small pixel: the layer (slot * 16 + class) with the
-        most of its samples, whether the whole sprite is solid there, and
-        each sample's layer.
+        most of its samples, and whether the whole sprite is solid there.
         """
         if view not in self.split:
-            img, _, ids = self.full[view]
-            k = self.k
-            tri = np.where(ids >= 0, ids, 0)
-            key = np.where(ids >= 0, self.ch.slot[tri] * 16 +
-                           self.ch.cls[tri], -1)
-            h, w = key.shape[0] // k, key.shape[1] // k
-            blocks = key[:h * k, :w * k].reshape(h, k, w, k)
-            keys = np.unique(key[key >= 0])
-            counts = np.stack([(blocks == q).sum(axis=(1, 3)) for q in keys])
-            owner = keys[np.argmax(counts, axis=0)]
-            solid = sprite_nds.shrink(img, k)[..., 3] == 255
-            # a protected part takes a pixel it covers enough of, as
-            # sprite_nds.keep_parts does for a whole sprite
-            kept = sprite_nds.find_protected(self.ch)
-            if kept.any():
-                on = ((ids >= 0) & kept[tri])[:h * k, :w * k].reshape(
-                    h, k, w, k)
-                held = np.stack([((blocks == q) & on).sum(axis=(1, 3))
-                                 for q in keys])
-                take = on.mean(axis=(1, 3)) >= sprite_nds.PROTECT_COVER
-                owner = np.where(take, keys[np.argmax(held, axis=0)], owner)
-                solid |= take
-            self.split[view] = (owner, solid, key)
-        return self.split[view]
+            self.split[view] = self.count_layers(view)
+        return self.split[view][:2]
+
+    def count_layers(self, view):
+        """owners(), the box of samples anything is drawn in, each
+        one's layer, that box in small pixels and, for each layer and
+        small pixel of it, how many samples it has there and their
+        colours' sum. One bincount over all the samples counts every
+        layer at once.
+        """
+        img, _, ids = self.full[view]
+        k = self.k
+        high, wide = ids.shape[0] // k, ids.shape[1] // k
+        # only the small pixels something is drawn in are counted
+        rows = np.nonzero((ids[:high * k] >= 0).any(axis=1))[0]
+        cols = np.nonzero((ids[:, :wide * k] >= 0).any(axis=0))[0]
+        y0, x0, h, w = 0, 0, 1, 1
+        if rows.size and cols.size:
+            y0, x0 = int(rows[0]) // k, int(cols[0]) // k
+            h, w = int(rows[-1]) // k + 1 - y0, int(cols[-1]) // k + 1 - x0
+        box = np.s_[y0 * k:(y0 + h) * k, x0 * k:(x0 + w) * k]
+        img, ids = img[box], ids[box]
+        tri = np.where(ids >= 0, ids, 0)
+        key = np.where(ids >= 0, self.ch.slot[tri] * 16 +
+                       self.ch.cls[tri], -1)
+        keys = np.unique(key[key >= 0])
+        small = key[:h * k, :w * k]
+        on_key = small >= 0
+        # each sample's bin: its layer's place in keys, then its pixel
+        pixel = (np.arange(h * k)[:, None] // k * w +
+                 np.arange(w * k)[None, :] // k)
+        bins = (np.searchsorted(keys, small) * (h * w) + pixel)[on_key]
+        size = len(keys) * h * w
+
+        def per_layer(weights=None, where=None):
+            b, wt = bins, weights
+            if where is not None:
+                b = b[where]
+                wt = None if wt is None else wt[where]
+            return np.bincount(b, wt, size).reshape((len(keys), h, w))
+
+        counts = per_layer()
+        rgb = img[:h * k, :w * k, :3][on_key].astype(np.float64)
+        totals = np.stack([per_layer(rgb[:, c]) for c in range(3)], -1)
+        owner = keys[np.argmax(counts, axis=0)] if len(keys) else \
+            np.full((h, w), -1)
+        # sprite_nds.shrink's opaque pixels, without its colours
+        alpha = img[:h * k, :w * k, 3].reshape(h, k, w, k) / 255.0
+        solid = alpha.mean(axis=(1, 3)) >= 0.5
+        # a protected part takes a pixel it covers enough of, as
+        # sprite_nds.keep_parts does for a whole sprite
+        kept = sprite_nds.find_protected(self.ch)
+        if kept.any():
+            on = ((ids >= 0) & kept[tri])[:h * k, :w * k]
+            held = per_layer(where=on[on_key])
+            take = on.reshape(h, k, w, k).mean(axis=(1, 3)) >= \
+                sprite_nds.PROTECT_COVER
+            owner = np.where(take, keys[np.argmax(held, axis=0)], owner)
+            solid |= take
+        small = np.s_[y0:y0 + h, x0:x0 + w]
+        whole = np.full((high, wide), -1, owner.dtype)
+        whole[small] = owner
+        filled = np.zeros((high, wide), bool)
+        filled[small] = solid
+        return whole, filled, box, key, small, keys, counts, totals
 
     def layer(self, view, slot, cls):
         """A layer's small sprite: the pixels it owns, in the mean
         colour of its own samples there. The layers of one view fit
         together into the whole sprite exactly.
         """
-        owner, solid, key = self.owners(view)
+        self.owners(view)
+        owner, solid, _, _, box, keys, counts, totals = self.split[view]
         q = slot * 16 + cls
-        k = self.k
         h, w = owner.shape
-        mine = (key == q)[:h * k, :w * k]
-        rgb = self.full[view][0][:h * k, :w * k, :3].astype(np.float64)
-        total = (rgb * mine[..., None]).reshape(h, k, w, k, 3).sum((1, 3))
-        count = mine.reshape(h, k, w, k).sum((1, 3))
         out = np.zeros((h, w, 4), np.uint8)
-        keep = solid & (owner == q) & (count > 0)
-        out[keep, :3] = np.clip(total[keep] / count[keep, None], 0, 255)
-        out[keep, 3] = 255
+        at = np.searchsorted(keys, q)
+        if at < len(keys) and keys[at] == q:
+            count, total = counts[at], totals[at]
+            keep = solid[box] & (owner[box] == q) & (count > 0)
+            out[box][keep, :3] = np.clip(total[keep] / count[keep, None],
+                                         0, 255)
+            out[box][keep, 3] = 255
+        k = self.k
         if slot in sprite_nds.WEAPON_SLOTS:
             arm = (self.ch.slot == slot) & (self.ch.cls == cls)
             take, colour, ring, ring_colour = sprite_nds.weapon_pixels(
@@ -182,7 +230,9 @@ class Views:
 
     def depth(self, view, slot, cls):
         """The middle depth of a layer's visible pixels; None if none."""
-        z = self.full[view][1][self.mask(view, slot, cls)]
+        self.owners(view)
+        _, _, box, key, *_ = self.split[view]
+        z = self.full[view][1][box][key == slot * 16 + cls]
         return float(np.median(z)) if z.size else None
 
     def whole(self, view):

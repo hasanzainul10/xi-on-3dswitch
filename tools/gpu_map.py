@@ -177,6 +177,14 @@ void main() {
 '''
 
 FAR = 1e30
+# the sizes of FRAGMENT's hide and door arrays
+MAX_HIDE, MAX_DOORS = 32, 128
+
+
+def room_fits(hide, doors):
+    """Whether a room's hide boxes and door points fit FRAGMENT."""
+    return (len(np.reshape(hide, (-1, 4))) <= MAX_HIDE and
+            len(np.reshape(doors, (-1, 2))) <= MAX_DOORS)
 
 
 def floor_grid(floors):
@@ -274,7 +282,7 @@ class MapScene:
             door, span = rules
         hide = np.array(hide, np.float32).reshape(-1, 4)
         doors = np.array(doors, np.float32).reshape(-1, 2)
-        if len(hide) > 32 or len(doors) > 128:
+        if not room_fits(hide, doors):
             raise ValueError(f'{len(hide)} hide boxes and {len(doors)} '
                              'doors are too many')
         p, ctx = self.program, self.ctx

@@ -10,21 +10,34 @@ triangles are drawn anywhere are those the cell sees.
 
 The eye points are where the player's eyes and the camera behind them
 can be: over the cell's middle and corners, higher over its middle,
-and round it at the camera's turns, tilts and distances. Triangles
+and round it at the camera's turns, tilts and distances. The DS pulls
+its camera in front of a wall that is behind the player, so a camera
+point stops at the first wall between it and the cell's middle. Triangles
 that are cut out or blended hide nothing, and the groups near the cell
 are always seen, so a cell sees more than it should rather than
 less.
+
+This is the slowest part of a zone's build, so what the cells see can
+be kept in a folder of tables, <name>-<key>.npz each. The key is a hash
+of the triangles, their groups, the cells and the settings here, so a
+table made on another PC is used only when every input is the same.
+A table holds group numbers only, nothing of the game's art.
 """
 import concurrent.futures
+import hashlib
 import os
+import time
 
 import moderngl
 import numpy as np
 
 import gpu_raster
 
+# raised when what is drawn changes in a way the settings below do not
+# show, so tables made before are not used
+TABLE_VERSION = 2
 # a cell's side, the squares it is made of (yalms)
-CELL_YALMS = 8
+CELL_YALMS = 4
 # floor levels nearer than this in a cell are one (yalms)
 SAME_LEVEL = 2.0
 # how far the camera sees, and a little more, and its nearest (yalms)
@@ -47,6 +60,11 @@ CHEST = 1.0
 TURNS = 8
 TILTS = (15.0, 35.0, 55.0)
 AWAYS = (5.0, 10.0)
+# a camera point stops this short of a wall (yalms), and one that would
+# stop nearer the chest than WALL_NEAREST is left where it is, as the
+# middle is then in a wall and the player stands elsewhere in the cell
+WALL_GAP = 0.5
+WALL_NEAREST = 0.5
 
 VS = '''
 #version 330
@@ -85,28 +103,45 @@ def look(eye, forward, up):
 def cells_of(floors):
     """The walkable cells: (column, row, floor level) each, the level the
     lowest of those in the cell near it."""
-    rows, cols, _ = floors.levels.shape
+    # the floors in row, column and level order, as the merging needs
+    r, c, k = np.nonzero(~np.isnan(floors.levels))
+    xs = np.floor((floors.x0 + c) / CELL_YALMS).astype(int)
+    zs = np.floor((floors.z0 + r) / CELL_YALMS).astype(int)
     found = {}
-    for r in range(rows):
-        for c in range(cols):
-            for level in floors.levels[r, c]:
-                if np.isnan(level):
-                    continue
-                x = int(np.floor((floors.x0 + c) / CELL_YALMS))
-                z = int(np.floor((floors.z0 + r) / CELL_YALMS))
-                levels = found.setdefault((x, z), [])
-                for k, have in enumerate(levels):
-                    if abs(have - level) < SAME_LEVEL:
-                        levels[k] = max(have, level)
-                        break
-                else:
-                    levels.append(float(level))
+    for x, z, level in zip(xs.tolist(), zs.tolist(),
+                           floors.levels[r, c, k]):
+        levels = found.setdefault((x, z), [])
+        for i, have in enumerate(levels):
+            if abs(have - level) < SAME_LEVEL:
+                levels[i] = max(have, level)
+                break
+        else:
+            levels.append(float(level))
     return [(x, z, level) for (x, z), levels in sorted(found.items())
             for level in levels]
 
 
-def eyes_of(cell):
-    """A cell's eye points (yalms)."""
+def clear_part(start, way, walls):
+    """The share of the segment from start along way before it meets one
+    of walls, triangles as (n, 3, 3) corners, or 1."""
+    a = walls[:, 0]
+    e1, e2 = walls[:, 1] - a, walls[:, 2] - a
+    p = np.cross(way, e2)
+    det = (e1 * p).sum(1)
+    ok = np.abs(det) > 1e-9
+    inv = np.where(ok, 1 / np.where(ok, det, 1), 0)
+    t = start - a
+    u = (t * p).sum(1) * inv
+    q = np.cross(t, e1)
+    v = (q * way).sum(1) * inv
+    s = (e2 * q).sum(1) * inv
+    hit = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (s > 0) & (s < 1)
+    return float(s[hit].min()) if hit.any() else 1.0
+
+
+def eyes_of(cell, walls=None):
+    """A cell's eye points (yalms). With walls, the solid triangles near
+    it as (n, 3, 3) corners, the camera points stop at them."""
     x, z, level = cell
     mid = np.array([(x + 0.5) * CELL_YALMS, level, (z + 0.5) * CELL_YALMS])
     out = [mid + (dx * CELL_YALMS, -h, dz * CELL_YALMS)
@@ -117,14 +152,23 @@ def eyes_of(cell):
         for tilt in np.radians(TILTS):
             for away in AWAYS:
                 # back along the camera's forward, up as the game's -y
-                out.append(chest + away * np.array(
+                way = away * np.array(
                     (-np.sin(t) * np.cos(tilt), -np.sin(tilt),
-                     -np.cos(t) * np.cos(tilt))))
+                     -np.cos(t) * np.cos(tilt)))
+                if walls is not None and len(walls):
+                    reach = clear_part(chest, way, walls) * away - WALL_GAP
+                    if WALL_NEAREST <= reach < away:
+                        way = way * (reach / away)
+                out.append(chest + way)
     return out
 
 
-def seen_groups_here(corners, group, see_through, cells, progress=None):
-    """seen_groups() in this process."""
+def seen_groups_here(corners, group, see_through, cells, progress=None,
+                     times=None):
+    """seen_groups() in this process. Adds the seconds it spent drawing,
+    reading back and on the rest to times, when given."""
+    started = time.time()
+    drawing = reading = 0.0
     ctx, _ = gpu_raster.context()
     prog = ctx.program(vertex_shader=VS, fragment_shader=FS)
     faces = (len(EYES) + TURNS * len(TILTS) * len(AWAYS)) * len(FACES)
@@ -152,7 +196,13 @@ def seen_groups_here(corners, group, see_through, cells, progress=None):
         gap = np.abs(mid[strip] - centre).max(axis=1) < reach
         strip = strip[gap]
         lists = [strip[~see_through[strip]], strip[see_through[strip]]]
-        views = [look(eye, forward, up) for eye in eyes_of(cell)
+        chest = centre - (0, CHEST, 0)
+        # the solid triangles whose box meets the cube the camera is in
+        box = corners[lists[0]]
+        walls = lists[0][((box.min(axis=1) < chest + max(AWAYS)) &
+                          (box.max(axis=1) > chest - max(AWAYS))).all(1)]
+        views = [look(eye, forward, up)
+                 for eye in eyes_of(cell, corners[walls])
                  for forward, up in FACES]
         hit = np.zeros(len(corners), bool)
         fbo.use()
@@ -167,13 +217,20 @@ def seen_groups_here(corners, group, see_through, cells, progress=None):
             ids.write(zero)
             # the see-through hide nothing: drawn over the rest, unwritten
             fbo.depth_mask = k == 0
+            t0 = time.time()
             for f, view in enumerate(views):
                 fbo.viewport = (f % ACROSS * FACE, f // ACROSS * FACE, FACE,
                                 FACE)
                 prog['view'].write(view)
                 vao.render(moderngl.TRIANGLES)
+            # the GPU draws behind the calls: wait, so drawing and
+            # reading back are timed apart
+            ctx.finish()
+            t1 = time.time()
             got = np.frombuffer(ids.read(), np.uint32)
             got = np.unique(got[got > 0]) - 1
+            drawing += t1 - t0
+            reading += time.time() - t1
             hit[tris[got]] = True
             vao.release()
             index.release()
@@ -186,27 +243,101 @@ def seen_groups_here(corners, group, see_through, cells, progress=None):
             progress(n, len(cells))
     for thing in (prog, ids, depth, fbo, vbo):
         thing.release()
+    if times is not None:
+        times['drawing'] += drawing
+        times['reading'] += reading
+        times['rest'] += time.time() - started - drawing - reading
     return out
 
 
 def seen_chunk(job):
-    """One piece of seen_groups()'s cells, in a worker process."""
-    return seen_groups_here(*job)
+    """One piece of seen_groups()'s cells, in a worker process, and its
+    times."""
+    times = dict.fromkeys(('drawing', 'reading', 'rest'), 0.0)
+    return seen_groups_here(*job, times=times), times
 
 
-def seen_groups(corners, group, see_through, cells, progress=None):
+def key_of(corners, group, see_through, cells):
+    """A table's name for these inputs: a hash of them and of the
+    settings above, so a table is used only where it is right."""
+    h = hashlib.sha256()
+    h.update(repr((TABLE_VERSION, CELL_YALMS, SAME_LEVEL, FAR, NEAR, FACE,
+                   ACROSS, NEAR_ALWAYS, EYES, CHEST, TURNS, TILTS, AWAYS,
+                   WALL_GAP, WALL_NEAREST, FACES,
+                   cells)).encode())
+    for a in (corners, group, see_through):
+        a = np.ascontiguousarray(a)
+        h.update(f'{a.dtype.str}{a.shape}'.encode())
+        h.update(a.tobytes())
+    return h.hexdigest()[:32]
+
+
+def read_table(path, count):
+    """A table's groups seen, one array a cell, or None when it is not
+    for count cells."""
+    with np.load(path) as f:
+        sizes, groups = f['sizes'], f['groups']
+    if len(sizes) != count or sizes.sum() != len(groups):
+        return None
+    return np.split(groups.astype(np.int64), np.cumsum(sizes)[:-1])
+
+
+def write_table(path, seen):
+    """Writes a table, whole or not at all."""
+    sizes = np.array([len(s) for s in seen], np.uint32)
+    groups = (np.concatenate(seen) if seen else np.zeros(0)).astype(
+        np.uint32)
+    with open(path + '.tmp', 'wb') as f:
+        np.savez_compressed(f, sizes=sizes, groups=groups)
+    os.replace(path + '.tmp', path)
+
+
+def seen_groups(corners, group, see_through, cells, progress=None,
+                tables=None, name='zone'):
     """For each cell, the groups (numbers in group, one a triangle) seen
-    from it, as a sorted array. PVS_WORKERS processes share the cells."""
-    workers = int(os.environ.get('PVS_WORKERS', '1'))
+    from it, as a sorted array. With tables, a folder, the table there
+    for these inputs is read when there is one, and written when not.
+    PVS_WORKERS processes share the cells, one a CPU thread without
+    it."""
+    path = None
+    if tables:
+        path = os.path.join(
+            tables, f'{name}-{key_of(corners, group, see_through, cells)}'
+            '.npz')
+        if os.path.exists(path):
+            seen = read_table(path, len(cells))
+            if seen is not None:
+                print(f'sights: from {path}', flush=True)
+                return seen
+    seen = seen_here(corners, group, see_through, cells, progress)
+    if path:
+        os.makedirs(tables, exist_ok=True)
+        write_table(path, seen)
+        print(f'sights: written to {path}', flush=True)
+    return seen
+
+
+def seen_here(corners, group, see_through, cells, progress=None):
+    """seen_groups() worked out on the GPU."""
+    workers = int(os.environ.get('PVS_WORKERS', os.cpu_count() or 1))
+    times = dict.fromkeys(('drawing', 'reading', 'rest'), 0.0)
     if workers <= 1 or len(cells) < workers * 16:
-        return seen_groups_here(corners, group, see_through, cells, progress)
-    pieces = np.array_split(np.arange(len(cells)), workers * 4)
-    jobs = [(corners, group, see_through, [cells[i] for i in piece])
-            for piece in pieces if len(piece)]
-    out = []
-    with concurrent.futures.ProcessPoolExecutor(workers) as pool:
-        for part in pool.map(seen_chunk, jobs):
-            out.extend(part)
-            if progress:
-                progress(len(out), len(cells))
+        out = seen_groups_here(corners, group, see_through, cells, progress,
+                               times)
+    else:
+        pieces = np.array_split(np.arange(len(cells)), workers * 4)
+        jobs = [(corners, group, see_through, [cells[i] for i in piece])
+                for piece in pieces if len(piece)]
+        out = []
+        with concurrent.futures.ProcessPoolExecutor(workers) as pool:
+            for part, spent in pool.map(seen_chunk, jobs):
+                out.extend(part)
+                for k, v in spent.items():
+                    times[k] += v
+                if progress:
+                    progress(len(out), len(cells))
+    drawing, reading, rest = (times[k] for k in ('drawing', 'reading', 'rest'))
+    print(f'sights: drawing {drawing:.0f} s, reading back '
+          f'{reading:.0f} s, the rest {rest:.0f} s, '
+          f'{workers} worker(s) together', flush=True)
     return out

@@ -3,7 +3,7 @@ dumps (tools/zonedump3ds.py's mh<room>.xizd), and each room's collision
 and door beside them.
 
 Usage: mogroom_nds.py <dumps> <3DS data folder> --out <folder>
-      [--rooms N ...]
+      [--rooms N ...] [--jobs N]
 
 A room has no navmesh and is small, so its mesh.bin has no walkable
 cells: the client draws every list round the camera. The ceiling, the
@@ -13,7 +13,10 @@ blended layers the game barely shows are left out too. The collision
 (zones/mhdoors.bin, tools/lines3ds.py) are the 3DS's as they are.
 """
 import argparse
+import contextlib
 import glob
+import io
+import multiprocessing
 import os
 import re
 import shutil
@@ -22,6 +25,7 @@ import sys
 
 import numpy as np
 
+import freemem
 import map_nds
 import mesh_nds
 import thin_nds
@@ -37,6 +41,8 @@ PAST_DOOR = 0.3
 ROOM_TRIS = 1500
 # how near the floor, in yalms, a triangle counts as lying on it
 FLAT = 0.02
+# one room's worker at its peak, with some over (the step took 906 MB)
+WORKER_MB = 1024
 # places in a triangle, as weights of its corners
 SAMPLES = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [1 / 3] * 3,
                     [0.5, 0.5, 0], [0, 0.5, 0.5], [0.5, 0, 0.5]])
@@ -166,6 +172,21 @@ def convert(dump, out, start):
          map_nds.read_dump) = keep
 
 
+def make(job):
+    """Makes one room in a worker: its log, printed by the caller so that
+    the rooms' logs do not mix."""
+    dump, room, start, args, zones = job
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):
+        convert(dump, os.path.join(args.out, 'maps', f'mh{room}'), start)
+        col = os.path.join(zones, f'mh{room}.col')
+        if os.path.exists(col):
+            put(col, os.path.join(args.out, 'zones'))
+        else:
+            print(f'mh{room}: no collision')
+    return log.getvalue()
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__.split('\n', maxsplit=1)[0])
@@ -173,6 +194,9 @@ def main():
     ap.add_argument('data', help="the 3DS client's data folder")
     ap.add_argument('--out', required=True)
     ap.add_argument('--rooms', type=int, nargs='*')
+    ap.add_argument('--jobs', type=int,
+                    help='rooms made at once (default: as many as the free '
+                    'memory holds, up to the CPU threads)')
     args = ap.parse_args()
     dumps = sorted(glob.glob(os.path.join(args.dumps, 'mh*.xizd')))
     if not dumps:
@@ -182,17 +206,16 @@ def main():
     out_zones = os.path.join(args.out, 'zones')
     os.makedirs(out_zones, exist_ok=True)
     put(os.path.join(zones, DOORS), out_zones)
+    jobs = []
     for dump in dumps:
         room = int(re.search(r'mh(\d+)\.xizd$', dump).group(1))
-        if args.rooms and room not in args.rooms:
-            continue
-        convert(dump, os.path.join(args.out, 'maps', f'mh{room}'),
-                doors.get(room, (0, 0, 0)))
-        col = os.path.join(zones, f'mh{room}.col')
-        if os.path.exists(col):
-            put(col, out_zones)
-        else:
-            print(f'mh{room}: no collision')
+        if not args.rooms or room in args.rooms:
+            jobs.append((dump, room, doors.get(room, (0, 0, 0)), args,
+                         zones))
+    workers = args.jobs or freemem.jobs(WORKER_MB)
+    with multiprocessing.Pool(max(1, min(workers, len(jobs) or 1))) as pool:
+        for log in pool.imap(make, jobs):
+            print(log, end='', flush=True)
 
 
 if __name__ == '__main__':

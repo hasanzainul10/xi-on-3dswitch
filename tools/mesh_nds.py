@@ -4,6 +4,7 @@ tiles, for a camera behind the player with perspective (map3d.c).
 Usage: mesh_nds.py <zone.xizd> <zone.nav> --out <dir>
       [--npcs <npc_list.sql> --places <places.tsv> --zone N]
       [--game <game folder> --image <FFXiMain>] [--far [--keep-sights]]
+      [--sights <folder>]
 
 The camera turns and tilts freely, so every lit triangle is kept. Two
 that make a flat quad are sent as one, which the DS counts as one
@@ -20,16 +21,23 @@ walls and houses, and the DS cannot tell which. So for each walkable
 cell the groups it can see are worked out on the GPU (tools/pvs_nds.py),
 and the client sends only those.
 
+Small props are thinned (tools/props_nds.py) unless --whole-props is
+given, and plants are drawn as flat cut-outs (tools/impostor_nds.py)
+unless --whole-plants is.
+
 With --game, the zone's door leaves and lifts are left out, so they can
 move, and go to <out>/doors.bin (tools/doors_nds.py).
 
 With --far, each list has a second copy of fewer triangles for where it is
 far from the camera (tools/far_nds.py). --keep-sights takes what each cell
 sees, the slowest part, from the <out>/mesh.bin there is, if its lists are
-these.
+these. --sights names a folder of tables of what cells see: one made
+for this zone's very inputs, on any PC, is used in place of working it
+out, and one worked out is added there (tools/pvs_nds.py).
 
 <out>/mesh.bin, little-endian:
-  "XN3D", version (u16, 12, or 13 with far copies), 0 (u16), how many
+  "XN3D", version (u16, 12, or 13 with far copies), the cells' side
+  (u16, yalms, pvs_nds.CELL_YALMS; 0 in older files, meaning 8), how many
   textures (u16), the scale (u16, pixels a yalm, 8.8 fixed), the
   textures' bytes (u32), a place to stand (3 x s32, 1/256 yalm: the
   walkable square nearest the middle of them), 0 (u16), TILE_YALMS
@@ -64,6 +72,7 @@ A list's vertices are in yalms from its tile's middle, VERTEX_UNIT to a
 yalm (VTX_16).
 """
 import argparse
+import multiprocessing
 import os
 import struct
 import sys
@@ -73,8 +82,10 @@ import numpy as np
 
 import doors_nds
 import far_nds
+import impostor_nds
 import lz11
 import map_nds
+import props_nds
 import pvs_nds
 import tex4x4_nds
 import xifiles
@@ -101,6 +112,11 @@ GROUPS_MOST = 128
 assert BAND_YALMS % CELL_YALMS == 0 and \
     (TILE_YALMS // CELL_YALMS) ** 2 * (BAND_YALMS // CELL_YALMS) <= \
     GROUPS_MOST
+# tile_lists starts a worker for each this many tiles, up to PVS_WORKERS
+# (tools/pvs_nds.py): a worker gets a copy of the whole zone
+TILES_A_WORKER = 64
+# a tile_list process's kept, params and sizes (share_lists)
+SHARED = {}
 # VTX_16: 4.12 fixed, 8 yalms a unit: 512 a yalm
 VERTEX_UNIT = 512
 # the darkest a vertex is lit, a share of as the texture is
@@ -149,6 +165,13 @@ def parse_args(argv=None):
                     help='add the copies drawn far from the camera')
     ap.add_argument('--keep-sights', action='store_true',
                     help='keep what the cells see from the old mesh.bin')
+    ap.add_argument('--sights',
+                    help="a folder of what the cells see (pvs_nds.py's "
+                    'tables): used when it has this zone, added to when not')
+    ap.add_argument('--whole-props', action='store_true',
+                    help='keep small props whole (tools/props_nds.py)')
+    ap.add_argument('--whole-plants', action='store_true',
+                    help='keep plants whole (tools/impostor_nds.py)')
     return ap.parse_args(argv)
 
 
@@ -215,7 +238,10 @@ def pack_textures(raw, mats_of, areas, density):
     where that draws them better than direct colour does. areas are the
     screen pixels each texture covers, density its texels for each
     (texel_density())."""
-    cut_of = {i: bool(m & map_nds.ALPHA_TEST) for i, m in mats_of.items()}
+    # a blended layer's texels carry its soft edges: left opaque, the
+    # layer shows as a whole box
+    cut_of = {i: bool(m & (map_nds.ALPHA_TEST | map_nds.BLENDED))
+              for i, m in mats_of.items()}
     section, params, sizes, line = tex4x4_nds.pack(
         map_nds.Textures(raw), raw, cut_of, (areas, density),
         ds_sizes(raw, areas),
@@ -557,43 +583,77 @@ def tile_lists(kept, params, sizes):
     """The lists: (column, row, height, packed list, its unpacked size)
     each, and each triangle's list and group in it, as list * 32 + group
     (-1 for one too far from its tile to be kept)."""
-    corners, uv, colours, tex, alpha31 = kept
+    corners = kept[0]
     mid = corners.mean(axis=1)
     col = np.floor(mid[:, 0] / TILE_YALMS).astype(int)
     row = np.floor(mid[:, 2] / TILE_YALMS).astype(int)
     band = np.floor(mid[:, 1] / BAND_YALMS).astype(int)
-    cell = np.floor(mid / CELL_YALMS).astype(int)
     cells = {}
     for i, key in enumerate(zip(row, col, band)):
         cells.setdefault(key, []).append(i)
-    out, dropped = [], 0
-    where = np.full(len(corners), -1, np.int64)
+    jobs, dropped = [], 0
     for (r, c, _), tris in sorted(cells.items()):
-        tris = np.array(tris)
         # a stray vertex far outside the zone has no tile the file can name
         if not (-32768 <= c < 32768 and -32768 <= r < 32768):
             dropped += len(tris)
             continue
-        # as mesh.bin keeps it, so the vertices sit where the DS puts them
-        height = round(float(np.median(mid[tris, 1])) * 16) / 16
-        centre = np.array([(c + 0.5) * TILE_YALMS, height,
-                           (r + 0.5) * TILE_YALMS])
-        place = np.rint((corners[tris] - centre) * VERTEX_UNIT).astype(int)
-        fits = np.abs(place).max(axis=(1, 2)) <= VERTEX_MOST
-        dropped += int((~fits).sum())
-        tris, place = tris[fits], place[fits]
-        groups = []
-        keys = [tuple(k) for k in cell[tris]]
-        for key in sorted(set(keys)):
-            mine = np.array([k == key for k in keys])
-            t, pl = tris[mine], place[mine]
-            where[t] = len(out) * GROUPS_MOST + len(groups)
-            rel = corners[t] - centre
-            groups.append(group_of(t, pl, rel, kept[1:], params, sizes))
-        data = struct.pack('<I', len(groups)) + b''.join(groups)
-        out.append((c, r, int(round(height * 16)), lz11.compress(data),
-                    len(data)))
+        jobs.append((r, c, np.array(tris)))
+    out = []
+    where = np.full(len(corners), -1, np.int64)
+    workers = min(int(os.environ.get('PVS_WORKERS', os.cpu_count() or 1)),
+                  max(1, len(jobs) // TILES_A_WORKER))
+    if workers <= 1:
+        share_lists(kept, params, sizes)
+        made = map(tile_list, jobs)
+    else:
+        pool = multiprocessing.Pool(workers, share_lists,
+                                    (kept, params, sizes))
+        made = pool.imap(tile_list, jobs, chunksize=4)
+    for item, groups, lost in made:
+        for g, t in enumerate(groups):
+            where[t] = len(out) * GROUPS_MOST + g
+        out.append(item)
+        dropped += lost
+    if workers > 1:
+        pool.close()
+        pool.join()
     return out, dropped, where
+
+
+def share_lists(kept, params, sizes):
+    """What tile_list reads, set once a process."""
+    SHARED['lists'] = kept, params, sizes
+
+
+def tile_list(job):
+    """One tile's list for tile_lists: its entry, each group's triangles
+    and how many triangles were too far to keep."""
+    r, c, tris = job
+    kept, params, sizes = SHARED['lists']
+    corners = kept[0]
+    mid = corners[tris].mean(axis=1)
+    # as mesh.bin keeps it, so the vertices sit where the DS puts them
+    height = round(float(np.median(mid[:, 1])) * 16) / 16
+    centre = np.array([(c + 0.5) * TILE_YALMS, height,
+                       (r + 0.5) * TILE_YALMS])
+    place = np.rint((corners[tris] - centre) * VERTEX_UNIT).astype(int)
+    fits = np.abs(place).max(axis=(1, 2)) <= VERTEX_MOST
+    tris, place = tris[fits], place[fits]
+    cell = np.floor(mid[fits] / CELL_YALMS).astype(int)
+    groups, members = [], []
+    if len(tris):
+        # np.unique sorts the cells as sorted() sorts their tuples
+        _, which = np.unique(cell, axis=0, return_inverse=True)
+        which = which.reshape(-1)
+        for g in range(which.max() + 1):
+            mine = which == g
+            t = tris[mine]
+            members.append(t)
+            groups.append(group_of(t, place[mine], corners[t] - centre,
+                                   kept[1:], params, sizes))
+    data = struct.pack('<I', len(groups)) + b''.join(groups)
+    return ((c, r, int(round(height * 16)), lz11.compress(data), len(data)),
+            members, int((~fits).sum()))
 
 
 def group_of(tris, place, rel, kept, params, sizes):
@@ -658,6 +718,8 @@ def kept_sights(path, lists):
     if data[:4] != b'XN3D' or struct.unpack_from('<H', data, 4)[0] not in (
             12, 13):
         return None
+    if struct.unpack_from('<H', data, 6)[0] != pvs_nds.CELL_YALMS:
+        return None
     size = ENTRY if data[4] == 12 else ENTRY_FAR
     at = 32 + struct.unpack_from('<I', data, 12)[0]
     count, lists_at, ncells, cells_at = struct.unpack_from('<4I', data, at)
@@ -705,17 +767,17 @@ def leaf_lists(moving, owner, keep, kept, params, sizes):
     return out, still
 
 
-def cell_sights(corners, mat, where, floors):
+def cell_sights(corners, mat, where, floors, tables=None, name='zone'):
     """Each walkable cell's (column, row, level) and what it sees: its
     lists' numbers with a bit for each of their groups it sees, as
-    pvs_nds.seen_groups() finds them."""
+    pvs_nds.seen_groups() finds them, with its tables when given."""
     started = time.time()
     see = (mat & (map_nds.BLENDED | map_nds.ALPHA_TEST)) != 0
     ok = where >= 0
     cells = pvs_nds.cells_of(floors)
     seen = pvs_nds.seen_groups(
         corners[ok], where[ok], see[ok], cells,
-        lambda n, of: print(f'cell {n} of {of}', flush=True))
+        lambda n, of: print(f'cell {n} of {of}', flush=True), tables, name)
     out = []
     for cell, groups in zip(cells, seen):
         masks = {}
@@ -729,10 +791,24 @@ def cell_sights(corners, mat, where, floors):
     return out
 
 
+def stage(name, since):
+    """Prints how long a stage of main() took. Returns the time now."""
+    now = time.time()
+    print(f'stage {name}: {now - since:.1f} s', flush=True)
+    return now
+
+
 def main(argv=None):
     args = parse_args(argv)
+    since = time.time()
     owner = []
-    corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump, owner)
+    models = {} if args.whole_props else props_nds.thinned(args.dump)
+    extra = []
+    if not args.whole_plants:
+        plants, extra = impostor_nds.plants(args.dump)
+        models.update(plants)
+    corners, uv, col, tex, mat, raw = map_nds.read_dump(args.dump, owner,
+                                                        models, extra)
     owner = np.concatenate(owner)
     area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0],
                                    corners[:, 2] - corners[:, 0]),
@@ -746,6 +822,7 @@ def main(argv=None):
     corners, uv, col, tex, mat, owner = (
         a[lit] for a in (corners, uv, col, tex, mat, owner))
     floors = map_nds.floors_of(args)
+    since = stage('read', since)
     blended = (mat & map_nds.BLENDED) != 0
     # a blended ground layer shows as much as its vertices' alpha, four
     # times over, as the game's
@@ -755,6 +832,13 @@ def main(argv=None):
     keep = alpha31 > 0
     print(f'{len(corners)} triangles lit, {int(keep.sum())} kept',
           flush=True)
+    # a texture drawn blended and not blended gets a copy for the blended:
+    # only that one is cut out by its texels' alpha (pack_textures())
+    valid = (tex >= 0) & (tex < len(raw))
+    for t in sorted(set(tex[blended & valid].tolist()) &
+                    set(tex[~blended & valid].tolist())):
+        raw.append(raw[t])
+        tex[blended & (tex == t)] = len(raw) - 1
     # a texture is cut out only where most of its triangles are alpha
     # tested: the game draws the others opaque, whatever its alpha says
     mats_of, cutting, total = {}, {}, {}
@@ -776,6 +860,7 @@ def main(argv=None):
     np.add.at(areas, t[ok], area[ok])
     blob, params, sizes = pack_textures(
         raw, mats_of, list(areas), texel_density(raw, uv[keep], t, area))
+    since = stage('textures', since)
     # vertex colours light textures up to twice over, 128 for as they are;
     # the DS's 31 leaves them as they are. Untextured triangles are the
     # game's dark fill under walkways: they stay as dark as they are.
@@ -786,6 +871,7 @@ def main(argv=None):
     moving = []
     if args.game and args.zone is not None:
         moving = doors_nds.find(args.game, args.image, args.zone, args.dump)
+    since = stage('doors', since)
     kept = (corners, uv, colours, tex, alpha31)
     leaves, still = leaf_lists(moving, owner, keep, kept, params, sizes)
     lists, dropped, where = tile_lists(tuple(a[still] for a in kept), params,
@@ -793,25 +879,32 @@ def main(argv=None):
     packed = sum(len(item[3]) for item in lists)
     print(f'{len(lists)} lists, {packed >> 10} KB, '
           f'{dropped} too far from their tile', flush=True)
+    since = stage('lists', since)
     cells = None
     if args.keep_sights:
         cells = kept_sights(os.path.join(args.out, 'mesh.bin'), lists)
         print('sights kept' if cells else 'sights not kept: other lists',
               flush=True)
     if not cells:
-        cells = cell_sights(corners[still], mat[still], where, floors)
+        name = os.path.splitext(os.path.basename(args.dump))[0]
+        cells = cell_sights(corners[still], mat[still], where, floors,
+                            args.sights, name)
+    since = stage('sights', since)
     far = None
     if args.far:
         far = far_lists(tuple(a[still] for a in kept), lists, where, params,
                         sizes)
+        since = stage('far', since)
     write_mesh(args.out, (SCALE, len(sizes), blob, start_place(floors)),
                lists, cells, far)
     doors_nds.write(args.out, leaves)
+    stage('write', since)
 
 
 def write_mesh(out, head_parts, lists, cells, far=None):
     scale, ntex, blob, start = head_parts
-    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 13 if far else 12, 0, ntex,
+    head = struct.pack('<4sHHHHI3iHH', b'XN3D', 13 if far else 12,
+                       pvs_nds.CELL_YALMS, ntex,
                        fixed8(scale), len(blob), *start, 0, TILE_YALMS)
     rows, bodies, at = [], [], 0
     for n, (c, r, height, packed, whole) in enumerate(lists):

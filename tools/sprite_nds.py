@@ -1,7 +1,7 @@
 """A character's sprites in 8 facings, for the NDS client.
 
-  py -3.12 tools/sprite_nds.py <game folder> --race 1 \\
-      --look 0x8,0x101d,0x201d,0x301d,0x401d,0x501d,0x6161,0x7021,0 \\
+  py -3.12 tools/sprite_nds.py <game folder> --race 1 \
+      --look 0x8,0x101d,0x201d,0x301d,0x401d,0x501d,0x6161,0x7021,0 \
       [--motion idl|wlk|run|btl|at0|at1|at2] [--frames 1]
       [--out <folder>]
       [--compare <reference sheet>]
@@ -494,8 +494,8 @@ def battle_layers(client, race, data_of, race_files, gear, motion,
 def own_motions(game, image, race):
     """The race's own motions (tools/gear3ds.py own_motions), read once
     a process."""
-    return gear3ds.own_motions(xifiles.Files(game), xifiles.Client(image),
-                               race)
+    return gear3ds.own_motions(xifiles.files_of(game),
+                               xifiles.client_of(image), race)
 
 
 def held(layers):
@@ -530,39 +530,122 @@ def has_motion(game, image, race, motion):
             own_layers(game, image, race, motion, False) is not None)
 
 
+def skeleton(data):
+    """The skeleton in a race's first file."""
+    return next(xidat.read_sk2(data, at)
+                for at, _, typ, _ in xidat.chunks(data) if typ == 0x29)
+
+
+def unrest_of(skel, motion):
+    """The inverse of a motion's root matrix at its first frame."""
+    rest = xidat.pose(skel, [motion], 0, char3ds.IDENT, 'motion*rest')
+    return xidat.mat_inverse_rigid(rest[0])
+
+
+class Body:
+    """What a Character of a race and Look is made of, whatever its
+    motion: its bones, meshes, textures and triangle corners.
+    Characters share it, so nothing may change it.
+    """
+
+    def __init__(self, game, image, race, look):
+        files = xifiles.files_of(game)
+        race_files, gear = xifiles.character(xifiles.client_of(image),
+                                             race, look)
+        base = char3ds.read(files.path(race_files[0]))
+        self.skel = skeleton(base)
+        self.slots, datas, self.weapon_bones = [], [], set()
+        for slot, number in zip(xifiles.SLOTS, gear):
+            if number is None:
+                continue
+            data = char3ds.read(files.path(number))
+            datas.append(data)
+            meshes = [xidat.read_os2(data, at)
+                      for at, _, typ, _ in xidat.chunks(data) if typ == 0x2a]
+            if slot in ('main', 'sub', 'ranged'):
+                self.weapon_bones |= {v[k][0] for m in meshes
+                                      for v in m['verts'] for k in (4, 5)}
+            self.slots.append((slot, meshes))
+        for b in sorted(self.weapon_bones, reverse=True):
+            self.weapon_bones.update(ancestors(self.skel, b))
+        self.head = head_bone(self.slots)
+        names, tris = slot_tris(self.slots)
+        textures = char3ds.find_textures(datas)
+        self.textures = [texture_rgba(textures.get(n, (0, 8, 8, b'')))
+                         for n in names]
+        self.slot = np.array([xifiles.SLOTS.index(t[0]) for t in tris],
+                             np.int32)
+        self.tex = np.array([t[1] for t in tris], np.int32)
+        self.cls = np.array([t[2] for t in tris], np.int32)
+        corners = [c for t in tris for c in t[3]]
+        self.a, self.b, self.na, self.nb, self.uv = (
+            np.array([c[i] for c in corners], np.float64) for i in range(5))
+        self.ba = np.array([c[5] for c in corners], np.int32)
+        self.bb = np.array([c[6] for c in corners], np.int32)
+
+
+@functools.lru_cache(maxsize=4)
+def body_of(game, image, race, look):
+    """The Body of a race and Look (a tuple). The last few are kept, as
+    a part is drawn in one motion after another."""
+    return Body(game, image, race, look)
+
+
+class Moves:
+    """A motion of a race's own files that every Look without a weapon
+    plays alike, and the poses made of it so far, which Characters
+    share.
+    """
+
+    def __init__(self, skel, layers):
+        self.skel = skel
+        self.motion = char3ds.merged_motion(layers)
+        self.unrest = unrest_of(skel, self.motion)
+        self.poses = {}
+
+    def bones(self, frame, yaw, scales):
+        """Every bone's world matrix, as Character.bones()."""
+        key = frame, yaw, tuple(sorted(scales.items()))
+        if key not in self.poses:
+            root = xidat.mat_mul(self.unrest, char3ds.standing(
+                (0, 0, 0), yaw, 1.0))
+            mats = np.array(pose(self.skel, self.motion, frame, root,
+                                 scales), np.float64).reshape((-1, 4, 4))
+            mats.setflags(write=False)
+            self.poses[key] = mats
+        return self.poses[key]
+
+
+@functools.lru_cache(maxsize=256)
+def moves_of(game, image, race, motion, armed):
+    """The Moves of a race's motion, made once a process; None if the
+    race lacks it."""
+    layers = own_layers(game, image, race, motion, armed)
+    if layers is None:
+        return None
+    number = xifiles.client_of(image).race_files[race]
+    base = char3ds.read(xifiles.files_of(game).path(number))
+    return Moves(skeleton(base), layers)
+
+
 class Character:
     """A race and Look, posed by one motion."""
 
     def __init__(self, game, image, race, look, motion, profile=None,
                  kind=None, armed=None):
-        files = xifiles.Files(game)
-        client = xifiles.Client(image)
+        body = body_of(game, image, race, tuple(look))
+        self.skel, slots = body.skel, body.slots
+        client = xifiles.client_of(image)
         race_files, gear = xifiles.character(client, race, look)
 
         def data_of(number):
-            return char3ds.read(files.path(number))
+            return char3ds.read(xifiles.files_of(game).path(number))
 
-        base = data_of(race_files[0])
-        self.skel = next(xidat.read_sk2(base, at)
-                         for at, _, typ, _ in xidat.chunks(base)
-                         if typ == 0x29)
-        slots, datas, weapon_bones = [], [], set()
-        for slot, number in zip(xifiles.SLOTS, gear):
-            if number is None:
-                continue
-            data = data_of(number)
-            datas.append(data)
-            meshes = [xidat.read_os2(data, at)
-                      for at, _, typ, _ in xidat.chunks(data) if typ == 0x2a]
-            if slot in ('main', 'sub', 'ranged'):
-                weapon_bones |= {v[k][0] for m in meshes
-                                 for v in m['verts'] for k in (4, 5)}
-            slots.append((slot, meshes))
-        for b in sorted(weapon_bones, reverse=True):
-            weapon_bones.update(ancestors(self.skel, b))
         # armed=True poses an off-hand alone as it hangs beside a main hand
         if armed is None:
             armed = look[xifiles.SLOTS.index('main')] & 0xfff
+        # set when the motion's poses are shared with other Looks
+        self.moves = None
         if motion in BATTLE:
             layers = battle_layers(client, race, data_of, race_files, gear,
                                    motion, kind)
@@ -570,21 +653,29 @@ class Character:
             # a child's one file has only the first layer of a motion
             if motion not in MOVING:
                 raise SystemExit(f'no motion {motion} for race {race}')
+            base = data_of(race_files[0])
             layers = [char3ds.motion_named(base, f'{motion}0', base)]
         elif motion not in MOVING:
-            layers = own_layers(game, image, race, motion, armed)
-            if layers is None:
+            layers = own_layers(game, image, race, motion, armed) if \
+                body.weapon_bones else None
+            if not body.weapon_bones:
+                self.moves = moves_of(game, image, race, motion, bool(armed))
+            if layers is None and self.moves is None:
                 raise SystemExit(f'no motion {motion} for race {race}')
         else:
+            base = data_of(race_files[0])
             layers = [char3ds.motion_named(data_of(race_files[k]),
                                            f'{motion}{digit}', base)
                       for digit, k in LAYERS]
             layers.append(char3ds.motion_named(
                 data_of(race_files[ARMED if armed else UNARMED]),
                 f'{motion}2', base))
-        self.motion = char3ds.merged_motion(layers, weapon_bones)
+        self.motion = self.moves.motion if self.moves else \
+            char3ds.merged_motion(layers, body.weapon_bones)
+        self.unrest = self.moves.unrest if self.moves else \
+            unrest_of(self.skel, self.motion)
         self.scales = proportion_bones(self.skel, slots, profile or {})
-        self.head = head_bone(slots)
+        self.head = body.head
         self.width = (profile or {}).get('width', 1.0)
         self.size = (profile or {}).get('size', 1.0)
         self.stance = (profile or {}).get('stance')
@@ -596,28 +687,15 @@ class Character:
         if self.stance:
             self.joints = race_joints(game, image, race)
 
-        names, tris = slot_tris(slots)
-        textures = char3ds.find_textures(datas)
-        self.textures = [texture_rgba(textures.get(n, (0, 8, 8, b'')))
-                         for n in names]
         self.hides = {slot: [m['hide'] for m in meshes]
                       for slot, meshes in slots}
-        self.slot = np.array([xifiles.SLOTS.index(t[0]) for t in tris],
-                             np.int32)
-        self.tex = np.array([t[1] for t in tris], np.int32)
-        self.cls = np.array([t[2] for t in tris], np.int32)
-        corners = [c for t in tris for c in t[3]]
-        self.a, self.b, self.na, self.nb, self.uv = (
-            np.array([c[i] for c in corners], np.float64) for i in range(5))
-        self.ba = np.array([c[5] for c in corners], np.int32)
-        self.bb = np.array([c[6] for c in corners], np.int32)
+        for name in ('textures', 'slot', 'tex', 'cls', 'a', 'b', 'na', 'nb',
+                     'uv', 'ba', 'bb'):
+            setattr(self, name, getattr(body, name))
         eyes = (profile or {}).get('eyes')
         self.eyes = None
         if eyes and self.head is not None:
             self.eyes = np.array(eyes['at'], np.float64)
-        rest = xidat.pose(self.skel, [self.motion], 0, char3ds.IDENT,
-                          'motion*rest')
-        self.unrest = xidat.mat_inverse_rigid(rest[0])
         # how far the proportions lift the feet: the lowest point (the
         # game's y grows downward) at the first frame, with and without.
         # A weapon hung below the feet does not count, or it would lift
@@ -669,6 +747,9 @@ class Character:
         scales = self.scales if scales is None else scales
         standing = getattr(self, 'joints', None) is not None and (
             self.motion is getattr(self, 'still', None))
+        moves = getattr(self, 'moves', None)
+        if moves and self.motion is moves.motion:
+            return moves.bones(frame, yaw, scales)
         root = xidat.mat_mul(self.unrest, char3ds.standing(
             (0, 0, 0), 0.0 if standing else yaw, 1.0))
         mats = np.array(pose(self.skel, self.motion, frame, root, scales),
@@ -1015,7 +1096,8 @@ def close_up(ch):
     right, up, _ = basis
     yaw = facing_yaw('s', basis)
     eyes = ch.eye_points(0, yaw)
-    if len(eyes) != 2:
+    # an eye whose vertices the model lacks is NaN
+    if len(eyes) != 2 or not np.isfinite(eyes).all():
         return None
     centre = eyes.mean(axis=0)
     apart = np.linalg.norm(eyes[0] - eyes[1])

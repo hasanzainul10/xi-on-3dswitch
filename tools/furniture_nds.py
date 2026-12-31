@@ -1,6 +1,7 @@
 """The Mog House's furniture for the DS, from the game's files.
 
 Usage: furniture_nds.py <game folder> --out <folder> [--image <FFXiMain>]
+    [--jobs N]
 
 What the game keeps of each piece, and where it stands, is as
 tools/furniture3ds.py says. The models are thinned to what the DS can
@@ -21,6 +22,7 @@ colour textures. Items with the same model share one copy of it.
   TEXIMAGE_PARAM, for the client to add the texture's address to.
 """
 import argparse
+import multiprocessing
 import os
 import struct
 import sys
@@ -171,27 +173,46 @@ def model_data(files, item):
     return data
 
 
-def write(files, image, out):
+def model(job):
+    """A distinct model's (blob, reach) as pack() gives them: (b'', 0) for
+    one with nothing read."""
+    data, item, keys = job
+    read = parse(data, keys)
+    if not read:
+        return b'', 0
+    tris = thin_nds.thin(read[0], target_of(item, read[0]))
+    return pack(tris, read[1])
+
+
+def write(files, image, out, jobs):
     keys = collision3ds.key_table(image)
     table = furniture3ds.records(files)
     middles, places = furniture3ds.walls(image)
+    # each item's model file, and each distinct model's first item; items
+    # with the same file share a model unless one is thinned by hand
+    datas, first = {}, {}
+    for item in sorted(table):
+        data = model_data(files, item)
+        datas[item] = data
+        if data is not None:
+            first.setdefault((data, BY_HAND.get(item)), item)
+    with multiprocessing.Pool(max(1, min(jobs, len(first)))) as pool:
+        models = dict(zip(first, pool.map(
+            model, [(key[0], item, keys) for key, item in first.items()],
+            chunksize=1)))
     index, blobs = [], bytearray()
     # each model file's and each packed model's place in blobs
     made, stored = {}, {}
     count = 0
     for item in sorted(table):
         flags, width, depth, _ = table[item]
-        data = model_data(files, item)
+        data = datas[item]
         if data is None:
             index.append([item, flags, width, depth, 0, 0, 0])
             continue
         key = data, BY_HAND.get(item)
         if key not in made:
-            read = parse(data, keys)
-            blob, reach = b'', 0
-            if read:
-                tris = thin_nds.thin(read[0], target_of(item, read[0]))
-                blob, reach = pack(tris, read[1])
+            blob, reach = models[key]
             if blob not in stored:
                 stored[blob] = len(blobs)
                 blobs += blob
@@ -220,11 +241,13 @@ def main():
     ap.add_argument('game')
     ap.add_argument('--out', required=True)
     ap.add_argument('--image', default=xifiles.IMAGE)
+    ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1,
+                    help='models thinned at once (default: the CPU threads)')
     args = ap.parse_args()
     with open(args.image, 'rb') as f:
         image = f.read()
     os.makedirs(args.out, exist_ok=True)
-    write(xifiles.Files(args.game), image, args.out)
+    write(xifiles.Files(args.game), image, args.out, args.jobs)
 
 
 if __name__ == '__main__':

@@ -41,7 +41,7 @@ what it plays:
       (tools/work_nds.py): with --work, every face and armour part.
   <out>/g/<race>/9/<model>.w.bin  with --work, each fishing rod the game
       has for a race listed, in two pieces as the chocobo's.
-  <out>/g/<race>/<slot>/<model>.e<n>.bin  one emote (EMOTE_NAMES[n]): with
+  <out>/e/<race>/<slot>/<model>.e<n>.bin  one emote (EMOTE_NAMES[n]): with
       --emote, every face and armour part, a file an emote. A file holds
       the one motion.
   <out>/g/<race>/<slot>/<model>.m.bin  on a mount other than the chocobo:
@@ -74,10 +74,19 @@ A file, little-endian:
   4-bit colour indexes, row by row, each row a whole number of bytes,
   the left pixel low. The feet are at (32, 56), as in the NPC sprites.
 
+--jobs is how many processes draw at once. By default it is as many as
+the free memory holds at WORKER_MB each (tools/freemem.py), and no more
+than the CPU threads: a worker waits on the GPU for part of each view,
+and a second thread on the core fills that time. A worker reserves far
+more than it touches, so on Windows its commit, not its RAM, is what
+runs out first.
+
 Layers are made from your own game files. Keep them on your own device.
 """
 import argparse
+import concurrent.futures
 import functools
+import itertools
 import multiprocessing
 import os
 import struct
@@ -86,6 +95,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import freemem  # noqa: E402  pylint: disable=wrong-import-position
 import gear3ds  # noqa: E402  pylint: disable=wrong-import-position
 import gearsprites_nds  # noqa: E402  pylint: disable=wrong-import-position
 import lz11  # noqa: E402  pylint: disable=wrong-import-position
@@ -98,6 +108,9 @@ import xifiles  # noqa: E402  pylint: disable=wrong-import-position
 
 ARMOUR = range(6)
 WEAPONS = range(6, 9)
+# one worker's memory at its peak: an emote worker held 860 to 894 MB of
+# commit, so this leaves a little over
+WORKER_MB = 1024
 FACE = 0
 # the motions out of battle and in it, and how many frames each is cut
 # into: a held pose 1, a short move 2 to 4, a walk or run 8
@@ -141,6 +154,13 @@ MAIN, SUB, RANGED = WEAPONS
 RIDE, WORK, MOUNT, EMOTE = 'ride', 'work', 'mount', 'emote'
 SHEATHE = 'sheathe'
 PROP = 9
+# what draw_group gives for a part with no memory left to draw it
+SHORT = 'short'
+# the most files of one part a worker draws before handing them back
+GROUP = 20
+# seconds with no part back from any worker before draw_round calls the
+# pool hung
+HUNG = 600
 
 
 def needed(path):
@@ -178,19 +198,18 @@ def shot_classes(files, client, race):
     return bytes(out)
 
 
-def views_of(args, race, slot, model, motion, count):
+def views_of(args, slot, model, motion, count):
     """A slot's layers in one motion: gearsprites_nds.Views and the
     frames drawn, and the cycle's length in ms.
     """
     look = gearsprites_nds.reference_of([1] + [0] * 8)
     look[slot] = model if slot == FACE else slot << 12 | model
     args.motion = motion
-    ch = getattr(args, 'character', sprite_nds.Character)(
-        args.game, args.image, race, look, motion, kind=args.kind)
+    ch = gearsprites_nds.character_of(args, look)
     count = max(1, min(count, ch.frames))
     frames = [round(i * ch.frames / count) for i in range(count)]
-    views = gearsprites_nds.Views(args, look, frames, slot)
     ms = round(ch.frames / (ch.motion['speed'] * npcpack_nds.TICKS) * 1000)
+    views = gearsprites_nds.Views(args, look, frames, slot, ch)
     return views, frames, ms
 
 
@@ -250,7 +269,7 @@ def draw(job):
         if kind == MOUNT:
             args.character = mount_nds.rider_for(*game_name[1:])
         try:
-            views, frames, ms = views_of(args, race, slot, model,
+            views, frames, ms = views_of(args, slot, model,
                                          (game_name or [name])[0], count)
         except SystemExit:
             parts.append(({}, [], 0))
@@ -272,6 +291,29 @@ def draw(job):
     parts = [({c: v for c, v in layers.items() if c != mount_nds.SEAT_CLASS},
               eyes, count) for layers, eyes, count in parts]
     return job, pack(args, parts, heads, hides, slot == FACE)
+
+
+def draw_group(group):
+    """draw() of each job of one part, or its (job, SHORT) when the PC
+    ran out of memory for it. One worker draws them all, as it loads the
+    part once."""
+    out = []
+    for job in group:
+        try:
+            out.append(draw(job))
+        except MemoryError:
+            out.append((job, SHORT))
+    return group, out
+
+
+def grouped(jobs):
+    """Jobs one after another for the same part, as lists of at most
+    GROUP."""
+    out = []
+    for _, same in itertools.groupby(jobs, lambda job: job[2:5]):
+        same = list(same)
+        out += [same[i:i + GROUP] for i in range(0, len(same), GROUP)]
+    return out
 
 
 def in_front(centres, basis, ahead, weapon, body):
@@ -466,6 +508,12 @@ def pack(args, parts, heads, hides, face):
     return out + b''.join(views_out)
 
 
+def default_jobs():
+    """Workers the free memory holds, at least 1 and at most the CPU
+    threads."""
+    return freemem.jobs(WORKER_MB, os.cpu_count() or 1)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__.split('\n', maxsplit=1)[0])
@@ -473,7 +521,9 @@ def main():
     ap.add_argument('looks')
     ap.add_argument('out')
     ap.add_argument('--image', default=xifiles.IMAGE)
-    ap.add_argument('--jobs', type=int, default=os.cpu_count())
+    ap.add_argument('--jobs', type=int,
+                    help='processes drawing at once (default: as many as '
+                    'the free memory holds, up to the CPU threads)')
     ap.add_argument('--battle', action='store_true',
                     help='draw the battle motions, a file a weapon kind')
     ap.add_argument('--shot', action='store_true',
@@ -591,24 +641,96 @@ def main():
                                           tail))]
     tails = {(r, s, m, k): t for r, s, m, _, k, t in todo}
     made = 0
-    with multiprocessing.Pool(args.jobs, maxtasksperchild=500) as pool:
-        for n, (job, data) in enumerate(pool.imap_unordered(draw, jobs)):
-            _, _, race, slot, model, _, kind = job
-            path = path_of(args.out, race, slot, model,
-                           tails[(race, slot, model, kind)])
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            # an empty file says the part is not in the game
-            with open(path, 'wb') as f:
-                f.write(data or b'')
-            made += bool(data)
-            print(f'{n + 1}/{len(jobs)}: race {race} slot {slot} '
-                  f'model {model} kind {kind}, '
-                  f'{len(data) if data else 0} bytes', flush=True)
+    if args.jobs is None:
+        args.jobs = default_jobs()
+        print(f'{args.jobs} worker(s), from {freemem.free_mb()} MB free',
+              flush=True)
+    done, short = 0, []
+
+    def save(job, data):
+        nonlocal done, made
+        _, _, race, slot, model, _, kind = job
+        path = path_of(args.out, race, slot, model,
+                       tails[(race, slot, model, kind)])
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        # an empty file says the part is not in the game
+        with open(path, 'wb') as f:
+            f.write(data or b'')
+        made += bool(data)
+        done += 1
+        print(f'{done}/{len(jobs)}: race {race} slot {slot} '
+              f'model {model} kind {kind}, '
+              f'{len(data) if data else 0} bytes', flush=True)
+
+    def got(_, files):
+        for job, data in files:
+            if data == SHORT:
+                short.append(job)
+            else:
+                save(job, data)
+
+    left, suspects = grouped(jobs), []
+    while left:
+        left, lost = draw_round(left, args.jobs, got)
+        suspects += lost
+    # other programs can take the memory the workers were counted from
+    if short:
+        print(f'{len(short)} part(s) ran out of memory, drawn again one '
+              'at a time', flush=True)
+    for job in short:
+        save(*draw(job))
+    suspects = [job for group in suspects for job in group]
+    if suspects:
+        print(f'{len(suspects)} part(s) were being drawn when a worker '
+              'died or hung, drawn again one at a time', flush=True)
+    skipped = 0
+    for job in suspects:
+        _, lost = draw_round([[job]], 1, got)
+        skipped += len(lost)
+    if skipped:
+        print(f'{skipped} part(s) killed or hung their worker and were '
+              'left out; run again to retry them', flush=True)
     print(f'{args.out}: {made} of {len(jobs)} layers drawn')
 
 
+def draw_round(jobs, workers, got, work=draw_group):
+    """Draws jobs on workers, calling got(*work(job)) for each, until done
+    or until a worker dies or no part comes back for HUNG seconds.
+    Returns the jobs not yet sent and those that were out then.
+
+    multiprocessing.Pool waits forever for a part whose worker died, and
+    the GPU driver can take a worker down. Only a few parts are out at
+    once, so the ones lost with a worker are few enough to redo alone.
+    """
+    queue = iter(jobs)
+    out = {}
+    try:
+        with concurrent.futures.ProcessPoolExecutor(
+                workers, max_tasks_per_child=500) as pool:
+            for job in itertools.islice(queue, 2 * workers):
+                out[pool.submit(work, job)] = job
+            while out:
+                done, _ = concurrent.futures.wait(
+                    out, HUNG, concurrent.futures.FIRST_COMPLETED)
+                if not done:
+                    for worker in multiprocessing.active_children():
+                        worker.terminate()
+                    raise concurrent.futures.process.BrokenProcessPool
+                for future in done:
+                    got(*future.result())
+                    del out[future]
+                    job = next(queue, None)
+                    if job is not None:
+                        out[pool.submit(work, job)] = job
+    except concurrent.futures.process.BrokenProcessPool:
+        return list(queue), list(out.values())
+    return [], []
+
+
 def path_of(out, race, slot, model, tail):
-    return os.path.join(out, 'g', str(race), str(slot), f'{model}{tail}.bin')
+    folder = 'e' if tail.startswith('.e') else 'g'
+    return os.path.join(out, folder, str(race), str(slot),
+                        f'{model}{tail}.bin')
 
 
 if __name__ == '__main__':

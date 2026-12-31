@@ -305,7 +305,7 @@ def pack(textures, raw, cut_of, used, least, tools):
     out texel shows over. A texture that compresses worse than direct
     colour at its least size is given a larger size, up to ROUNDS
     times; one still worse is direct colour, at that size or smaller to
-    fit.
+    fit, or left out (0) when even its smallest size does not.
     """
     shrink, direct, alpha_ref = tools
     # direct colour's sizes, no larger than the screen shows: what a
@@ -351,7 +351,7 @@ def pack(textures, raw, cut_of, used, least, tools):
                        for i, o in at.items() if o >= SLOT]) // 2
     free = [(SLOT + half0, SLOT + SLOT // 2),
             (SLOT + SLOT // 2 + half2, 2 * SLOT)]
-    shrunk = []
+    shrunk, dropped = [], []
     for i in plain:
         sizes[i] = list(least[i])
         while True:
@@ -362,7 +362,10 @@ def pack(textures, raw, cut_of, used, least, tools):
             sizes[i][0 if w >= h else 1] //= 2
             shrunk.append(i)
         if spot is None:
-            raise ValueError(f'texture {i}: no room, direct colour')
+            # texture memory is full: one texture left out costs less than
+            # a zone that does not build
+            dropped.append(i)
+            continue
         w, h = sizes[i]
         img = shrink(textures[i][0], w, h)
         shows = (img[..., 3] > alpha_ref) if cut_of.get(i) else \
@@ -381,4 +384,6 @@ def pack(textures, raw, cut_of, used, least, tools):
     line = (f'{len(packed)} textures compressed, {len(plain)} direct '
             f'colour {plain}, {len(set(shrunk))} of them shrunk to fit, '
             f'{len(palette)} colour pairs')
+    if dropped:
+        line += f', no room for {dropped}'
     return section, params, [tuple(s) for s in sizes], line

@@ -18,8 +18,9 @@ import numpy as np
 TOLERANCE = 0.15
 # and where groups meet, as the other may be a near one (yalms): a pixel
 BORDER = 0.07
-# a loose part no longer than this is left out (yalms)
-SPECK = 0.2
+# a loose part no longer than this is left out (yalms): small props go
+# first, so a crowded view still has room for its walls
+SPECK = 2.0
 # corners this near are one (yalms)
 WELD = 0.004
 # how far a texture may slide on its face, a share of its repeat

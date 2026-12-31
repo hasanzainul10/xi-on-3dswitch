@@ -122,11 +122,13 @@ ROOF_GAP = 3
 ROOF_MIN = 400
 
 
-def read_dump(path, owner=None):
+def read_dump(path, owner=None, models=None, extra=()):
     """The near models' triangles: corners (n, 3, 3), uv (n, 3, 2),
     vertex colours (n, 3, 4), texture (n), material (n), and the raw
     textures. owner, a list, gets each instance's number for each of
-    its triangles.
+    its triangles. models gives a model's triangles in place of its own
+    by its near subs, as tools/props_nds.py and tools/impostor_nds.py
+    make them, and extra are textures they use after the dump's.
     """
     with open(path, 'rb') as f:
         r = zone3ds.Reader(f.read())
@@ -150,25 +152,33 @@ def read_dump(path, owner=None):
     for inst in range(ninst):
         world = np.array(r.f32(16)).reshape(4, 4)
         iflags, nnear, nfar = r.u32(3)
-        subs = [r.u32(5) for _ in range(nnear + nfar)][:nnear]
-        for vb, tex, prim, count, sflags in subs:
-            pos, uv, rgb = vbs[vb]
-            idx = np.array([i for tri in zone3ds.triangles(prim, count)
-                            for i in tri], np.int64).reshape(-1, 3)
-            if idx.size == 0:
+        subs = [tuple(r.u32(5)) for _ in range(nnear + nfar)][:nnear]
+        given = models.get(tuple(subs)) if models else None
+        for n, (vb, tex, prim, count, sflags) in enumerate(subs):
+            if given:
+                pos, uv, rgb = given[n][:3]
+                if len(given[n]) > 3:
+                    tex = np.array(given[n][3], np.int64)
+            else:
+                pos, uv, rgb = vbs[vb]
+                idx = np.array([i for tri in zone3ds.triangles(prim, count)
+                                for i in tri], np.int64).reshape(-1, 3)
+                pos, uv, rgb = pos[idx], uv[idx], rgb[idx]
+            if len(pos) == 0:
                 continue
-            placed = np.c_[pos, np.ones(len(pos))] @ world
-            corners.append(placed[idx][..., :3])
-            uvs.append(uv[idx])
-            colours.append(rgb[idx])
-            texs.append(np.full(len(idx), tex, np.int64))
+            flat = pos.reshape(-1, 3)
+            placed = np.c_[flat, np.ones(len(flat))] @ world
+            corners.append(placed[:, :3].reshape(-1, 3, 3))
+            uvs.append(uv)
+            colours.append(rgb)
+            texs.append(np.broadcast_to(tex, len(pos)).astype(np.int64))
             if owner is not None:
-                owner.append(np.full(len(idx), inst, np.int64))
-            mats.append(np.full(len(idx), zone3ds.material(iflags, sflags),
+                owner.append(np.full(len(pos), inst, np.int64))
+            mats.append(np.full(len(pos), zone3ds.material(iflags, sflags),
                                 np.int64))
     return (np.concatenate(corners), np.concatenate(uvs),
             np.concatenate(colours), np.concatenate(texs),
-            np.concatenate(mats), textures)
+            np.concatenate(mats), textures + list(extra))
 
 
 def read_nav(path):

@@ -645,8 +645,10 @@ def fine(scene, left, top, w, h, k, gpu=None):
     the fine pixels drawn in it, not the sky's. A pixel is drawn where
     half its fine ones are, and is a cap where half its drawn ones are.
     Returns colours (h, w, 3), depths (inf where nothing is) and caps.
+    A room with more doors than the GPU's program holds is drawn here.
     """
-    if gpu is not None and (~scene.unlit).any():
+    if gpu is not None and (~scene.unlit).any() and \
+            gpu_map.room_fits(scene.hide, scene.door_points):
         drawn = gpu_map.MapScene(scene, k, (
             map_nds.ALPHA_TEST, map_nds.BLENDED, map_nds.ALPHA_REF,
             map_nds.SKY, RoomScene.LAYERS), gpu)
@@ -741,10 +743,7 @@ def parse_args(argv=None):
 
 def main():
     args = parse_args()
-    nav = map_nds.read_nav(args.nav)
-    if args.npcs or args.places:
-        nav = map_nds.reached(nav, map_nds.places_of(args))
-    floors = map_nds.Floors(nav)
+    floors = map_nds.floors_of(args)
     found = os.path.join(args.out, 'rooms_found.json')
     if args.again:
         with open(found, encoding='utf-8') as f:

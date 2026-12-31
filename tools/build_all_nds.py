@@ -3,7 +3,7 @@
   py -3.12 tools/build_all_nds.py <game folder> --dumps <folder>
       --navs <folder> --tables <folder> --npcs <npc_list.sql>
       --image <FFXiMain> --out <folder> [--room-dumps <folder>]
-      [--chronicle <folder>]
+      [--chronicle <folder>] [--sights <folder>]
       [--zone N ...] [--jobs N] [--again] [--only STEP ...]
 
 Maps, rooms, NPCs, collision and zone lines. For each zone it runs, as
@@ -39,7 +39,10 @@ yalm, not MAP_SCALE, so they fit on the card. The DS scales them up.
 
 A zone whose steps all ran is left alone, so a stopped run goes on where
 it was. --only runs just the steps named (map, rooms, pack, npcs, mesh).
-A 3D map takes only the 2D map's map.json from its steps. --again runs the zones named by --zone again. Each zone's output
+A 3D map takes only the 2D map's map.json from its steps. Its slowest
+part, what each place sees, is read from --sights' tables when one was
+made from the same inputs, and written there when not. --again runs
+the zones named by --zone again. Each zone's output
 is in <out>/work/<zone> (its log is log.txt there), and the DS's files
 are in <out>/sd/xinds, ready to copy to the card. <out>/report.html shows
 each zone's map with its rooms, sizes, times and what failed.
@@ -55,12 +58,62 @@ import shutil
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 from PIL import Image
 
+import pvs_nds
+
+try:
+    import psutil
+except ImportError:  # steps are timed, but their memory is not measured
+    psutil = None
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 PREVIEW_WIDTH = 360
+# how often a running step's memory is read (seconds)
+MEMORY_EVERY = 0.5
+
+
+def memory_of(pid):
+    """The memory in use by a process and its workers (bytes)."""
+    try:
+        top = psutil.Process(pid)
+        total = top.memory_info().rss
+        for child in top.children(recursive=True):
+            try:
+                total += child.memory_info().rss
+            except psutil.Error:
+                pass
+        return total
+    except (psutil.Error, OSError):
+        # OSError: Windows refuses even the process list when memory is
+        # short
+        return 0
+
+
+def run(argv, out):
+    """Runs a step with its output to out. Returns its exit code, its
+    seconds, and the most memory it and its workers used at once (MB, 0
+    without psutil)."""
+    start = time.time()
+    proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT)
+    peak = [0]
+
+    def watch():
+        while proc.poll() is None:
+            peak[0] = max(peak[0], memory_of(proc.pid))
+            time.sleep(MEMORY_EVERY)
+
+    watcher = None
+    if psutil:
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+    code = proc.wait()
+    if watcher:
+        watcher.join()
+    return code, time.time() - start, peak[0] / 1e6
 
 
 def zone_names(path):
@@ -106,6 +159,8 @@ def steps_of(args, zone, nav, work, pack):
     scale = COARSE_SCALE if args.types.get(zone) in COARSE else MAP_SCALE
     # the towns are the maps that run out of triangles
     far = ['--far', '--keep-sights'] if args.types.get(zone) == TOWN else []
+    if args.sights:
+        far += ['--sights', args.sights]
     return [
         ('map', tool('map_nds.py', dump, nav, '--out', mapped, *where,
                      '--scale', scale, '--jobs', args.inner),
@@ -127,16 +182,18 @@ def steps_of(args, zone, nav, work, pack):
     ]
 
 
-def current(step, made):
+def current(step, made, cells=(pvs_nds.CELL_YALMS,)):
     """Whether a step's file is there, a mesh.bin of mesh_nds.py's
-    version."""
+    version and one of the cell sizes in cells."""
     if not os.path.exists(made):
         return False
     if step != 'mesh':
         return True
     with open(made, 'rb') as f:
-        head = f.read(6)
-    return head[:4] == b'XN3D' and struct.unpack('<H', head[4:])[0] in (12, 13)
+        head = f.read(8)
+    return len(head) == 8 and head[:4] == b'XN3D' and \
+        struct.unpack('<H', head[4:6])[0] in (12, 13) and \
+        struct.unpack('<H', head[6:])[0] in cells
 
 
 def build_zone(args, zone, name):
@@ -144,7 +201,8 @@ def build_zone(args, zone, name):
     work = os.path.join(args.out, 'work', str(zone))
     pack = os.path.join(args.out, 'sd', 'xinds', 'maps', str(zone))
     nav = os.path.join(args.navs, f'{name}.nav')
-    row = {'zone': zone, 'name': name, 'failed': None, 'seconds': 0.0}
+    row = {'zone': zone, 'name': name, 'failed': None, 'seconds': 0.0,
+           'steps': []}
     if not os.path.exists(os.path.join(args.dumps, f'z{zone}.xizd')):
         row['failed'] = 'no dump'
         return row
@@ -161,11 +219,12 @@ def build_zone(args, zone, name):
                 continue
             log.write(f'== {step}: {" ".join(argv)}\n')
             log.flush()
-            start = time.time()
-            done = subprocess.run(argv, stdout=log, stderr=subprocess.STDOUT,
-                                  check=False)
-            row['seconds'] += time.time() - start
-            if done.returncode or not os.path.exists(made):
+            code, seconds, peak = run(argv, log)
+            log.write(f'== {step}: {seconds:.0f} s, {peak:.0f} MB at most\n')
+            log.flush()
+            row['seconds'] += seconds
+            row['steps'].append((step, seconds, peak))
+            if code or not os.path.exists(made):
                 row['failed'] = step
                 break
     return row
@@ -180,9 +239,9 @@ def once(args, name, argv, made):
         return None
     log = os.path.join(args.out, f'{name}.txt')
     with open(log, 'w', encoding='utf-8') as f:
-        done = subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT,
-                              check=False)
-    return None if done.returncode == 0 and made() else log
+        code, seconds, peak = run(argv, f)
+    print(f'{name}: {seconds:.0f} s, {peak:.0f} MB at most', flush=True)
+    return None if code == 0 and made() else log
 
 
 def has(folder, end):
@@ -192,11 +251,13 @@ def has(folder, end):
 
 
 def rooms_made(dumps, data):
-    """Whether each room dump in dumps has its room in data."""
+    """Whether each room dump in dumps has its room in data. Rooms
+    have no sights, so their cell size is 0."""
     found = glob.glob(os.path.join(dumps, 'mh*.xizd'))
     names = [os.path.splitext(os.path.basename(f))[0] for f in found]
     return bool(names) and all(
-        current('mesh', os.path.join(data, 'maps', name, 'mesh.bin'))
+        current('mesh', os.path.join(data, 'maps', name, 'mesh.bin'),
+                (0,))
         for name in names)
 
 
@@ -217,12 +278,16 @@ def shared(args):
     # file each makes
     for name, made in TEXT:
         path = os.path.join(data, made)
-        steps.append((name, tool(f'{name}.py', args.game, '--out', data),
+        game = args.items_game if name == 'items3ds' else None
+        steps.append((name, tool(f'{name}.py', game or args.game, '--out',
+                                 data),
                       lambda path=path: os.path.exists(path)))
     steps.append(('events3ds', tool('events3ds.py', args.game, '--out',
                                     data), lambda: has(zones, '.evt')))
     steps.append(('gamemap', tool('gamemap_nds.py', args.game, '--out', data,
-                                  '--image', args.image),
+                                  '--image', args.image,
+                                  *(['--hd', args.hd_maps]
+                                    if args.hd_maps else [])),
                   lambda: os.path.exists(os.path.join(data, 'gmap',
                                                       'maps.bin'))))
     steps.append(('ui', tool('ui_nds.py', args.game, '--out', data),
@@ -233,9 +298,13 @@ def shared(args):
                   lambda: os.path.exists(os.path.join(data, 'furniture.bin'))))
     # after collision and lines, whose room files it needs
     dumps = args.room_dumps or args.dumps
-    steps.append(('mogrooms',
-                  tool('mogroom_nds.py', dumps, data, '--out', data),
-                  lambda: rooms_made(dumps, data)))
+    if glob.glob(os.path.join(dumps, 'mh*.xizd')):
+        steps.append(('mogrooms',
+                      tool('mogroom_nds.py', dumps, data, '--out', data),
+                      lambda: rooms_made(dumps, data)))
+    else:
+        print(f'mogrooms: no mh<room>.xizd in {dumps}, so no Mog House '
+              'rooms', flush=True)
     # the converter writes more files than the DS reads: keep them apart
     made = os.path.join(args.out, 'chronicle', 'chronicle_roe.bin')
     if args.chronicle:
@@ -296,10 +365,13 @@ def report(args, rows):
         img = f'<img src="{pic}" loading="lazy">' if pic else ''
         state = (f'<span class="bad">failed: {html.escape(r["failed"])}'
                  '</span>' if r['failed'] else 'ok')
+        steps = ''.join(f'<br>{step} {seconds:.0f} s, {peak:.0f} MB'
+                        for step, seconds, peak in r.get('steps', []))
+        took = r['seconds']
         lines.append(
             f'<tr><td>{r["zone"]}<br>{html.escape(r["name"])}<br>{state}'
             f'<br>{count_rooms(args, r["zone"])} rooms<br>{size:.1f} MB'
-            f'<br>{r["seconds"]:.0f} s</td><td>{img}</td></tr>')
+            f'<br>{took:.0f} s{steps}</td><td>{img}</td></tr>')
     lines.append('</table>')
     path = os.path.join(args.out, 'report.html')
     with open(path, 'w', encoding='utf-8') as f:
@@ -317,10 +389,19 @@ def parse_args(argv=None):
     p.add_argument('--image', required=True,
                    help='the unpacked FFXiMain, for the collision key')
     p.add_argument('--out', required=True)
+    p.add_argument('--items-game',
+                   help='the install to take the items from, when a private '
+                   "server's cut down game's")
     p.add_argument('--room-dumps',
                    help="the Mog House rooms' dumps, --dumps without it")
     p.add_argument('--chronicle',
                    help='a Chronicle checkout, for the Records of Eminence')
+    p.add_argument('--hd-maps',
+                   help="larger game maps: gamemap_nds.py's --hd")
+    p.add_argument('--sights',
+                   help="a folder of what the 3D maps' cells see, as "
+                   'tools/pvs_nds.py keeps them: used where they fit, '
+                   'added to where not')
     p.add_argument('--zone', type=int, action='append', default=[])
     # a big field's map takes several GB a worker: one zone at a time,
     # half the cores, keeps it in memory
@@ -331,6 +412,10 @@ def parse_args(argv=None):
                    help='run just this step of each zone')
     args = p.parse_args(argv)
     args.inner = max(1, (os.cpu_count() or 2) // 2 // args.jobs)
+    # tools/pvs_nds.py starts a worker a thread: zones built at once
+    # share them, or their workers run out of memory
+    os.environ.setdefault('PVS_WORKERS',
+                          str(max(1, (os.cpu_count() or 1) // args.jobs)))
     return args
 
 
@@ -348,8 +433,11 @@ def main():
             row = job.result()
             rows.append(row)
             state = f'failed: {row["failed"]}' if row['failed'] else 'ok'
-            print(f'{len(rows)}/{len(zones)} zone {row["zone"]} '
-                  f'{row["name"]}: {state}, {row["seconds"]:.0f} s',
+            steps = ''.join(f', {step} {seconds:.0f} s {peak:.0f} MB'
+                            for step, seconds, peak in row['steps'])
+            zone, name, took = row['zone'], row['name'], row['seconds']
+            print(f'{len(rows)}/{len(zones)} zone {zone} '
+                  f'{name}: {state}, {took:.0f} s{steps}',
                   flush=True)
     for log in failed_shared:
         print(f'failed: see {log}')

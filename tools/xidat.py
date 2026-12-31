@@ -166,8 +166,18 @@ def mat_inverse_rigid(m):
 
 def mat_mul(a, b):
     """a times b, D3D row-major (a first)."""
-    return [sum(a[4 * i + k] * b[4 * k + j] for k in range(4))
-            for i in range(4) for j in range(4)]
+    # Written out because sprite drawing calls this tens of thousands of
+    # times. sum() adds floats more exactly than +, so it stays.
+    b0, b1, b2, b3, b4, b5, b6, b7 = b[:8]
+    b8, b9, b10, b11, b12, b13, b14, b15 = b[8:16]
+    out = []
+    for i in range(0, 16, 4):
+        r0, r1, r2, r3 = a[i:i + 4]
+        out += (sum((r0 * b0, r1 * b4, r2 * b8, r3 * b12)),
+                sum((r0 * b1, r1 * b5, r2 * b9, r3 * b13)),
+                sum((r0 * b2, r1 * b6, r2 * b10, r3 * b14)),
+                sum((r0 * b3, r1 * b7, r2 * b11, r3 * b15)))
+    return out
 
 
 def check_skeleton(bones, palette):

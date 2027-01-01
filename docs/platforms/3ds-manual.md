@@ -87,6 +87,7 @@ you have none. The first folder in the list wins.
 | Quest and mission guides | Walkthroughs inside the Quests and Missions pages. |
 | Fetch the macro library | Ready-made macros for each job. |
 | The Wayfinder's routes | Walking routes to places and people. |
+| Combat effects | What spells, weapon skills, abilities and hits look and sound like. The builder records them from your game. This takes about two hours the first time. You can stop it, and it carries on next time. |
 
 **Summary.** Check the list and press **Build and install**. You can use the
 PC meanwhile.
@@ -441,6 +442,9 @@ data it already made. Use it when:
 
 - your app is older than 3ds-v0.8.2
 - the app says the builder is needed
+- spells and weapon skills show no effect, or look broken. Leave
+  **Combat effects** ticked. An update from inside the app does not bring
+  them, as they are made from your own game.
 - your game was patched. Tick **Make all the game's data again**.
 
 The builder keeps the zone packs it finds. To make them again, for example
@@ -457,6 +461,7 @@ to get lamp glows and area shading, first move the `z*.xz3` files out of
 | "Restart the app first: the offline world is running." | Close the app, start it again, and open Updates before playing. |
 | A message about old or missing data | Run the builder again. |
 | An area is missing | Its zone pack is not on the card. Choose **Every zone** in the builder. |
+| Spells and weapon skills show no effect, or look broken | Run the builder with **Combat effects** ticked. See [From the PC](#from-the-pc). |
 | No glows or area shading | Your zone packs are old. See [From the PC](#from-the-pc). |
 
 When you report a problem, add `3ds/xinet/zone_log.txt` from the SD card.

@@ -5574,9 +5574,10 @@ static void cap_dump_target(uint32_t n)
  * and each texture once, the first time it is drawn:
  * <folder>/tex_<handle>.bin, its D3D format, width, height, bytes and its
  * top level's bytes as the game gave them. Draws past FXR_MOST triangles
- * are not effects and are left out, and so are those with a texture the
- * first FXR_BEFORE frames drew: the zone and the characters, there
- * before the effect.
+ * are not effects and are left out, and so is what the first FXR_BEFORE
+ * frames drew: the zone and the characters, there before the effect. An
+ * effect may share a soft glow's texture with the zone's own smoke, so a
+ * blended draw is the zone's only when it is drawn in the same way.
  */
 #define FXR_MOST 4096
 #define FXR_TEXTURES 4096
@@ -5584,7 +5585,7 @@ static void cap_dump_target(uint32_t n)
 static const char *g_fxr_dir;
 static FILE *g_fxr;
 static uint32_t g_fxr_frame, g_fxr_tex[FXR_TEXTURES], g_fxr_ntex;
-static uint32_t g_fxr_before[FXR_TEXTURES], g_fxr_nbefore;
+static uint32_t g_fxr_before[FXR_TEXTURES][2], g_fxr_nbefore;
 static uint64_t g_fxr_start;
 
 static void fxr_word(uint32_t v)
@@ -6019,6 +6020,16 @@ static uint32_t fxr_tint(uint32_t colour)
 	return out;
 }
 
+/* how a draw is blended and its shape, 0 when it is not blended */
+static uint32_t fxr_way(uint32_t prim, uint32_t count)
+{
+	const uint32_t *rs = g_dev.cur.rs;
+
+	return rs[27] ? 1u << 31 | rs[19] << 24 | rs[20] << 16 | prim << 13 |
+				count :
+			0;
+}
+
 static void fxr_draw(const GfxDraw *d, uint32_t prim, uint32_t count,
 		     uint32_t start, uint32_t indices, uint32_t index_size,
 		     uint32_t up_data, uint32_t up_stride)
@@ -6044,22 +6055,29 @@ static void fxr_draw(const GfxDraw *d, uint32_t prim, uint32_t count,
 
 	if (all < 0)
 		all = getenv("FFXI_FXREC_ALL") && *getenv("FFXI_FXREC_ALL");
+	uint32_t way = fxr_way(prim, ntri);
+
 	for (uint32_t i = 0; !all && i < g_fxr_nbefore; ++i)
-		if (g_fxr_before[i] == g_dev.cur.tex[0])
+		if (g_fxr_before[i][0] == g_dev.cur.tex[0] &&
+		    (!way || g_fxr_before[i][1] == way))
 			return;
 	if (!all && g_fxr_frame <= FXR_BEFORE) {
-		if (g_fxr_nbefore < FXR_TEXTURES)
-			g_fxr_before[g_fxr_nbefore++] = g_dev.cur.tex[0];
+		if (g_fxr_nbefore < FXR_TEXTURES) {
+			g_fxr_before[g_fxr_nbefore][0] = g_dev.cur.tex[0];
+			g_fxr_before[g_fxr_nbefore++][1] = way;
+		}
 		return;
 	}
 	if (g_dev.cur.tex[0])
 		fxr_texture(g_dev.cur.tex[0]);
 	fwrite("DRAW", 4, 1, g_fxr);
+	/* the alpha test, unless its function (ALPHAFUNC) is ALWAYS */
+	uint32_t atest = rs[15] && rs[25] != 8;
 	uint32_t head[11] = { g_dev.cur.tex[0],
 			      rs[27],
 			      rs[19],
 			      rs[20],
-			      rs[15],
+			      atest,
 			      rs[24],
 			      d->depth.zwrite,
 			      g_dev.cur.tss[0][1],

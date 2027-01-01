@@ -393,6 +393,7 @@ class App:  # pylint: disable=too-many-instance-attributes
         self.guides = tk.BooleanVar(value=True)
         self.macros = tk.BooleanVar(value=False)
         self.wayfinder = tk.BooleanVar(value=True)
+        self.effects = tk.BooleanVar(value=True)
         ticks = [
             (self.hidden, 'Hide their windows (they work in the '
              'background)'),
@@ -408,6 +409,8 @@ class App:  # pylint: disable=too-many-instance-attributes
             (self.macros, 'Fetch the macro library from slashmacros.com'),
             (self.wayfinder, "The Wayfinder's routes, walking paths and "
              "Find (LandSandBoat's files, about 370 MB once)"),
+            (self.effects, 'Combat effects of spells, weapon skills and '
+             'abilities (about two hours the first time)'),
         ]
         for n, (var, text) in enumerate(ticks):
             ttk.Checkbutton(page, text=text, variable=var).grid(
@@ -442,6 +445,7 @@ class App:  # pylint: disable=too-many-instance-attributes
              '\n'.join(self.dats.get(0, 'end')) or 'None'),
             ('card', 'SD card', self.card.get().strip() or '(none)'),
             ('card', 'Zone packs', self.zones()),
+            ('card', 'Combat effects', 'Yes' if self.effects.get() else 'No'),
             ('card', 'Offline play', ', '.join(offline) or 'No'),
         ]
         for n, (key, name, value) in enumerate(rows):
@@ -981,6 +985,7 @@ class App:  # pylint: disable=too-many-instance-attributes
                           (self.guides, '--guides'),
                           (self.macros, '--macros'),
                           (self.wayfinder, '--wayfinder'),
+                          (self.effects, '--effects'),
                           (self.hidden, '--dump-hidden')):
             if var.get():
                 cmd.append(flag)

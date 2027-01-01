@@ -124,6 +124,7 @@
         "frame_cam_wait": "0x1001fb9c",
         "frame_look1": "0x1001f5d9",
         "frame_look2": "0x1002017c",
+        "se_play": "0x1024ab80",
         "fx_draw": "0x10046070",
         "model_draw": "0x1002b6e0",
         "skin_part": "0x1002ddf4",
@@ -590,7 +591,8 @@
         "frame_cam_swing": "0x1001fad8",
         "frame_cam_wait": "0x1001f9ac",
         "frame_look1": "0x1001f3e9",
-        "frame_look2": "0x1001ff8c"
+        "frame_look2": "0x1001ff8c",
+        "se_play": "0x10249130"
       },
       "modern": {
         "mgr": "0x105ecb98",
@@ -896,6 +898,7 @@
         "frame_cam_wait": "0x1001f9ac",
         "frame_look1": "0x1001f3e9",
         "frame_look2": "0x1001ff8c",
+        "se_play": "0x102489c0",
         "skin_part": "0x1002dc04",
         "particle_op": "0x1004a7f1"
       },
@@ -1325,6 +1328,7 @@
         "frame_cam_wait": "0x1001fb9c",
         "frame_look1": "0x1001f5d9",
         "frame_look2": "0x1002017c",
+        "se_play": "0x1024aba0",
         "fx_draw": "0x10046070",
         "model_draw": "0x1002b6e0",
         "skin_part": "0x1002ddf4",
@@ -1884,6 +1888,7 @@
         "lod_pick2": "0x1017f5ed",
         "cull_test": "0x10183180",
         "cull_test2": "0x10183640",
+        "se_play": "0x1024c1b0",
         "cexi_ja_search": "0x10224557",
         "cexi_fx_spell_edi": "0x100a8e9c",
         "cexi_fx_spell_eax": "0x100a9733",
@@ -2492,6 +2497,7 @@
         "frame_cam_wait": "0x1001fb9c",
         "frame_look1": "0x1001f5d9",
         "frame_look2": "0x1002017c",
+        "se_play": "0x1024c2b0",
         "fx_draw": "0x10046070",
         "model_draw": "0x1002b6e0",
         "skin_part": "0x1002ddf4",

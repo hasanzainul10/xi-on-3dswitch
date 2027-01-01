@@ -137,21 +137,24 @@ CHRONICLE_URL = ('https://codeload.github.com/jintawk/ffxi-chronicle/zip/'
 DKP_PACKAGES = ['3ds-dev']
 STEPS = ['Checking this PC', 'Finding the game', "Preparing the game's code",
          'Building the app', "Converting the game's data", 'Zone packs',
-         'Putting it on the SD card']
+         'Combat effects', 'Putting it on the SD card']
 SDL3_VERSION = '3.4.16'
 SDL3_URL = ('https://github.com/libsdl-org/SDL/releases/download/'
             f'release-{SDL3_VERSION}/SDL3-devel-{SDL3_VERSION}-VC.zip')
 LLVM_MINGW_API = ('https://api.github.com/repos/mstorsjo/llvm-mingw/'
                   'releases/latest')
-COMPRESS_URL = ('https://raw.githubusercontent.com/LandSandBoat/server/base/'
-                'res/compress.dat')
+# the last LandSandBoat commit with sql/npc_list.sql, which
+# tools/eventactions3ds.py reads
+LSB_COMMIT = '1ab73d14874e89c0573639bae2693ca9929ed0ea'
+COMPRESS_URL = ('https://raw.githubusercontent.com/LandSandBoat/server/'
+                f'{LSB_COMMIT}/res/compress.dat')
 # zone dumping: at most this many copies of the game, each taking about
 # DUMP_WINDOW_GB of memory, with DUMP_PC_GB kept for the rest of the PC
 DUMP_WINDOWS_MOST = 4
 DUMP_WINDOW_GB = 1
 DUMP_PC_GB = 6
 LSB_URL = ('https://codeload.github.com/LandSandBoat/server/tar.gz/'
-           'refs/heads/base')
+           f'{LSB_COMMIT}')
 NAVMESH_URL = ('https://codeload.github.com/LandSandBoat/xiNavmeshes/tar.gz/'
                'refs/heads/master')
 # LandSandBoat's files that tools/wayfinder3ds.py and
@@ -356,7 +359,7 @@ def download(url, dest):
 # libraries, linked into the CIA, and its folder for the card. Their
 # source is https://github.com/hasanzainul10/xi3ds-lsb.
 OFFLINE_URL = ('https://github.com/hasanzainul10/xi-on-3dswitch/'
-               'releases/download/3ds-v0.8.6/')
+               'releases/download/3ds-v0.9.1/')
 OFFLINE_SHA256 = {
     'xiserver-libs.zip': (
         '71031e140b586c638136ff2afe75b099'
@@ -365,11 +368,11 @@ OFFLINE_SHA256 = {
         'fbdf6333d9483fb9e2ba2a4361f449a3'
         'b17dcef948cf93c841d7ca97703ee40b'),
     'xiserver-fo-libs.zip': (
-        '561d3328437bebed5fb93dbf6106dfdc'
-        '6fda0394458b6eef6080d94ccc84c759'),
+        '1a1f89c864b69b2c22597b153410125c'
+        'ee4409f3796365915092e97b9e36c19f'),
     'xiserver-fo-card.zip': (
-        '083f4e1c9ccc77f2eea38b446f51ea01'
-        '88befcbbc81be999c0845ff096f046c8'),
+        '9b5b96ef5f55be8bcbc36c55ac5cc44c'
+        '5aa384c8544ea16a6a6d42e7f2fa7448'),
 }
 
 
@@ -854,6 +857,10 @@ def put_on_card(card, a):
     pairs = []
     if a.set:
         pairs += set_on_card(root, a.set)
+        if a.effects:
+            pairs += [(src, root / '3ds/xinet/spells' / src.name)
+                      for src in sorted((MAIN / 'spells').glob('*'))
+                      if src.suffix == '.rfx' or src.name == 'sounds.bin']
     else:
         for src in sorted(DATA.rglob('*')):
             if src.is_file() and src.name != MADE.name:
@@ -1171,6 +1178,24 @@ def zone_packs(game, a):
         (['--hidden'] if a.dump_hidden else []), show=True)
 
 
+def combat_effects(game, a):
+    """Records the effects the PC client draws, those with no recording
+    yet. They go in the main set: every set plays with them."""
+    if not a.effects:
+        note('left out (--effects records them)')
+        return
+    client = build_pc_client()
+    note(f'{a.dump_windows} copies of the game play each effect by '
+         'themselves. The first time takes about two hours. It '
+         'can be stopped and carries on next time.')
+    run([sys.executable, '-u', HERE / 'fxrecord.py', '--game', game] +
+        [x for d in a.overlays for x in ('--dats', d)] +
+        ['--client', client, '--huffman', compress_dat().parent,
+         '--out', OUT / 'effects', '--spells', MAIN / 'spells', '--slim',
+         '--windows', str(a.dump_windows)] +
+        (['--hidden'] if a.dump_hidden else []), show=True)
+
+
 # ---- the whole ------------------------------------------------------------
 
 # Who runs the server (--provider), as the launcher's presets: what it
@@ -1306,6 +1331,10 @@ def main():
     ap.add_argument('--wayfinder', action='store_true',
                     help="the Wayfinder's routes and Find's places, from "
                     "LandSandBoat's files")
+    ap.add_argument('--effects', action='store_true',
+                    help='the effects of spells, weapon skills, abilities '
+                    'and hits, recorded from the game: about two hours '
+                    'the first time')
     ap.add_argument('--set', metavar='NAME',
                     help="another game build's data, kept beside the main "
                     'set and named in the profile for --server')
@@ -1450,6 +1479,9 @@ def main():
     zone_packs(game, a)
 
     step(6)
+    combat_effects(game, a)
+
+    step(7)
     put_on_card(card, a)
 
     if JSON_OUT:

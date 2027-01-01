@@ -34,10 +34,20 @@ seconds in) is the casting's, shown on the caster; the rest is shown
 on the target. Positions are made relative to where the target stood
 (meta.json's pos), in FFXI's axes, as the 3DS world's. A recording
 cast at another (meta.json's target_pos) places each draw on the line
-from the caster to the target instead, where its middle is (the
-caster's release, a bolt on its way, the hit), turned so that the line
-runs along +x: the 3DS puts it on the line between the two where they
-stand, turned as that line runs.
+from the caster to the target instead, turned so that the line runs
+along +x: the 3DS puts it on the line between the two where they stand,
+turned as that line runs. A draw whose middle is near one of the two
+belongs to that one and keeps its distance from it, however far apart
+they stand. A bolt on its way is placed as a part of the distance.
+An effect on several targets is not repeated on each: some parts are (a
+cure's), and an area attack's later targets have parts of their own. The
+recording with two targets (<spell>/two/, its meta.json's second_pos) tells
+which: the first target's parts that the second shows too are marked, and
+those drawn for the second alone are added, each started as late as the
+other recording would (TWO_SPEED).
+What an ability used on oneself draws (meta.json's "itself") is all the
+caster's. One that reaches others too is recorded with the monster as
+another it reaches ("others"): what is drawn there is for those alone.
 Each frame's triangles go in batches of one texture and blending, as a
 zone pack's (tools/zone3ds.py); colours under a plain modulate are
 halved, as the 3DS doubles them as FFXI's zone art wants, and alpha
@@ -50,7 +60,9 @@ under a doubling one (MODULATE2X) is doubled, which the 3DS does not.
     (32 bits, ~0 none), flags (32 bits: 1 alpha test, 2 added light, 4
     blended, 8 alpha doubled once more, 16 placed on the line from the
     caster to the target, its place on it in bits 8 to 15: 0 the caster,
-    LINE_STEPS the target, 32 a sprite facing the camera), vertices,
+    LINE_STEPS the target, 32 a sprite facing the camera, 64 shown on
+    those an ability reaches besides its caster, 128 shown only on the
+    targets after the first, 0x10000 shown on those too), vertices,
     indices (32 bits),
     origin x, y, z, scale, texture scale u, v and offset u, v (floats),
     the vertices and the indices (padded to 4)
@@ -73,9 +85,11 @@ start, the effect's number). Those from where the spell lands on go in
 Made from your own game files. Keep them on your own console.
 """
 import argparse
+import bisect
 import glob
 import json
 import math
+import multiprocessing
 import os
 import struct
 import sys
@@ -92,8 +106,15 @@ D3DBLEND_ONE = 2
 D3DTOP_MODULATE, D3DTOP_MODULATE2X = 4, 5
 ATEST, ADDED, BLENDED, ALPHA_4X = 1, 2, 4, 8
 # placed on the line from the caster to the target, its place on it (in
-# LINE_STEPS) in bits 8 to 15; ends this near snap to the caster or target
-ON_LINE, LINE_STEPS, LINE_SNAP = 16, 20, 0.1
+# LINE_STEPS) in bits 8 to 15
+ON_LINE, LINE_STEPS = 16, 20
+# a draw nearer an end than this goes whole with the caster or the target.
+# Measured on weapon skills recorded at 2.5 and at 8 yalms
+NEAR = 0.3
+# the same for a texture that flies from one to the other (flying)
+FLYING_NEAR = 0.1
+FLIGHT = ((0.2, 0.4), (0.4, 0.6), (0.6, 0.8))
+FLIGHT_SHARE = 0.03
 MELEE_SNAP = 0.35
 # a draw farther than this from the caster and the target is not placed in
 # the world: a character drawn again in a space of its own (a job
@@ -103,6 +124,22 @@ FAR = 20.0
 # its middle normal is where the camera looked (FACING, the cosine). A ring
 # about the caster or a solid is some degrees off, as the camera looks down
 FACES_CAMERA, FACING = 32, 0.9995
+# shown only on those an ability reaches besides its caster
+OTHERS = 64
+# what the targets after the first show: those drawn for them alone, and the
+# first target's that each of them shows too
+LATER, EACH = 128, 1 << 16
+# the recording with two targets, in a recording's folder (fxrecord.py)
+TWO = 'two'
+# with two targets the game starts an effect's parts this much sooner after
+# it lands; each then plays at its usual speed
+TWO_SPEED = 1.43
+# a part of the first target's is EACH when the second draws this share of
+# it or more, starting within so many seconds
+EACH_SHARE, EACH_SECONDS = 0.8, 0.3
+# a part whose draws near the second target are mostly farther from it than
+# this (yalms) is the first target's, flung wide
+SECOND_NEAR = 4.0
 
 
 def mat_mul(a, b):
@@ -286,32 +323,183 @@ def line_place(corners, origin, line):
     return (cx * dx + cy * dy + cz * dz) / d2
 
 
-def on_line(corners, origin, line, melee=None):
-    """A draw's place on the caster-to-target line (in LINE_STEPS, 0 at
-    the caster) and how a corner is made relative to it: from that place,
-    turned so that the line runs along +x. Without a line, from origin.
-    A melee hit's part (melee: where its draws' middle is, all frames)
-    goes whole on the attacker, or whole on the target when it is where
-    the blow lands (MELEE_SNAP or more along), kept where it was about
-    them: a ring around the attacker stays one."""
-    ox, oy, oz = origin
-    if not line or not corners:
-        return 0, lambda p: (p[0] - ox, p[1] - oy, p[2] - oz)
+def flying(places):
+    """Whether a texture whose draws are at these places flies from the
+    caster to the target: it is drawn near both, and all along."""
+    return min(places) < 0.3 and max(places) > 0.8 and all(
+        sum(lo <= p < hi for p in places) >= FLIGHT_SHARE * len(places)
+        for lo, hi in FLIGHT)
+
+
+def line_steps(frames, origin, line, meta, melee):
+    """A function giving a draw's place on the line, in LINE_STEPS.
+
+    A melee hit's part, a texture over all frames, goes whole on the
+    attacker, or on the target when its middle is where the blow lands
+    (MELEE_SNAP or more along): a ring around the attacker stays one.
+    """
+    if meta.get('itself') and not meta.get('others'):
+        return lambda d: 0
+    draws = [d for _, ds in frames for d in ds if d['corners']]
+    if melee:
+        parts = {}
+        for d in draws:
+            parts.setdefault(d['tex'], []).extend(d['corners'])
+        ends = {tex: LINE_STEPS
+                if line_place(cs, origin, line) >= MELEE_SNAP else 0
+                for tex, cs in parts.items()}
+        return lambda d: ends[d['tex']]
+    if meta.get('itself'):
+        return lambda d: LINE_STEPS \
+            if line_place(d['corners'], origin, line) > 0.5 else 0
+    places = {}
+    for d in draws:
+        places.setdefault(d['tex'], []).append(
+            line_place(d['corners'], origin, line))
+    near = {tex: FLYING_NEAR if flying(ps) else NEAR
+            for tex, ps in places.items()}
+
+    def step(d):
+        f = line_place(d['corners'], origin, line)
+        if f < near[d['tex']]:
+            return 0
+        if f > 1.0 - near[d['tex']]:
+            return LINE_STEPS
+        return round(f * LINE_STEPS)
+    return step
+
+
+def from_line(step, origin, line):
+    """A function making a corner relative to a place on the line, turned
+    so that the line runs along +x."""
     dx, dy, dz, _, cos_a, sin_a = line
-    if melee is not None:
-        step = LINE_STEPS if melee >= MELEE_SNAP else 0
-        f = step / LINE_STEPS
-    else:
-        f = min(1.0, max(0.0, line_place(corners, origin, line)))
-        f = 0.0 if f < LINE_SNAP else 1.0 if f > 1.0 - LINE_SNAP else f
-        step = round(f * LINE_STEPS)
-        f = step / LINE_STEPS
-    ax, ay, az = ox + f * dx, oy + f * dy, oz + f * dz
+    f = step / LINE_STEPS
+    ax, ay, az = (o + f * d for o, d in zip(origin, (dx, dy, dz)))
 
     def relative(p):
         x, y, z = p[0] - ax, p[1] - ay, p[2] - az
         return x * cos_a + z * sin_a, y, -x * sin_a + z * cos_a
-    return step, relative
+    return relative
+
+
+def seen_along(line, forward):
+    """The line with the camera's heading in place of its own, for draws
+    that face the camera. forward is the view's z, which points back."""
+    flat = math.hypot(forward[0], forward[2])
+    if flat < 1e-6:
+        return line
+    return line[:4] + (-forward[0] / flat, -forward[2] / flat)
+
+
+def line_to(pos, target):
+    """The line from the caster to a target: its run, the square of its
+    length and its heading's cosine and sine. None when they are close."""
+    dx, dy, dz = (b - a for a, b in zip(pos[:3], target[:3]))
+    if dx * dx + dz * dz <= 1.0:
+        return None
+    a = math.atan2(dz, dx)
+    return (dx, dy, dz, dx * dx + dy * dy + dz * dz, math.cos(a),
+            math.sin(a))
+
+
+class Textures:
+    """The textures of an effect's recordings, each one once."""
+
+    def __init__(self):
+        self.kept = []
+        self.at = {}  # a texture's bytes -> its place in kept
+        self.index = {}  # a file -> its texture's place, None without one
+
+    def find(self, folder, handle):
+        path = os.path.join(folder, f'tex_{handle:08x}.bin')
+        if path not in self.index:
+            self.index[path] = None
+            if handle and os.path.exists(path):
+                texture = read_texture(path)
+                self.index[path] = self.at.setdefault(texture,
+                                                      len(self.kept))
+                if self.index[path] == len(self.kept):
+                    self.kept.append(texture)
+        return self.index[path]
+
+
+def part_key(textures, folder, d):
+    """What tells a draw's part from others in both its recordings."""
+    return textures.find(folder, d['tex']), d['blend'], d['dst']
+
+
+def second_draws(folder, textures):
+    """What the targets after the first show, from the recording with two
+    (TWO): the keys of the first's parts that the second repeats, the
+    parts drawn for the second alone, each its frames' times (seconds
+    after it lands) and draws, and the line to it."""
+    folder = os.path.join(folder, TWO)
+    try:
+        with open(os.path.join(folder, 'meta.json'), encoding='utf8') as f:
+            meta = json.load(f)
+        frames = read_recording(os.path.join(folder, 'rec.bin'))
+    except OSError:
+        return set(), [], None
+    places = [meta['pos'][:3], meta['target_pos'], meta['second_pos']]
+    lands = meta['before'] + meta['cast']
+    found = {}  # key -> the first's and the second's draws' times, distances
+    near = {}  # key -> the second's draws in each frame
+    for when, draws in frames:
+        for d in draws:
+            if not d['corners'] or far_off(d['corners'], places):
+                continue
+            n = len(d['corners'])
+            x, z = (sum(c[0][j] for c in d['corners']) / n for j in (0, 2))
+            away = [math.hypot(x - q[0], z - q[2]) for q in places]
+            who = away.index(min(away))
+            key = part_key(textures, folder, d)
+            if who:
+                found.setdefault(key, ([], []))[who - 1].append(
+                    (when, away[who]))
+            if who == 2:
+                near.setdefault(key, {}).setdefault(when, []).append(d)
+    each, later = set(), []
+    for key, (first, second) in found.items():
+        if not second or sorted(a for _, a in second)[len(second) // 2] > \
+                SECOND_NEAR:
+            continue
+        if first and len(second) >= EACH_SHARE * len(first) and \
+                abs(second[0][0] - first[0][0]) <= EACH_SECONDS:
+            each.add(key)
+        else:
+            start = second[0][0]
+            shift = (TWO_SPEED - 1) * max(0.0, start - lands) - lands
+            shown = [when for when, _ in frames
+                     if start <= when <= second[-1][0]]
+            later.append(([when + shift for when in shown],
+                          [near[key].get(when, []) for when in shown]))
+    return each, later, line_to(*places[::2])
+
+
+def add_draw(groups, d, tex, flags, relative, model):
+    """A draw's triangles put with those of its texture and flags."""
+    flags |= (ATEST if d['atest'] else 0) | \
+        (ADDED if d['blend'] and d['dst'] == D3DBLEND_ONE else 0) | \
+        (BLENDED if d['blend'] else 0) | \
+        (ALPHA_4X if (d['shader'] or model) and
+         d['alphaop'] == D3DTOP_MODULATE2X else 0)
+    cs = d['corners']
+    if flags & ON_LINE and faces_camera(cs, d['forward']):
+        flags |= FACES_CAMERA
+        cs = upright(cs, d['forward'])
+    halve = d['colorop'] == D3DTOP_MODULATE
+    double_alpha = d['alphaop'] == D3DTOP_MODULATE2X
+    # alpha doubled past 1: the 3DS doubles it after the texture's, as the
+    # PC does, so that it is not cut at 1 before
+    if double_alpha and not flags & ALPHA_4X and any(
+            c[3] >> 24 > 0x80 for c in cs):
+        flags |= ALPHA_4X
+        double_alpha = False
+    tris = groups.setdefault((tex, flags), [])
+    for i in range(0, len(cs) - 2, 3):
+        tris.append(tuple(
+            corner((relative(c[0]), c[1], c[2], c[3]), halve, double_alpha)
+            for c in cs[i:i + 3]))
 
 
 def convert(folder, model=False, melee=False):
@@ -320,82 +508,65 @@ def convert(folder, model=False, melee=False):
               encoding='utf8') as f:
         meta = json.load(f)
     frames = read_recording(os.path.join(folder, 'rec.bin'))
-    if not frames:
-        return None
-    drawn = [k for k, (_, draws) in enumerate(frames) if draws]
+    drawn = [when for when, draws in frames if draws]
     if not drawn:
         return None
-    first, last = frames[drawn[0]][0], frames[drawn[-1]][0]
     target_from = meta['before'] + meta['cast']
-    ox, oy, oz = meta['pos'][:3]
+    origin = meta['pos'][:3]
+    places = [origin]
     line = None
     if meta.get('target_pos'):
-        tx, ty, tz = meta['target_pos'][:3]
-        dx, dy, dz = tx - ox, ty - oy, tz - oz
-        if dx * dx + dz * dz > 1.0:
-            a = math.atan2(dz, dx)
-            line = (dx, dy, dz, dx * dx + dy * dy + dz * dz,
-                    math.cos(a), math.sin(a))
-    places = [(ox, oy, oz)] + ([meta['target_pos'][:3]]
-                               if meta.get('target_pos') else [])
-    textures, tex_index, out = [], {}, []
-    # a melee hit's parts, by texture: where their middle is, over all
-    parts = {}
-    if melee and line:
-        for _, draws in frames:
-            for d in draws:
-                parts.setdefault(d['tex'], []).extend(d['corners'])
-        parts = {tex: line_place(cs, (ox, oy, oz), line)
-                 for tex, cs in parts.items() if cs}
+        places.append(meta['target_pos'][:3])
+        line = line_to(origin, places[1])
+    step_of = line_steps(frames, origin, line, meta, melee) \
+        if line else None
+    textures, out = Textures(), []
+    each, later, later_line = second_draws(folder, textures)
+    last = max([drawn[-1]] + [target_from + times[-1] for times, _ in later])
+
+    def from_origin(p):
+        return tuple(a - b for a, b in zip(p, origin))
+
     # from where it lands when it draws nothing yet then: a melee
     # hit's spark waits there for the swing, as its sounds do
-    t, part, k = min(first, target_from), None, 0
+    t, part = min(drawn[0], target_from), None
+    k = 0
     while t <= last:
         while k + 1 < len(frames) and frames[k + 1][0] <= t:
             k += 1
         if part is None and t >= target_from:
             part = len(out)
         groups = {}
-        for d in frames[k][1]:
-            if far_off(d['corners'], places):
+        for d in frames[k][1] if t <= drawn[-1] else []:
+            if not d['corners'] or far_off(d['corners'], places):
                 continue
-            tex = d['tex']
-            if tex and tex not in tex_index:
-                path = os.path.join(folder, f'tex_{tex:08x}.bin')
-                tex_index[tex] = len(textures) \
-                    if os.path.exists(path) else None
-                if tex_index[tex] is not None:
-                    textures.append(read_texture(path))
-            flags = (ATEST if d['atest'] else 0) | \
-                (ADDED if d['blend'] and d['dst'] == D3DBLEND_ONE else 0) | \
-                (BLENDED if d['blend'] else 0) | \
-                (ALPHA_4X if (d['shader'] or model) and
-                 d['alphaop'] == D3DTOP_MODULATE2X else 0)
-            cs = d['corners']
-            place = on_line(cs, (ox, oy, oz), line, parts.get(tex))
+            flags, relative = 0, from_origin
             if line:
-                flags |= ON_LINE | place[0] << 8
-                if faces_camera(cs, d['forward']):
-                    flags |= FACES_CAMERA
-                    cs = upright(cs, d['forward'])
-            halve = d['colorop'] == D3DTOP_MODULATE
-            double_alpha = d['alphaop'] == D3DTOP_MODULATE2X
-            # alpha doubled past 1 (a tint the game took in): the 3DS
-            # doubles it instead, so wisps the PC shows pass its alpha test
-            if double_alpha and not flags & ALPHA_4X and any(
-                    c[3] >> 24 > 0x80 for c in cs):
-                flags |= ALPHA_4X
-                double_alpha = False
-            key = (tex_index.get(tex), flags)
-            tris = groups.setdefault(key, [])
-            for i in range(0, len(cs) - 2, 3):
-                tris.append(tuple(
-                    corner((place[1](c[0]), c[1], c[2], c[3]), halve,
-                           double_alpha)
-                    for c in cs[i:i + 3]))
+                step = step_of(d)
+                relative = from_line(step, origin, line)
+                flags = ON_LINE | step << 8
+                if step and meta.get('itself') and meta.get('others'):
+                    flags |= OTHERS
+                if step == LINE_STEPS and \
+                        part_key(textures, folder, d) in each:
+                    flags |= EACH
+            add_draw(groups, d, textures.find(folder, d['tex']), flags,
+                     relative, model)
+        for times, draws in later:
+            at = bisect.bisect_right(times, t - target_from) - 1
+            if at < 0 or t - target_from > times[-1]:
+                continue
+            for d in draws[at]:
+                way = later_line
+                if faces_camera(d['corners'], d['forward']):
+                    way = seen_along(later_line, d['forward'])
+                add_draw(groups, d,
+                         textures.find(os.path.join(folder, TWO), d['tex']),
+                         ON_LINE | LINE_STEPS << 8 | LATER,
+                         from_line(LINE_STEPS, origin, way), model)
         out.append(groups)
         t += 1.0 / FPS
-    return textures, out, part if part is not None else len(out)
+    return textures.kept, out, part if part is not None else len(out)
 
 
 def write(path, textures, frames, part):
@@ -408,6 +579,37 @@ def write(path, textures, frames, part):
     with open(path, 'wb') as f:
         f.write(lz11.compress(bytes(body)))
     return fps
+
+
+def convert_one(job):
+    """One recording (its folder, the file, --models, --melee) made into
+    its file. A line that says what was made, None for an empty one."""
+    folder, dst, models, melee = job
+    got = convert(folder, models, melee)
+    if not got:
+        return None
+    write(dst + '.tmp', *got)
+    os.replace(dst + '.tmp', dst)
+    return (f'effect {os.path.basename(folder)}: {len(got[1])} frames, '
+            f'casting {got[2]}, {os.path.getsize(dst) >> 10} KB')
+
+
+def convert_all(jobs, keep):
+    """The recordings made into files, half the cores at it: how many.
+    keep leaves a file newer than its recording."""
+    def current(folder, dst, *_):
+        return os.path.exists(dst) and os.path.getmtime(dst) >= \
+            os.path.getmtime(os.path.join(folder, 'meta.json'))
+    todo = [j for j in jobs if not (keep and current(*j))]
+    made = len(jobs) - len(todo)
+    if not todo:
+        return made
+    with multiprocessing.Pool(max(1, (os.cpu_count() or 2) // 2)) as pool:
+        for line in pool.imap(convert_one, todo):
+            if line:
+                made += 1
+                print(line, flush=True)
+    return made
 
 
 def compress_file(path):
@@ -425,7 +627,6 @@ def compress_file(path):
 
 def compress_all(folder):
     """Every .rfx under folder compressed, on all the cores."""
-    import multiprocessing  # pylint: disable=import-outside-toplevel
     paths = sorted(glob.glob(os.path.join(folder, '**', '*.rfx'),
                              recursive=True))
     with multiprocessing.Pool() as pool:
@@ -529,6 +730,8 @@ def main():
                     'or the attacker, each whole')
     ap.add_argument('--models', action='store_true',
                     help='recordings of models (record_world), to world/')
+    ap.add_argument('--keep', action='store_true',
+                    help='leave the files newer than their recording')
     ap.add_argument('--compress', action='store_true',
                     help='compress the .rfx files already in recordings')
     args = ap.parse_args()
@@ -543,20 +746,13 @@ def main():
     elif args.out:
         out = os.path.join(args.out, 'world' if args.models else 'spells')
         os.makedirs(out, exist_ok=True)
-        made = 0
-        for folder in sorted(glob.glob(os.path.join(args.recordings, '*'))):
-            name = os.path.basename(folder)
-            if not name.isdigit() or \
-                    not os.path.exists(os.path.join(folder, 'rec.bin')):
-                continue
-            got = convert(folder, args.models, args.melee)
-            if not got:
-                continue
-            dst = os.path.join(out, f'{name}.rfx')
-            write(dst, *got)
-            made += 1
-            print(f'spell {name}: {len(got[1])} frames, casting {got[2]}, '
-                  f'{os.path.getsize(dst) >> 10} KB')
+        jobs = [(f, os.path.join(out, os.path.basename(f) + '.rfx'),
+                 args.models, args.melee)
+                for f in sorted(glob.glob(os.path.join(args.recordings, '*')))
+                if os.path.basename(f).isdigit() and
+                all(os.path.exists(os.path.join(f, name))
+                    for name in ('rec.bin', 'meta.json'))]
+        made = convert_all(jobs, args.keep)
         print(f'{made} recordings in {out}')
     if args.show is not None:
         folder = os.path.join(args.recordings, str(args.show))

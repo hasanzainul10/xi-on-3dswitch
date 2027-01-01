@@ -1269,7 +1269,8 @@ static void fade_draw(void)
 			rgb | (u32)(a * 255.0f));
 }
 
-static void rfx_play(int number, u32 caster, u32 id, const float *at);
+static void rfx_play(int number, u32 caster, u32 id, const float *at,
+		     int landing);
 
 static void cut_start(int file, const char name[4])
 {
@@ -1740,7 +1741,7 @@ static int event_camera(float dt)
 		while (ev_magic(&c))
 			if (place_of(c.target))
 				rfx_play(c.spell, c.caster, c.target,
-					 place_of(c.target));
+					 place_of(c.target), 0);
 	}
 	while (ev_stop(&who))
 		gear_still(who);
@@ -3085,7 +3086,7 @@ static void draw_effects(const C3D_Mtx *view, u32 *tris)
  * Characters come first: gear.c asks for it back (rfx_make_room).
  */
 #define RFX_KEPT (4u << 20)
-#define RFX_PLAYS 4
+#define RFX_PLAYS 8
 /* a world recording's number: WORLD_RFX and its model's */
 #define WORLD_RFX 100000
 #define RFX_TEXTURES 16
@@ -3098,10 +3099,16 @@ _Static_assert(FX_GRAVES >=
 #define RFX_ALPHA4X 8
 /*
  * a batch placed on the line from the caster to the target: its place in
- * bits 8 to 15, in RFX_LINE_STEPS, turned as the line runs
+ * bits 8 to 15, in RFX_LINE_STEPS, turned as the line runs; at 0, the
+ * caster's own, as the caster faces
  */
 #define RFX_ON_LINE 16
 #define RFX_FACES_CAMERA 32 /* a sprite the PC turned to its camera */
+/* an ability's part on those it reaches besides its caster */
+#define RFX_OTHERS 64
+/* shown only on the targets after the first, and on those too */
+#define RFX_LATER 128
+#define RFX_EACH 0x10000
 #define RFX_LINE_STEPS 20.0f
 struct rfx_batch {
 	struct pack_batch b;
@@ -3122,7 +3129,8 @@ static struct rfx_spell {
 static struct rfx_play {
 	struct rfx_spell *s;
 	u32 caster, id;
-	float from[3], at[3], t;
+	int landing; /* on a target after the action's first */
+	float from[3], at[3], yaw, t; /* yaw: the caster's */
 } g_rfx_play[RFX_PLAYS];
 static u32 g_rfx_tick;
 static const u8 *spell_row(u16 id);
@@ -3424,6 +3432,7 @@ static int g_rfx_none[RFX_NONE], g_rfx_nones;
 static struct rfx_wait {
 	int number;
 	u32 caster, id;
+	int landing;
 	float at[3];
 	u64 asked;
 } g_rfx_wait[RFX_PLAYS];
@@ -3722,7 +3731,7 @@ static struct rfx_spell *rfx_spell(int number)
 }
 
 static void rfx_start(struct rfx_spell *r, u32 caster, u32 id, const float *at,
-		      float late)
+		      int landing, float late)
 {
 	struct rfx_play *slot = &g_rfx_play[0];
 
@@ -3736,24 +3745,29 @@ static void rfx_start(struct rfx_spell *r, u32 caster, u32 id, const float *at,
 	slot->s = r;
 	slot->caster = caster;
 	slot->id = id;
+	slot->landing = landing;
 	memcpy(slot->at, at, sizeof(slot->at));
 	memcpy(slot->from, place_of(caster) ? place_of(caster) : at,
 	       sizeof(slot->from));
+	slot->yaw = atan2f(slot->from[2] - at[2], at[0] - slot->from[0]);
 	slot->t =
 		(r->part < r->nframes ? (float)r->part / r->fps : 0.0f) + late;
 }
 
 /*
  * animation number's recorded effect from caster to target id, if its
- * file is here: at once when it is made, else once its file is read
+ * file is here: at once when it is made, else once its file is read.
+ * landing: on a target after the action's first, which shows only some
+ * of its parts
  */
-static void rfx_play(int number, u32 caster, u32 id, const float *at)
+static void rfx_play(int number, u32 caster, u32 id, const float *at,
+		     int landing)
 {
 	struct rfx_spell *r = rfx_spell(number);
 	struct rfx_wait *w = &g_rfx_wait[0];
 
 	if (r) {
-		rfx_start(r, caster, id, at, 0.0f);
+		rfx_start(r, caster, id, at, landing, 0.0f);
 		log_line("recorded effect %d: %lu frames\n", number,
 			 (unsigned long)r->nframes);
 		return;
@@ -3766,6 +3780,7 @@ static void rfx_play(int number, u32 caster, u32 id, const float *at)
 	w->number = number;
 	w->caster = caster;
 	w->id = id;
+	w->landing = landing;
 	memcpy(w->at, at, sizeof(w->at));
 	w->asked = osGetTime();
 }
@@ -3829,6 +3844,7 @@ static void rfx_take(void)
 					(unsigned long)(now - w->asked));
 			if (r && now - w->asked < RFX_LATE_MS) {
 				rfx_start(r, w->caster, w->id, w->at,
+					  w->landing,
 					  (now - w->asked) / 1000.0f);
 				log_line("recorded effect %d: %lu ms late\n",
 					 number,
@@ -4058,6 +4074,8 @@ static float distance_to(int i);
 /* where each entity is drawn, once it has been placed: see glide() */
 static float g_shown[XI_ENTITIES][3];
 static u8 g_shown_ok[XI_ENTITIES];
+/* the way each is drawn facing: see turn() */
+static float g_shown_yaw[XI_ENTITIES];
 
 static void draw_world_fx(const C3D_Mtx *view, u32 *tris)
 {
@@ -4160,36 +4178,67 @@ static const float *drawn_place(u32 id)
 	return NULL;
 }
 
-/*
- * A batch's place: on the target, or on the line from the caster to it
- * (RFX_ON_LINE), turned as the line runs
- */
-static void rfx_place(C3D_Mtx *mv, u32 flags, const float from[3],
-		      const float to[3])
+/* the way an entity is drawn facing into yaw; left alone for none */
+static void drawn_yaw(u32 id, float *yaw)
 {
-	float d[3], f;
+	if (id == g_zone.login->character)
+		*yaw = g_me_yaw;
+	for (int i = 0; i < XI_ENTITIES; ++i)
+		if (g_zone.entity[i].seen && g_zone.entity[i].id == id)
+			*yaw = g_shown_ok[i] ? g_shown_yaw[i] :
+					       g_zone.entity[i].yaw;
+}
 
-	if (!(flags & RFX_ON_LINE)) {
+/*
+ * A batch's place in play pl: on the target, or on the line from the
+ * caster to it (RFX_ON_LINE), turned as the line runs. The caster's own
+ * parts turn with the caster, whose hands they are at.
+ */
+static void rfx_place(C3D_Mtx *mv, const struct rfx_batch *x,
+		      const struct rfx_play *pl)
+{
+	const float *from = pl->from, *to = pl->at, *org = x->b.org;
+	float d[3], cam[3], f, turn = pl->yaw;
+
+	if (!(x->flags & RFX_ON_LINE)) {
 		Mtx_Translate(mv, to[0], to[1], to[2], true);
 		return;
 	}
-	f = (float)((flags >> 8) & 0xFF) / RFX_LINE_STEPS;
+	f = (float)((x->flags >> 8) & 0xFF) / RFX_LINE_STEPS;
 	for (int j = 0; j < 3; ++j)
 		d[j] = to[j] - from[j];
 	Mtx_Translate(mv, from[0] + f * d[0], from[1] + f * d[1],
 		      from[2] + f * d[2], true);
+	if (f > 0.0f && d[0] * d[0] + d[2] * d[2] > 0.01f)
+		turn = -atan2f(d[2], d[0]);
+	if (!(x->flags & RFX_FACES_CAMERA)) {
+		Mtx_RotateY(mv, turn, true);
+		return;
+	}
 	/*
 	 * the PC's sprites faced its camera, which looked along the line (+x
-	 * as recorded): they turn to face ours; the rest turns with the line
+	 * as recorded): they turn to face ours, the caster's about their own
+	 * middle
 	 */
-	if (flags & RFX_FACES_CAMERA) {
-		float cam[3];
-
-		forward(cam);
+	forward(cam);
+	if (f > 0.0f) {
 		Mtx_RotateY(mv, -atan2f(cam[2], cam[0]), true);
-	} else if (d[0] * d[0] + d[2] * d[2] > 0.01f) {
-		Mtx_RotateY(mv, -atan2f(d[2], d[0]), true);
+		return;
 	}
+	Mtx_RotateY(mv, turn, true);
+	Mtx_Translate(mv, org[0], 0.0f, org[2], true);
+	Mtx_RotateY(mv, -atan2f(cam[2], cam[0]) - turn, true);
+	Mtx_Translate(mv, -org[0], 0.0f, -org[2], true);
+}
+
+/* whether play pl shows a batch of these flags */
+static int rfx_shows(const struct rfx_play *pl, u32 flags)
+{
+	if ((flags & RFX_OTHERS) && pl->id == pl->caster)
+		return 0;
+	if (pl->landing)
+		return (flags & (RFX_LATER | RFX_EACH | RFX_OTHERS)) != 0;
+	return !(flags & RFX_LATER);
 }
 
 static void draw_rfx(const C3D_Mtx *view, u32 *tris)
@@ -4211,6 +4260,7 @@ static void draw_rfx(const C3D_Mtx *view, u32 *tris)
 		if (drawn_place(pl->caster))
 			memcpy(pl->from, drawn_place(pl->caster),
 			       sizeof(pl->from));
+		drawn_yaw(pl->caster, &pl->yaw);
 		if (fr >= r->nframes) {
 			pl->s = NULL;
 			continue;
@@ -4218,8 +4268,10 @@ static void draw_rfx(const C3D_Mtx *view, u32 *tris)
 		for (u32 k = r->first[fr]; k < r->first[fr + 1]; ++k) {
 			const struct rfx_batch *x = &r->batch[k];
 
+			if (!rfx_shows(pl, x->flags))
+				continue;
 			mv = *view;
-			rfx_place(&mv, x->flags, pl->from, pl->at);
+			rfx_place(&mv, x, pl);
 			rfx_blend(x->flags);
 			draw_with(&x->b, r->geo, &mv,
 				  x->tex < r->ntex ? &r->tex[x->tex] : NULL,
@@ -8873,10 +8925,9 @@ static u8 g_other_status[XI_ENTITIES];
 #define STILL 0.25f
 
 /*
- * The way each entity is drawn facing: it turns to the server's, most
- * of the way in about 1 / TURN seconds, the shorter way round.
+ * Turns entity i to the server's facing, most of the way in about
+ * 1 / TURN seconds, the shorter way round.
  */
-static float g_shown_yaw[XI_ENTITIES];
 #define TURN 10.0f
 
 static void turn(int i, float to, int fresh, float dt)
@@ -12557,24 +12608,27 @@ static int deals_damage(u16 message)
 #define ARRIVAL_RFX 36000
 #define SKILL_BOW 25
 
-static void effect_on(int number, u32 actor, u32 on)
+/* landing: a later target's, whose sounds the first one's stand for */
+static void effect_on(int number, u32 actor, u32 on, int landing)
 {
 	const float *at = place_of(on);
 
 	if (!at)
 		return;
-	rfx_play(number, actor, on, at);
-	spell_sounds(number);
+	rfx_play(number, actor, on, at, landing);
+	if (!landing)
+		spell_sounds(number);
 }
 
-static void action_effect(const struct xi_action *a)
+static void action_effect(const struct xi_action *a, int landing)
 {
 	int base = a->category == 3  ? WS_RFX :
 		   a->category == 14 ? DANCE_RFX :
 		   a->category == 15 ? RUNE_RFX :
 				       JA_RFX;
 
-	effect_on(base + a->anim, a->actor, a->target ? a->target : a->actor);
+	effect_on(base + a->anim, a->actor, a->target ? a->target : a->actor,
+		  landing);
 }
 
 /*
@@ -12697,7 +12751,7 @@ static int melee_spark(const struct xi_action *a)
 		if (kind < 0)
 			return 0;
 		number = MELEE_RFX + kind * 2 + (a->crit || a->message == 67);
-		rfx_play(number, a->actor, a->target, at);
+		rfx_play(number, a->actor, a->target, at, 0);
 		return number;
 	}
 	return 0;
@@ -12897,6 +12951,10 @@ static void battle(void)
 		char line[200];
 
 		int played = -1, flinched = -1, spark = 0;
+		/* another hit on the same target: its effect plays already */
+		int again = a->later && g_actions_seen &&
+			    g_zone.actions[(g_actions_seen - 1) % XI_ACTIONS]
+					    .target == a->target;
 		u32 lead = 0;
 		u64 from = svcGetSystemTick();
 
@@ -12929,23 +12987,17 @@ static void battle(void)
 				fx_play((int)a->arg, at);
 		}
 		/* the recorded effect and sounds where it lands; the glow */
-		if (a->category == 4 && a->target && a->anim) {
-			const float *at = place_of(a->target);
-
-			if (at) {
-				rfx_play(a->anim, a->actor, a->target, at);
-				spell_sounds(a->anim);
-			}
-		}
+		if (a->category == 4 && a->target && a->anim && !again)
+			effect_on(a->anim, a->actor, a->target, a->later);
 		if ((a->category == 3 || a->category == 6 ||
 		     a->category == 14 || a->category == 15) &&
-		    a->anim)
-			action_effect(a);
-		if (shot && a->target)
+		    a->anim && !again)
+			action_effect(a, a->later);
+		if (shot && a->target && !again)
 			effect_on(RANGED_RFX + ranged_skill(a->actor), a->actor,
-				  a->target);
+				  a->target, a->later);
 		if (a->added && a->target)
-			effect_on(ADDED_RFX + a->added, a->actor, a->target);
+			effect_on(ADDED_RFX + a->added, a->actor, a->target, 0);
 		if (a->target && lead)
 			hit_later(a->target, lead);
 		else if (a->target &&
@@ -13622,7 +13674,7 @@ static void net_frame(float dt)
 		}
 		if (ok && e->arriving) {
 			g_zone.entity[i].arriving = 0;
-			effect_on(ARRIVAL_RFX, e->id, e->id);
+			effect_on(ARRIVAL_RFX, e->id, e->id, 0);
 		}
 		if (log || ok)
 			g_model_was[i] = e->model;

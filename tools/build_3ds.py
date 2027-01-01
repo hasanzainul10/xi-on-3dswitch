@@ -227,10 +227,13 @@ FO = {'lib': 'xilocal-fo', 'name': 'xizone_offline_fo',
                 '-DOTHER_PLAY="Play LSB offline"',
                 '-DOTHER_APP="XI on Anything"']}
 
-# the FO title in the 178 MB mode: 52 of its 54 MB more go to the heap
+# the FO title in the 178 MB mode. The kernel gives an app 96 MB of heap at
+# most and the app stops at its start if it asks for more, so the rest of
+# the mode's memory is linear. Azahar does not enforce that limit.
 FO178 = dict(FO, name='xizone_offline_fo178', title='XI on Anything FO 178',
              id='0xF3DB3', mode='178MB',
-             flags=[f.replace('=74u', '=126u') for f in FO['flags']])
+             flags=[f.replace('=74u', '=95u').replace('=25u', '=56u')
+                    for f in FO['flags']])
 FO_TITLES = {'fo': FO, 'fo178': FO178}
 
 # the other offline title, which each offline build can start: its offline

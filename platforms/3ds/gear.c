@@ -263,6 +263,8 @@ static int g_u_proj, g_u_view, g_u_bones, g_u_light, g_u_colour, g_open;
 static u32 g_tick;
 static u32 g_posed; /* how many gear_pose() posed */
 static float g_reach = 1.0f, g_far = 80.0f; /* gear_reach() */
+static float g_detail = 1.0f; /* g_reach, longer in a narrow view */
+static u32 g_self; /* gear_self() */
 
 static u32 heap_free(void);
 
@@ -3382,9 +3384,9 @@ static int in_view(const C3D_Mtx *pv, const struct gchar *c, float *w)
 	*w = p.w;
 	if (p.w >= cut() || beside(&p, &head))
 		return OUT;
-	if (p.w <= AFAR * g_reach * c->big)
+	if (p.w <= AFAR * g_detail * c->big)
 		return NEAR;
-	return p.w > AFARTHER * g_reach * c->big ? NEAR + 2 : NEAR + 1;
+	return p.w > AFARTHER * g_detail * c->big ? NEAR + 2 : NEAR + 1;
 }
 
 /* 1 for a body, else how many times past LOD_SIZE its pieces reach */
@@ -3404,10 +3406,16 @@ static float size_of(struct kind *k)
 	return big;
 }
 
-void gear_reach(float scale, float far)
+void gear_reach(float scale, float far, float lens)
 {
 	g_reach = scale;
 	g_far = far;
+	g_detail = scale / fminf(1.0f, lens);
+}
+
+void gear_self(u32 id)
+{
+	g_self = id;
 }
 
 /*
@@ -3651,7 +3659,7 @@ void gear_pose(const C3D_Mtx *proj, const C3D_Mtx *view, float dt)
 		if (!c->used || c->seen == OUT)
 			continue;
 		if (c->seen > NEAR && c->was != OUT && c->posed &&
-		    (i + g_tick) & every)
+		    c->id != g_self && (i + g_tick) & every)
 			continue;
 		pose(c, c->seen == NEAR);
 		c->posed = 1;

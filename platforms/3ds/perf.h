@@ -21,6 +21,8 @@ enum perf_test {
 	PERF_QUARTER,
 	/* no characters posed or drawn */
 	PERF_NO_CHARS,
+	/* the sky's colour alone: no clouds, stars, sun or moon */
+	PERF_NO_SKY,
 	PERF_TESTS
 };
 

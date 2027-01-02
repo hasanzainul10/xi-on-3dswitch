@@ -245,10 +245,14 @@ int gear_shown(u32 id);
 void gear_pose(const C3D_Mtx *proj, const C3D_Mtx *view, float dt);
 /*
  * Characters are drawn to far times scale, but never less than
- * GEAR_ALWAYS, and in less detail past their own distances times scale
+ * GEAR_ALWAYS, and in less detail past their own distances times scale.
+ * lens is the view's width over the usual one: a narrow view shows
+ * characters larger, so they keep their detail farther away.
  */
 #define GEAR_ALWAYS 25.0f
-void gear_reach(float scale, float far);
+void gear_reach(float scale, float far, float lens);
+/* our own character, posed every frame however far the camera is */
+void gear_self(u32 id);
 /* a character and the matrix that presses it onto the ground */
 struct gear_flat {
 	u32 id;

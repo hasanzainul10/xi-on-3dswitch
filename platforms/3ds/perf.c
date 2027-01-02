@@ -23,6 +23,7 @@ static const char *const g_names[PERF_TESTS] = {
 	[PERF_AS_IS] = "GPU late",
 	[PERF_QUARTER] = "quarter pixels",
 	[PERF_NO_CHARS] = "no characters",
+	[PERF_NO_SKY] = "no sky",
 };
 
 /* the GPU late by default: GPU early is suspected of freezing the system */

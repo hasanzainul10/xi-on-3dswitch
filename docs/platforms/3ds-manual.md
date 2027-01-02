@@ -414,8 +414,8 @@ Controls page chooses what that does:
 
 - **Distance**: the camera moves closer to your character or further away.
 - **Lens**: the view narrows or widens, as in the PC game. Your character
-  stays about the same size, and far things grow or shrink. It works in
-  first person too.
+  and everything behind it grow or shrink together. It works in first
+  person too.
 
 ### The sky
 

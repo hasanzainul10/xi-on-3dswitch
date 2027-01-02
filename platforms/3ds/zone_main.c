@@ -952,8 +952,9 @@ static float g_follow = FOLLOW;
 /*
  * Config's other zoom, the PC client's (FFXiMain 0x1001f76e): L and the
  * C-stick change the lens instead, by its focal length, LENS_SPEED a
- * second. The camera moves back as the lens narrows (0x100203c5), so our
- * character keeps its size and the world behind it grows.
+ * second. The camera keeps its distance (0x1001f968), so our character
+ * grows with the world behind it. Only the client's lock-on camera moves
+ * back as the lens narrows (0x100203c5), which ours does not.
  */
 #define LENS_NORMAL 350.0f
 #define LENS_WIDE 242.0f
@@ -965,7 +966,7 @@ static int g_zoomed; /* L was held to zoom, so its letting go is not autorun */
 
 static float follow(void)
 {
-	return g_zoom_lens ? FOLLOW * g_lens / LENS_NORMAL : g_follow;
+	return g_zoom_lens ? FOLLOW : g_follow;
 }
 
 static float ground(float x, float y, float z);
@@ -1930,6 +1931,7 @@ static void walk(float dt)
 		return;
 	}
 	gear_hide(g_zone.login->character, g_first);
+	gear_self(g_zone.login->character);
 	if (g_zoom_lens)
 		g_fov = lens_fov(g_lens);
 	circlePosition cp, cs;
@@ -5002,7 +5004,9 @@ static void fit_budget(u32 tris, float need)
 	} else if (now - calm_from >= SCALE_CALM_MS) {
 		g_scale = fminf(1.0f, g_scale * 1.01f);
 	}
-	gear_reach(fmaxf(CHAR_SCALE_MIN, g_scale), g_char_far);
+	gear_reach(fmaxf(CHAR_SCALE_MIN, g_scale), g_char_far,
+		   tanf(g_fov * (float)M_PI / 360.0f) /
+			   tanf(FOV_DEGREES * (float)M_PI / 360.0f));
 }
 
 static void standins(const C3D_Mtx *view);
@@ -6964,7 +6968,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 	/* the PC lights this scene by its glows, which the sky file lacks */
 	if (g_lit && g_event_area == 541)
 		g_light.world = 0x38344C;
-	if (!sky_dome(&view))
+	if (perf_test() != PERF_NO_SKY && !sky_dome(&view))
 		sky_extras(&view);
 	g_comb = -1;
 

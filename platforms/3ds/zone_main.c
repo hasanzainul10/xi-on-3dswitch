@@ -6819,9 +6819,11 @@ static int sky_dome(const C3D_Mtx *view)
 }
 
 /*
- * The sky, after the zone's opaque pass. Its layers each fill much of the
- * screen, so what the zone covers is left out: all of it is at the depth
- * the screen is cleared to, and passes only where nothing is drawn.
+ * The sky, after the zone's opaque pass and the characters. Its layers
+ * each fill much of the screen, so what those cover is left out: all of it
+ * is at the depth the screen is cleared to, and passes only where nothing
+ * is drawn. Drawn between the zone and the characters, it made a console
+ * draw the blended ground over them. Azahar does not show that.
  */
 static void zone_sky(const C3D_Mtx *view)
 {
@@ -6833,10 +6835,7 @@ static void zone_sky(const C3D_Mtx *view)
 	C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
 	if (!sky_dome(view))
 		sky_extras(view);
-	set_pass(0);
 	g_comb = -1;
-	fog(1);
-	tint(g_light.world);
 }
 
 /* the live drops' meshes, a draw for each piece */
@@ -7063,8 +7062,6 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			draw_furniture(&view, tris);
 		if (!pass && !g_zone.in_mog_house)
 			draw_ships(&view, tris);
-		if (!pass)
-			zone_sky(&view);
 		if (pass) {
 			/* effects make their own light */
 			tint(NO_TINT);
@@ -7106,6 +7103,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			standins(&view);
 			g_comb = -1;
 		}
+		zone_sky(&view);
 	}
 	tint(NO_TINT);
 	fog(0);

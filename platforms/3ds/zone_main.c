@@ -9719,6 +9719,37 @@ static void load_npc_names(u16 zone);
 /* the pages' backdrop, behind them over the world */
 #define BACKDROP 0x18203CFFu
 
+/* the zone's name, in the top screen's picture */
+static void loading_picture(u16 zone)
+{
+	const char *name = map_zone_name(zone);
+
+	ui_fill(0, 0, UI_TOP_W, UI_H, BACKDROP);
+	if (name && strcmp(name, "?"))
+		ui_print((UI_TOP_W - ui_print_width(name)) / 2, 100, name,
+			 UI_GOLD);
+	ui_print_small((UI_TOP_W - ui_small_width("Loading...")) / 2, 124,
+		       "Loading...", UI_GREY);
+}
+
+/*
+ * Signed in, or trying again, with no zone read: what is drawn is the
+ * map the viewer started with, which is not where we are.
+ */
+static int entering(void)
+{
+	return g_pack_zone < 0 && (g_net || g_lost);
+}
+
+/* the zone the lobby says our character is in, 0 when it does not */
+static u16 lobby_zone(void)
+{
+	for (int i = 0; i < g_login.ncharacters; ++i)
+		if (g_login.characters[i].id == g_login.character)
+			return g_login.characters[i].zone;
+	return 0;
+}
+
 /*
  * The zone's name over the top screen while its pack loads. Drawing it
  * waits for the GPU to finish the last frame, which draws the old pack
@@ -9726,17 +9757,10 @@ static void load_npc_names(u16 zone);
  */
 static void loading_screen(u16 zone)
 {
-	const char *name = map_zone_name(zone);
-
 	if (g_ui && g_top) {
 		ui_screen(UI_TOP);
 		ui_clear();
-		ui_fill(0, 0, UI_TOP_W, UI_H, BACKDROP);
-		if (name && strcmp(name, "?"))
-			ui_print((UI_TOP_W - ui_print_width(name)) / 2, 100,
-				 name, UI_GOLD);
-		ui_print_small((UI_TOP_W - ui_small_width("Loading...")) / 2,
-			       124, "Loading...", UI_GREY);
+		loading_picture(zone);
 		ui_screen(UI_BOTTOM);
 	}
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
@@ -36319,10 +36343,13 @@ int main(void)
 			if (stereo)
 				ui_render_top(g_right);
 			g_comb = -1;
-		} else if (g_ui && g_lost) {
+		} else if (g_ui && (g_lost || entering())) {
 			ui_screen(UI_TOP);
 			ui_clear();
-			lost_window();
+			if (entering())
+				loading_picture(lobby_zone());
+			if (g_lost)
+				lost_window();
 			ui_screen(UI_BOTTOM);
 			ui_render_top(target);
 			if (stereo)

@@ -93,9 +93,15 @@ ZONE_FRAMES = 32
 # QUIET: an effect that starts late is whole, and its end is not taken for
 # the zone's by the next recording.
 QUIET, LONGER = 0.7, 6.0
-# A frame that took longer than SLOW_FRAME seconds held the effect up. With
-# more than HELD_UP seconds of that it is recorded once more.
-SLOW_FRAME, HELD_UP = 0.05, 0.3
+# A frame that took longer than SLOW_FRAME seconds held the effect up, and a
+# spell or a shot that starts more than ON_TIME after its action was sent is
+# late. With more than HELD_UP seconds of both it is recorded once more.
+SLOW_FRAME, ON_TIME, HELD_UP = 0.05, 1.0, 0.3
+# Around dusk and dawn the zone draws a soft glow that many spells share, and
+# the recorder would take theirs for the zone's. The game reads the clock only
+# as it signs in, so a window signs in again after DAYLIGHT seconds.
+MORNING = 8
+DAYLIGHT = 9 * ss.VANA_HOUR
 # A melee recording sometimes misses the swing or the hit's flash: the
 # largest of these tries is kept
 MELEE_TRIES = 3
@@ -339,6 +345,12 @@ class Follower:
         return sum(max(0.0, b - a - SLOW_FRAME)
                    for a, b in zip(times, times[1:]))
 
+    def late(self, sent):
+        """The seconds past ON_TIME until the first draw after sent."""
+        first = next((when for when, _, draws in self.frames
+                      if draws and when >= sent), sent)
+        return max(0.0, first - sent - ON_TIME)
+
     def cut(self, lands):
         """Ends the file AFTER seconds from the first draw after lands, for
         an effect that never goes quiet."""
@@ -366,6 +378,8 @@ class Window:
         self.srv = srv
         srv.sessions.clear()
         srv.by_char.clear()
+        srv.clock = ss.vana_offset(MORNING)
+        self.opened = time.time()
         self.kept = None  # the rank of the recording kept: see take()
         self.actions = 0  # weapon skills and abilities drawn
         env = {'FFXI_FXREC': self.live}
@@ -407,6 +421,11 @@ class Window:
 
     def alive(self):
         return self.client.poll() is None
+
+    def spent(self):
+        """Whether the next recording needs a new game."""
+        return self.actions >= GAME_ACTIONS or \
+            time.time() - self.opened > DAYLIGHT
 
     def place_target(self, ahead):
         """The monster ahead of the character: its place as the game
@@ -476,8 +495,8 @@ class Window:
 
     def keep(self, job, dst, two=False):
         """The best of a job's tries in dst: its size, 0 for none. Any but
-        a melee hit has a second one only when the PC was too busy for the
-        first."""
+        a melee hit has a second one only when the first was held up or
+        late."""
         self.kept = None
         if job.category == 1:
             return max(self.take(job, dst, two) for _ in range(MELEE_TRIES))
@@ -522,6 +541,7 @@ class Window:
         follow.wait(lambda: len(follow.frames) >= ZONE_FRAMES, LONGER)
         if before:
             before = time.time() - started
+        sent = time.time() - started
         if job.category == 4:
             s.cast(job.argument, job.animation, s.fx_target,
                    [s.fx_target + 1] if two else [])
@@ -544,6 +564,8 @@ class Window:
         size = os.path.getsize(rec)
         # the lower the better
         rank = -size if job.category == 1 else follow.held_up()
+        if job.category in (2, 4):
+            rank += follow.late(sent + cast)
         if self.kept is not None and rank >= self.kept:
             return size
         self.kept = rank
@@ -668,7 +690,7 @@ class Run:
                 job = self.next()
                 if job is None:
                     return
-                if window and window.actions >= GAME_ACTIONS:
+                if window and window.spent():
                     window.close()
                     window = None
                 window = window or self.window(k, srv)

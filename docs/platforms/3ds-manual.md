@@ -399,13 +399,23 @@ kept.
 | Display | Draw distance, how many characters are drawn, far detail, frame rate, map size |
 | Visuals | Character shading, shadows, lamp glows, area shading |
 | Names | Text size, and whose names show: always, only as your target, or never |
-| Controls | Swap L/R with ZL/ZR, invert the camera, battle camera, keyboard style |
+| Controls | Swap L/R with ZL/ZR, invert the camera, [camera zoom](#camera-zoom), battle camera, keyboard style |
 | Sound | Music and effects volume |
 | Log | Log style, and which chat goes to the main log |
 | Other | How long dialogue stays, what happens after logout, Wayfinder, a performance test |
 
 If the game feels slow, lower **Draw distance** and **Character distance**
 first, then turn off **Shadows** and **Lamp glows**.
+
+### Camera zoom
+
+Hold L and push the C-Stick up or down to zoom. **Camera zoom** on the
+Controls page chooses what that does:
+
+- **Distance**: the camera moves closer to your character or further away.
+- **Lens**: the view narrows or widens, as in the PC game. Your character
+  stays about the same size, and far things grow or shrink. It works in
+  first person too.
 
 ## Updating
 

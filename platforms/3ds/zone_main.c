@@ -948,7 +948,24 @@ static float motion_rate(u8 speed, u8 base)
 #define DOOR_WIDTH 1.2f
 #define DOOR_CLOSED 9
 static float g_follow = FOLLOW;
+/*
+ * Config's other zoom, the PC client's (FFXiMain 0x1001f76e): L and the
+ * C-stick change the lens instead, by its focal length, LENS_SPEED a
+ * second. The camera moves back as the lens narrows (0x100203c5), so our
+ * character keeps its size and the world behind it grows.
+ */
+#define LENS_NORMAL 350.0f
+#define LENS_WIDE 242.0f
+#define LENS_CLOSE 900.0f
+#define LENS_SPEED 360.0f
+static int g_zoom_lens;
+static float g_lens = LENS_NORMAL, g_lens_saved = LENS_NORMAL;
 static int g_zoomed; /* L was held to zoom, so its letting go is not autorun */
+
+static float follow(void)
+{
+	return g_zoom_lens ? FOLLOW * g_lens / LENS_NORMAL : g_follow;
+}
 
 static float ground(float x, float y, float z);
 static int lift_floor(float x, float y, float z, float *h);
@@ -1112,9 +1129,9 @@ static const float *place_of(u32 id)
 #define CUT_KEY 28
 #define CUT_KEY3 32
 /*
- * The field of view: the camera's own, and a cutscene's from its
- * focal length. The client takes half the screen's height as
- * LENS_HALF_HEIGHT (0x10015490).
+ * The field of view: the camera's own, and a cutscene's or the zoom
+ * lens's from its focal length. The client takes half the screen's
+ * height as LENS_HALF_HEIGHT (0x10015490).
  */
 #define FOV_DEGREES 55.0f
 #define LENS_HALF_HEIGHT 192.0f
@@ -1912,13 +1929,19 @@ static void walk(float dt)
 		return;
 	}
 	gear_hide(g_zone.login->character, g_first);
+	if (g_zoom_lens)
+		g_fov = lens_fov(g_lens);
 	circlePosition cp, cs;
 	float f[3], look = 1.6f * dt;
 
 	hidCircleRead(&cp);
 	cstick_read(&cs);
 	if (keys_held() & KEY_L) {
-		if (abs(cs.dy) > 15) {
+		if (abs(cs.dy) > 15 && g_zoom_lens) {
+			g_lens += LENS_SPEED * dt * cs.dy / 150.0f;
+			g_lens = fmaxf(LENS_WIDE, fminf(LENS_CLOSE, g_lens));
+			g_zoomed = 1;
+		} else if (abs(cs.dy) > 15) {
 			g_follow -= 6.0f * dt * cs.dy / 150.0f;
 			g_follow = fmaxf(NEAREST, fminf(FARTHEST, g_follow));
 			g_zoomed = 1;
@@ -1937,9 +1960,9 @@ static void walk(float dt)
 		 */
 		forward(f);
 		if (g_pitch > was) {
-			float y = g_me[1] - g_follow * f[1] + CHEST * g_up;
-			float h = ground(g_me[0] - g_follow * f[0], g_me[1],
-					 g_me[2] - g_follow * f[2]);
+			float y = g_me[1] - follow() * f[1] + CHEST * g_up;
+			float h = ground(g_me[0] - follow() * f[0], g_me[1],
+					 g_me[2] - follow() * f[2]);
 
 			if ((y - h) * g_up < CLEAR)
 				g_pitch = was;
@@ -2063,7 +2086,7 @@ static void walk(float dt)
 	/* the camera behind, looking at the character's chest */
 	forward(f);
 	for (int i = 0; i < 3; ++i)
-		g_pos[i] = g_me[i] - (g_follow + g_pull) * f[i];
+		g_pos[i] = g_me[i] - (follow() + g_pull) * f[i];
 	g_pos[1] += CHEST * g_up;
 	/* in front of what stands between it and us */
 	{
@@ -2072,8 +2095,8 @@ static void walk(float dt)
 					ray(chest, g_pos);
 
 		if (k < 1.0f) {
-			k = fmaxf(0.1f, k * (g_follow + g_pull) - CLEAR) /
-			    (g_follow + g_pull);
+			k = fmaxf(0.1f, k * (follow() + g_pull) - CLEAR) /
+			    (follow() + g_pull);
 			for (int i = 0; i < 3; ++i)
 				g_pos[i] = chest[i] + (g_pos[i] - chest[i]) * k;
 		}
@@ -7243,7 +7266,7 @@ static void names(const C3D_Mtx *view)
 {
 	C3D_Mtx proj, vp;
 
-	Mtx_Persp(&proj, C3D_AngleFromDegrees(55.0f), C3D_AspectRatioTop, 0.5f,
+	Mtx_Persp(&proj, C3D_AngleFromDegrees(g_fov), C3D_AspectRatioTop, 0.5f,
 		  g_far, true);
 	Mtx_Multiply(&vp, &proj, view);
 	fence_dots(&vp);
@@ -9344,7 +9367,7 @@ static void camera_at(const float *at)
 	g_pitch = -0.3f;
 	forward(f);
 	for (int i = 0; i < 3; ++i)
-		g_pos[i] = at[i] - g_follow * f[i];
+		g_pos[i] = at[i] - follow() * f[i];
 	g_pos[1] += CHEST * g_up;
 }
 
@@ -14730,6 +14753,7 @@ enum {
 	CFG_SWAP_LR,
 	CFG_INVERT_X,
 	CFG_INVERT_Y,
+	CFG_ZOOM,
 	CFG_NPC_TEXT,
 	CFG_PLAYER_TEXT,
 	CFG_AFTER_LOGOUT,
@@ -14763,6 +14787,7 @@ static const char *const cfg_label[CONFIGS] = {
 	"Swap L/R and ZL/ZR",
 	"Invert camera X",
 	"Invert camera Y",
+	"Camera zoom",
 	"NPC text moves on",
 	"Player text moves on",
 	"After logout",
@@ -14805,7 +14830,8 @@ static const u8 sec_names[] = { CFG_NAME_SIZE,
 				CFG_NAMES + NAMES_NPCS,
 				CFG_NAMES + NAMES_MONSTERS,
 				CFG_NAMES + NAMES_OURS };
-static const u8 sec_controls[] = { CFG_SWAP_LR, CFG_INVERT_X, CFG_INVERT_Y,
+static const u8 sec_controls[] = { CFG_SWAP_LR,  CFG_INVERT_X,
+				   CFG_INVERT_Y, CFG_ZOOM,
 				   CFG_BATTLE_CAM, CFG_KEYBOARD };
 static const u8 sec_sound[] = { CFG_MUSIC, CFG_EFFECTS };
 static const u8 sec_other[] = { CFG_NPC_TEXT, CFG_PLAYER_TEXT, CFG_AFTER_LOGOUT,
@@ -14900,6 +14926,8 @@ static void config_save(void)
 		g_unity_chat);
 	fprintf(f, "swap_shoulders=%d\ninvert_x=%d\ninvert_y=%d\n", g_swap_lr,
 		g_invert_x, g_invert_y);
+	fprintf(f, "camera_zoom=%d\nlens=%d\n", g_zoom_lens, (int)g_lens);
+	g_lens_saved = g_lens;
 	fprintf(f, "name_size=%d\nchar_shading=%d\nshadows=%d\n", g_name_size,
 		g_char_shade, g_shadows);
 	fprintf(f, "lamp_glows=%d\narea_shading=%d\n", g_lamp_glows,
@@ -14983,6 +15011,11 @@ static void config_load(void)
 				g_gmap_close = !!v;
 			else if (!strcmp(line, "keyboard"))
 				g_kb_full = !!v;
+			else if (!strcmp(line, "camera_zoom"))
+				g_zoom_lens = !!v;
+			else if (!strcmp(line, "lens"))
+				g_lens = g_lens_saved = fmaxf(
+					LENS_WIDE, fminf(LENS_CLOSE, (float)v));
 			else if (!strcmp(line, "battle_camera"))
 				g_battle_cam =
 					v >= BATTLE_OFF && v <= BATTLE_GAME ?
@@ -15087,6 +15120,10 @@ static void config_row(int k, struct row *r)
 	case CFG_MAP_CLOSE:
 		snprintf(r->right, sizeof(r->right), "%s",
 			 g_gmap_close ? "Close" : "Whole");
+		break;
+	case CFG_ZOOM:
+		snprintf(r->right, sizeof(r->right), "%s",
+			 g_zoom_lens ? "Lens" : "Distance");
 		break;
 	case CFG_BATTLE_CAM:
 		snprintf(r->right, sizeof(r->right), "%s",
@@ -15282,6 +15319,9 @@ static void config_pad(u32 down)
 	case CFG_MAP_CLOSE:
 		g_gmap_close = !g_gmap_close;
 		g_gmap_zoom = -1;
+		break;
+	case CFG_ZOOM:
+		g_zoom_lens = !g_zoom_lens;
 		break;
 	case CFG_BATTLE_CAM:
 		g_battle_cam = (g_battle_cam + 1) % (BATTLE_GAME + 1);
@@ -29644,6 +29684,8 @@ static void pad(u32 down)
 	if (keys_up() & KEY_L) {
 		if (!g_zoomed)
 			g_autorun = !g_autorun;
+		else if (g_lens != g_lens_saved)
+			config_save();
 		g_zoomed = 0;
 	}
 	/* SELECT: Main, Map and Chat in turn */

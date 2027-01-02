@@ -1112,12 +1112,19 @@ static const float *place_of(u32 id)
 #define CUT_KEY 28
 #define CUT_KEY3 32
 /*
- * The field of view: the camera's own, and a cutscene's from its focal
- * length, in pixels of a screen 480 high
+ * The field of view: the camera's own, and a cutscene's from its
+ * focal length. The client takes half the screen's height as
+ * LENS_HALF_HEIGHT (0x10015490).
  */
 #define FOV_DEGREES 55.0f
-#define CUT_HALF_HEIGHT 240.0f
+#define LENS_HALF_HEIGHT 192.0f
 static float g_fov = FOV_DEGREES;
+
+static float lens_fov(float focal)
+{
+	return 2.0f * atanf(LENS_HALF_HEIGHT / focal) * 180.0f / 3.14159265f;
+}
+
 #define CUT_FADE 8 /* bytes: start, ticks (16 bits each), colour */
 #define CUT_SOUND 8 /* bytes: start, 0 (16 bits each), the sound (32) */
 static u8 *g_cut;
@@ -1418,9 +1425,7 @@ static int cut_camera(float dt)
 					(f1 - f0) * fmaxf(0.0f, fminf(1.0f, w));
 
 				if (focal > 1.0f)
-					g_fov = 2.0f *
-						atanf(CUT_HALF_HEIGHT / focal) *
-						180.0f / 3.14159265f;
+					g_fov = lens_fov(focal);
 			}
 		}
 		memcpy(g_pos, eye, sizeof(eye));
@@ -5482,7 +5487,8 @@ static void sky_sprite(const float at[3], float size, C3D_Tex *tex, float u0,
  * Clouds, then the sun's glow (light added) and the moon. The sun rises
  * in the east at 6:00, is highest at noon a little to the south, and
  * sets at 18:00; the moon is across the sky from it, its phase by the
- * Vana'diel day (an 84-day cycle of 12 phases, the first new).
+ * Vana'diel day (an 84-day cycle of 12 phases, the first new: FFXiMain
+ * 0x10103cb0).
  */
 /*
  * The hour's light (sky_lighting()): the world's tint and the characters' in
@@ -5728,8 +5734,7 @@ static void sky_extras(const C3D_Mtx *view)
 	double seconds;
 	float sun = (hour - 6.0f) / 12.0f * 3.14159265f;
 	double day = vana_now() / VANA_DAY_SECONDS;
-	int phase =
-		(int)fmod(day + 26.0, MOON_CYCLE_DAYS) * 12 / MOON_CYCLE_DAYS;
+	int phase = (int)fmod(day, MOON_CYCLE_DAYS) * 12 / MOON_CYCLE_DAYS;
 
 	if (!g_zone.vana_ms || !sky_geometry())
 		return;

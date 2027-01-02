@@ -1653,9 +1653,10 @@ drawn over the world, under the HUD's windows, as a black or white veil
 by the channels' mean. When an event ends with the picture faded, it
 comes back over half a second.
 
-A camera key's fourth float is its focal length, in pixels of a screen
-480 high: the shot's field of view is 2 atan(240 / it), about 39
-degrees for Port Bastok's event 242 against the viewer's own 55.
+A camera key's fourth float is its focal length. The client takes half
+the screen's height as 192 (FFXiMain 0x10015490), so the shot's field of
+view is 2 atan(192 / it): 57.5 degrees at the usual 350, against the
+viewer's own 55.
 `XC3T0003` keeps it, and the viewer narrows the view to it while the
 path plays.
 

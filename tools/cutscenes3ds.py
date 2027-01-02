@@ -31,7 +31,7 @@ sounds too, from when it starts.
 
 A camera path: how many keys at +0x10, then 0x30 bytes a key from +0x20:
 where the camera is (3 floats), its focal length (in pixels of a screen
-480 high: the field of view is 2 atan(240 / it)), where it looks (3
+384 high: the field of view is 2 atan(192 / it)), where it looks (3
 floats), one not used, and when the key is, from 0 at the path's start
 to 1 at its end.
 

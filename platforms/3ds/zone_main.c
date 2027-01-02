@@ -5311,8 +5311,8 @@ static void sky(C3D_RenderTarget *target)
  * cloud layers, each a flat grid over the camera that fades to nothing at
  * its edge, its texture drifting; the sun's glow and the moon (its phase
  * a cell of the atlas) facing the camera where they stand in the sky.
- * All of it is drawn small, inside the draw distance, before the zone and
- * without depth, so the zone covers it: following the camera, it looks
+ * All of it is drawn small, inside the draw distance, where the zone left
+ * the screen bare (zone_sky): following the camera, it looks
  * as far away as the game's.
  */
 enum { SKY_CLOUDS, SKY_HIGH, SKY_MOON, SKY_SUN, SKY_TEXTURES };
@@ -5767,7 +5767,6 @@ static void sky_extras(const C3D_Mtx *view)
 	if (!g_zone.vana_ms || !sky_geometry())
 		return;
 	sky_light(sky_brightness(hour));
-	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
 	C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA,
 		       GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
 		       GPU_ONE_MINUS_SRC_ALPHA);
@@ -6768,7 +6767,6 @@ static int sky_dome(const C3D_Mtx *view)
 	v.weather = sky_at(v.hour, weather_folder(), c, h) ? weather_folder() :
 							     "fine";
 	n = dome_draws(&v, draw);
-	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
 	for (u32 i = 0; i < n; ++i) {
 		const struct dome_draw *d = &draw[i];
 
@@ -6794,6 +6792,27 @@ static int sky_dome(const C3D_Mtx *view)
 	}
 	tint(NO_TINT);
 	return 1;
+}
+
+/*
+ * The sky, after the zone's opaque pass. Its layers each fill much of the
+ * screen, so what the zone covers is left out: all of it is at the depth
+ * the screen is cleared to, and passes only where nothing is drawn.
+ */
+static void zone_sky(const C3D_Mtx *view)
+{
+	if (perf_test() == PERF_NO_SKY)
+		return;
+	fog(0);
+	g_comb = -1;
+	C3D_DepthMap(true, 0.0f, 0.0f);
+	C3D_DepthTest(true, GPU_GEQUAL, GPU_WRITE_COLOR);
+	if (!sky_dome(view))
+		sky_extras(view);
+	set_pass(0);
+	g_comb = -1;
+	fog(1);
+	tint(g_light.world);
 }
 
 /* the live drops' meshes, a draw for each piece */
@@ -6968,8 +6987,6 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 	/* the PC lights this scene by its glows, which the sky file lacks */
 	if (g_lit && g_event_area == 541)
 		g_light.world = 0x38344C;
-	if (perf_test() != PERF_NO_SKY && !sky_dome(&view))
-		sky_extras(&view);
 	g_comb = -1;
 
 	*cells = 0;
@@ -7022,6 +7039,8 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			draw_furniture(&view, tris);
 		if (!pass && !g_zone.in_mog_house)
 			draw_ships(&view, tris);
+		if (!pass)
+			zone_sky(&view);
 		if (pass) {
 			/* effects make their own light */
 			tint(NO_TINT);

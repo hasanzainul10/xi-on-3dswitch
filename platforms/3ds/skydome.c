@@ -32,6 +32,7 @@
 enum { ON_CAMERA, ON_SUN, ON_MOON };
 /* along the axes it hangs in, facing the camera, or its x axis at it */
 enum { AXES, FACES, AIMS };
+enum { ADDED, BLENDED, DARKENING };
 enum { C_ALPHA, C_FADES, C_RED, C_GREEN, C_BLUE, CURVES };
 
 struct curve {
@@ -425,7 +426,8 @@ u32 dome_draws(const struct dome_view *v, struct dome_draw out[DOME_DRAWS])
 		if (share <= 0.0f || g->flare)
 			continue;
 		colour_of(g, v, share, d->rgba);
-		if (!d->rgba[3])
+		if (!d->rgba[3] || (g->blend == ADDED && !d->rgba[0] &&
+				    !d->rgba[1] && !d->rgba[2]))
 			continue;
 		place(g, v, &d->mv);
 		for (int c = 0; c < 2; ++c)

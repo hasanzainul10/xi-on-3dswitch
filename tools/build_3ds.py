@@ -277,6 +277,7 @@ def zone(pack=None, chars=None, char=None, offline=False):
                             ('platforms/3ds/charcopy.c', flags),
                             ('platforms/3ds/collide.c', flags),
                             ('platforms/3ds/sky.c', flags),
+                            ('platforms/3ds/skydome.c', flags),
                             ('platforms/3ds/audio.c', flags),
                             ('platforms/3ds/ui.c', flags),
                             ('platforms/3ds/tags.c', flags),

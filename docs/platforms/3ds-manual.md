@@ -417,6 +417,16 @@ Controls page chooses what that does:
   stays about the same size, and far things grow or shrink. It works in
   first person too.
 
+### The sky
+
+The sky is the game's own: stars at night, drifting clouds, and a moon that
+shows its phase and the colour of the day. Press **R3** for first person and
+push the C-Stick up to look at it.
+
+It needs files that the builder makes from your game. If you updated from
+the app and see no stars on a clear night, [run the builder
+again](#from-the-pc).
+
 ## Updating
 
 ### From the app

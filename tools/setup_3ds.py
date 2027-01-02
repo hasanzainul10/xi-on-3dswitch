@@ -193,6 +193,7 @@ CONVERTERS = [
     ('effects3ds', 'dust.bin', 'zone effects'),
     ('sky3ds', 'zones/*.sky', 'skies'),
     ('weather3ds', 'zones/*.wx', 'rain'),
+    ('skydome3ds', 'zones/*.dome', 'stars, moon and clouds'),
     ('glows3ds', 'zones/*.glow', 'lamps and fires'),
     ('sounds3ds', 'monster_sounds.bin', 'monster sounds'),
     ('audio3ds', 'music/*', 'music and sound effects'),

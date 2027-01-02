@@ -182,7 +182,7 @@ BLENDS = {0x48: 0, 0x49: 0, 0x68: 0, 0x03: 1, 0x44: 1, 0x64: 1, 0x46: 2,
 CURVE = 8
 NONE = 255
 COMMON, SHARED = 0, 'effe'
-FRAME = 6 * 24 + 4
+QUAD_SIZE = 6 * 24
 # the second unscrambling's key table, from the first
 SWAP_KEYS = 0x328
 # the textures of what the sky draws itself (by their names' starts)
@@ -349,18 +349,40 @@ def corners(b, at):
     return (lo[0], lo[1], lo[4], lo[5], hi[0], hi[1], hi[4], hi[5])
 
 
+def quad_frames(b):
+    """Where the vertices of each of a quad's frames start, or [] when the
+    chunk is cut short. A frame has a header of 4 bytes (how many quads,
+    in its third), 16 bytes longer when byte 4 is set. Empty frames are
+    left out."""
+    found, at = [], 0x18
+    more = 16 if len(b) > 4 and b[4] else 0
+    for _ in range(max(1, struct.unpack_from('<H', b, 2)[0])):
+        if at + 4 > len(b):
+            return []
+        quads = b[at + 2]
+        if quads:
+            found.append(at + 4 + more)
+        at += 4 + more + QUAD_SIZE * quads
+        if at > len(b):
+            return []
+    return found
+
+
 def quad(b):
     """A quad's texture name, its first frame's corners and its frames
     as a grid: (name, corners, (frames, columns, width, height)), or
     None. Frames not in a grid are left out."""
-    if len(b) < 0x1C + 6 * 24:
+    if len(b) < 0x1C + QUAD_SIZE:
+        return None
+    starts = quad_frames(b)
+    if not starts:
         return None
     name = b[16:24].decode('latin-1').strip().lower()
-    first = corners(b, 0x1C)
-    frames = struct.unpack_from('<H', b, 2)[0]
-    if frames < 2 or len(b) < 0x1C + FRAME * frames - 4:
+    first = corners(b, starts[0])
+    frames = len(starts)
+    if frames < 2:
         return name, first, (1, 1, 0.0, 0.0)
-    cells = [corners(b, 0x1C + FRAME * k)[2:4] for k in range(frames)]
+    cells = [corners(b, at)[2:4] for at in starts]
     cols = next((k for k in range(1, frames) if cells[k][1] != cells[0][1]),
                 frames)
     w = cells[1][0] - cells[0][0]
@@ -390,13 +412,12 @@ def unscramble(block, keys):
     return bytes(b)
 
 
-def mesh(b, keys):
-    """A mesh's pieces, each (texture, its vertices, triangles), or a
-    quad as quad() gives it, or None."""
+def mesh_pieces(b, keys):
+    """A mesh's pieces, each (texture, its vertices, triangles)."""
     try:
         parts = furniture3ds.pieces(unscramble(b, keys))
     except struct.error:
-        return None
+        return []
     out = []
     for name, _, verts, strip in parts:
         texture = name[8:16].strip().lower()
@@ -408,6 +429,12 @@ def mesh(b, keys):
             tris.append((a, c, d) if i % 2 == 0 else (c, a, d))
         if tris:
             out.append((texture, verts, tris))
+    return out
+
+
+def mesh(b, keys):
+    """mesh_pieces(), or a quad as quad() gives it, or None."""
+    out = mesh_pieces(b, keys)
     if len(out) == 1 and out[0][0] and len(out[0][1]) == 4 and not any(
             v[2] for v in out[0][1]):
         verts = out[0][1]

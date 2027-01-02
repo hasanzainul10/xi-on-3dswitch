@@ -1219,6 +1219,26 @@ day. They share a pool of 320 particles, thinned while the frame is
 short of time. The zones' own cloud domes and sky walls (generators
 that live as long as the weather) are left to the sky.
 
+Those generators are the sky: stars, clouds, the sun's glow, the moon
+and its halo. tools/skydome3ds.py writes them to zones/<zone>.dome, for
+the 160 zones that have any, and says which commands it reads and where
+they are in FFXiMain. platforms/3ds/skydome.c draws them behind the
+zone.
+
+- The sun and the moon go round the camera once a day, across from each
+  other: the sun rises in the east at 6:00 and is overhead at noon.
+- The moon's picture is its phase, `(day % 84) / 7`, where 0 is new. Its
+  colour is the weekday's times the phase's.
+- Each piece is drawn nearer and smaller by the same amount, so that it
+  fits in the draw distance. That changes it on no pixel.
+- A new weather's sky fades in over 2 seconds.
+- A file takes 0.1 to 1.3 MB of linear memory. A zone without one, or
+  without the room, gets the older sky: two flat cloud layers, a sun and
+  a moon, no stars.
+
+The sun's lens flare is in the file and is not drawn. How the client
+draws one is not read yet, and it has to fade behind walls and trees.
+
 The zone's water is drawn by the same generators, from its effects'
 folders (inside "effe": rivers, ponds, waterfalls, fountains, the
 sea's waves), always and whatever the weather, while the camera is

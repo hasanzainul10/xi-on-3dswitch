@@ -50,6 +50,7 @@
 #include "audio.h"
 #include "shadows.h"
 #include "sky.h"
+#include "skydome.h"
 #include "chronicle.h"
 #include "progress.h"
 #include "event.h"
@@ -1959,7 +1960,7 @@ static void walk(float dt)
 		 * there. Looking down lifts it, so that is always let.
 		 */
 		forward(f);
-		if (g_pitch > was) {
+		if (g_pitch > was && !g_first) {
 			float y = g_me[1] - follow() * f[1] + CHEST * g_up;
 			float h = ground(g_me[0] - follow() * f[0], g_me[1],
 					 g_me[2] - follow() * f[2]);
@@ -6735,6 +6736,62 @@ static void wx_stage(const u8 *rgba)
 				   (u32)rgba[2] << 16 | (u32)rgba[3] << 24);
 }
 
+/*
+ * The zone's own sky, in sky_extras()'s place: 0 when it has none. A
+ * weather the zone has no sky for shows the fine one, as sky_now() does.
+ */
+#define DOME_NEAR 0.9f /* its farthest corner, as a share of g_far */
+
+static int sky_dome(const C3D_Mtx *view)
+{
+	static struct dome_draw draw[DOME_DRAWS];
+	unsigned int c[SKY_COLOURS];
+	float h[SKY_COLOURS];
+	struct dome_view v = {
+		.view = view,
+		.up = g_up,
+		.eye = { g_pos[0], g_pos[1], g_pos[2] },
+		.far = g_far * DOME_NEAR,
+		.hour = vana_hour(),
+		.day = vana_now() / VANA_DAY_SECONDS,
+		.seconds = osGetTime() / 1000.0,
+		.dt = g_dt,
+	};
+	u32 n, tris = 0;
+
+	if (!g_zone.vana_ms || !dome_have())
+		return 0;
+	v.weather = sky_at(v.hour, weather_folder(), c, h) ? weather_folder() :
+							     "fine";
+	n = dome_draws(&v, draw);
+	C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+	for (u32 i = 0; i < n; ++i) {
+		const struct dome_draw *d = &draw[i];
+
+		wx_blend(d->blend);
+		wx_stage(d->rgba);
+		for (u32 k = 0; k < d->npieces; ++k) {
+			const struct dome_piece *p = &d->piece[k];
+			struct pack_batch b = {
+				.flags = B_VALPHA | B_ALPHA2X,
+				.verts = p->verts,
+				.indices = p->indices,
+				.voff = p->voff,
+				.ioff = p->ioff,
+				.org = { p->org[0], p->org[1], p->org[2] },
+				.scale = p->scale,
+				.uvs = { p->uvs[0], p->uvs[1] },
+				.uvo = { p->uvo[0] + d->shift[0],
+					 p->uvo[1] + d->shift[1] },
+			};
+
+			draw_with(&b, dome_geometry(), &d->mv, p->tex, &tris);
+		}
+	}
+	tint(NO_TINT);
+	return 1;
+}
+
 /* the live drops' meshes, a draw for each piece */
 static void wx_draw_meshes(struct wx_set *w, const C3D_Mtx *view,
 			   u32 *tris)
@@ -6907,7 +6964,8 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 	/* the PC lights this scene by its glows, which the sky file lacks */
 	if (g_lit && g_event_area == 541)
 		g_light.world = 0x38344C;
-	sky_extras(&view);
+	if (!sky_dome(&view))
+		sky_extras(&view);
 	g_comb = -1;
 
 	*cells = 0;
@@ -9772,6 +9830,8 @@ static void zone_pack(u16 zone, u16 room)
  */
 static void scenery(u16 zone, const char *path, int ground)
 {
+	char dome[64];
+
 	/*
 	 * the GPU done with the last frame, which draws the old pack and the
 	 * old zone's characters: theirs are made again as they come
@@ -9796,6 +9856,11 @@ static void scenery(u16 zone, const char *path, int ground)
 		log_line("zone %u: %s, %lu KB heap free\n", zone,
 			 sky_zone(zone) ? "sky" : "no sky", heap_free_kb());
 		sky_images_zone(zone);
+		data_path(dome, sizeof(dome), "zones/%u.dome", zone);
+		if (dome_load(dome, GEO_RESERVE, fx_bury))
+			log_line("zone %u: its own sky, %lu KB linear free\n",
+				 zone,
+				 (unsigned long)(linearSpaceFree() / 1024));
 		if (load_flocks(zone))
 			log_line("zone %u: %lu flocks\n", zone,
 				 (unsigned long)g_nflocks);

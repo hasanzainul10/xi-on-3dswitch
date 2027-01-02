@@ -15,6 +15,7 @@
 #include "perf.h"
 #include "page.h"
 
+#include <math.h>
 #include <string.h>
 
 static const char *const g_names[PERF_TESTS] = {
@@ -24,6 +25,7 @@ static const char *const g_names[PERF_TESTS] = {
 	[PERF_QUARTER] = "quarter pixels",
 	[PERF_NO_CHARS] = "no characters",
 	[PERF_NO_SKY] = "no sky",
+	[PERF_NO_WEATHER] = "no weather",
 };
 
 /* the GPU late by default: GPU early is suspected of freezing the system */
@@ -34,9 +36,10 @@ static u32 g_batches;
 static u64 g_start, g_ended;
 /* the GPU from its start to its drain, and from the frame's end */
 static u64 g_span, g_after;
-/* the last frame's: its work before drawing, its draw, the GPU after */
-static u64 g_pre, g_begun, g_tail;
-static float g_need;
+/* the last frame's work before drawing, and when its draw began */
+static u64 g_pre, g_begun;
+static float g_need, g_gpu_need;
+#define GPU_FRAMES 4 /* g_gpu_need is smoothed over these */
 
 enum perf_test perf_test(void)
 {
@@ -62,13 +65,12 @@ void perf_begin(void)
 	/*
 	 * C3D_FrameBegin waits for the last frame's queue to drain and for
 	 * the frame rate's pace, so when it returns is a bound on the GPU's
-	 * time, logged as such. It is no measure of the GPU's tail: the
-	 * frame budget (perf_need_ms()) leaves it out. A callback of our own
-	 * on citro3d's queue crashed the HOME Menu.
+	 * time, logged as such. The frame budget takes citro3d's own time
+	 * for the GPU instead (gpu_needed()). A callback of our own on
+	 * citro3d's queue crashed the HOME Menu.
 	 */
 	C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
 	drained = svcGetSystemTick();
-	g_tail = 0;
 	if (g_start && drained > g_start) {
 		g_span += drained - g_start;
 		if (drained > g_ended)
@@ -76,6 +78,19 @@ void perf_begin(void)
 	}
 	g_start = 0;
 	g_begun = svcGetSystemTick();
+}
+
+/*
+ * citro3d's time is of the last frame the GPU finished, the one before
+ * this. What the GPU did of it before C3D_FrameEnd is in the draw.
+ */
+static void gpu_needed(void)
+{
+	float ms = 1000.0f / SYSCLOCK_ARM11;
+	float tail = C3D_GetDrawingTime() - (g_ended - g_start) * ms;
+	float need = (g_ended - g_begun) * ms + fmaxf(0.0f, tail);
+
+	g_gpu_need += (need - g_gpu_need) / GPU_FRAMES;
 }
 
 void perf_end(void)
@@ -87,17 +102,18 @@ void perf_end(void)
 	if (!g_start)
 		g_start = g_ended;
 	g_part[PERF_END] += g_ended - t;
-	/*
-	 * The next frame starts drawing once both the work before it and
-	 * the GPU's tail of this one are done.
-	 */
-	g_need = (g_ended - g_begun + (g_tail > g_pre ? g_tail : g_pre)) *
-		 1000.0f / SYSCLOCK_ARM11;
+	g_need = (g_ended - g_begun + g_pre) * 1000.0f / SYSCLOCK_ARM11;
+	gpu_needed();
 }
 
 float perf_need_ms(void)
 {
 	return g_need;
+}
+
+float perf_gpu_need_ms(void)
+{
+	return g_gpu_need;
 }
 
 void perf_split(void)

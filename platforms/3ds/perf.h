@@ -23,6 +23,8 @@ enum perf_test {
 	PERF_NO_CHARS,
 	/* the sky's colour alone: no clouds, stars, sun or moon */
 	PERF_NO_SKY,
+	/* no weather's particles, and no water the zone's generators make */
+	PERF_NO_WEATHER,
 	PERF_TESTS
 };
 
@@ -48,11 +50,12 @@ enum perf_test perf_step(int dir);
 void perf_begin(void);
 void perf_end(void);
 /*
- * The milliseconds the last frame needed between the starts of two
- * draws: its draw, then its work before drawing or the GPU's tail,
- * whichever is longer. Past 33.3, the frame missed its vblank.
+ * The milliseconds the CPU needed for the last frame, and those from the
+ * start of its draw to the GPU's end, smoothed over a few frames. Past
+ * 33.3 of either, the frame missed its vblank.
  */
 float perf_need_ms(void);
+float perf_gpu_need_ms(void);
 /* hands the frame's commands so far to the GPU */
 void perf_split(void);
 /* after C3D_FrameDrawOn(target) for the world */

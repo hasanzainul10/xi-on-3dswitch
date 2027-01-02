@@ -4975,8 +4975,11 @@ static int eyes(C3D_Mtx *left, C3D_Mtx *right)
 /*
  * The GPU draws about 6000 of the zone's triangles a millisecond. Past
  * TRI_BUDGET a frame, or when a frame needs more than FRAME_LATE ms
- * (perf_need_ms()) and so would miss 30 a second, the far models'
- * distance and the draw distance shrink by g_scale. The characters'
+ * and so would miss 30 a second, the far models' distance and the draw
+ * distance shrink by g_scale. For a late GPU (perf_gpu_need_ms()) they
+ * shrink more slowly, as its time comes a few frames after, and not
+ * past GPU_SCALE_MIN: what fills the screen near us costs as much
+ * however short the distance. The characters'
  * distance (g_char_far) shrinks with it, to CHAR_SCALE_MIN, and never
  * below GEAR_ALWAYS. All grow back slowly, once every frame for
  * SCALE_CALM_MS has had room: growing as soon as there was room made the
@@ -4987,11 +4990,12 @@ static int eyes(C3D_Mtx *left, C3D_Mtx *right)
 #define FRAME_LATE 32.0f
 #define FRAME_ROOM 28.0f
 #define SCALE_MIN 0.3f
+#define GPU_SCALE_MIN 0.6f
 #define CHAR_SCALE_MIN 0.6f
 #define SCALE_CALM_MS 2000
 static float g_scale = 1.0f;
 
-static void fit_budget(u32 tris, float need)
+static void fit_budget(u32 tris, float need, float gpu)
 {
 	static u64 calm_from;
 	u64 now = osGetTime();
@@ -4999,7 +5003,12 @@ static void fit_budget(u32 tris, float need)
 	if (tris > TRI_BUDGET || need > FRAME_LATE) {
 		g_scale = fmaxf(SCALE_MIN, g_scale * 0.93f);
 		calm_from = now;
-	} else if (tris >= TRI_BUDGET * 4 / 5 || need >= FRAME_ROOM) {
+	} else if (gpu > FRAME_LATE) {
+		if (g_scale > GPU_SCALE_MIN)
+			g_scale = fmaxf(GPU_SCALE_MIN, g_scale * 0.98f);
+		calm_from = now;
+	} else if (tris >= TRI_BUDGET * 4 / 5 || need >= FRAME_ROOM ||
+		   gpu >= FRAME_ROOM) {
 		calm_from = now;
 	} else if (now - calm_from >= SCALE_CALM_MS) {
 		g_scale = fminf(1.0f, g_scale * 1.01f);
@@ -7050,7 +7059,8 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			draw_scene_fx(&view, tris, 0);
 			draw_scene_fx(&view, tris, 1);
 			draw_rfx(&view, tris);
-			wx_draw(&g_weather, &view, tris);
+			if (perf_test() != PERF_NO_WEATHER)
+				wx_draw(&g_weather, &view, tris);
 			draw_glows(&view, tris);
 		}
 		/*
@@ -36317,7 +36327,7 @@ int main(void)
 			ui_render();
 			g_comb = -1;
 		}
-		fit_budget(tris + g_ctris, perf_need_ms());
+		fit_budget(tris + g_ctris, perf_need_ms(), perf_gpu_need_ms());
 		uncap_cells();
 		perf_count(batches);
 		u64 t3 = svcGetSystemTick();
@@ -36367,6 +36377,12 @@ int main(void)
 				(unsigned long)(g_geo_bytes >> 10),
 				(unsigned long)(linearSpaceFree() >> 10),
 				heap_free_kb());
+			log_line("  at %.0f %.0f %.0f, ", g_pos[0], g_pos[1],
+				 g_pos[2]);
+			log_line("yaw %.1f pitch %.1f, %.4s at %.1f, 3D %s, ",
+				 g_yaw, g_pitch, weather_folder(), vana_hour(),
+				 stereo ? "on" : "off");
+			log_line("GPU needs %.1f ms\n", perf_gpu_need_ms());
 			log_line("  draw: world %.1f (%lu draws), ",
 				 dpart[0] * 1000.0f / SYSCLOCK_ARM11 / frames,
 				 (unsigned long)g_cdraws);

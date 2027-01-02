@@ -351,6 +351,7 @@ struct cell_geo {
 	u32 state; /* shared with the reader: state_of(), set_state() */
 	u32 used; /* the frame it was last drawn in */
 	float d; /* how far from the camera, this frame */
+	int shown; /* its solid batches are drawn, for the eye at work */
 	u8 far; /* drawn with its far models (render()) */
 };
 
@@ -5329,9 +5330,8 @@ static void sky(C3D_RenderTarget *target)
  * cloud layers, each a flat grid over the camera that fades to nothing at
  * its edge, its texture drifting; the sun's glow and the moon (its phase
  * a cell of the atlas) facing the camera where they stand in the sky.
- * All of it is drawn small, inside the draw distance, where the zone left
- * the screen bare (zone_sky): following the camera, it looks
- * as far away as the game's.
+ * All of it is drawn small, inside the draw distance, before the zone
+ * (zone_sky): following the camera, it looks as far away as the game's.
  */
 enum { SKY_CLOUDS, SKY_HIGH, SKY_MOON, SKY_SUN, SKY_TEXTURES };
 #define SKY_GRID 8
@@ -6819,11 +6819,11 @@ static int sky_dome(const C3D_Mtx *view)
 }
 
 /*
- * The sky, after the zone's opaque pass and the characters. Its layers
- * each fill much of the screen, so what those cover is left out: all of it
- * is at the depth the screen is cleared to, and passes only where nothing
- * is drawn. Drawn between the zone and the characters, it made a console
- * draw the blended ground over them. Azahar does not show that.
+ * The sky, before the zone, at the depth the screen is cleared to. Drawn
+ * after the zone it fills less of the screen, but on a console it flickers
+ * to white, and the blended ground can cover the characters. With 3D on it
+ * also needs render()'s splits around it. Azahar shows none of this, and
+ * the cause is not known.
  */
 static void zone_sky(const C3D_Mtx *view)
 {
@@ -6983,6 +6983,32 @@ static void near_gone(u32 i, float d, float draw, const C3D_Mtx *vp)
 		 visible(vp, &g_cells[i]));
 }
 
+/*
+ * Which of a cell's batches are drawn: the solid ones, the cut-out ones
+ * (plants, by the alpha test), or the blended ones
+ */
+enum cell_part { CELL_SOLID, CELL_CUT, CELL_BLENDED };
+
+static void draw_cell(u32 i, enum cell_part part, const C3D_Mtx *view,
+		      u32 *batches, u32 *tris)
+{
+	const struct pack_cell *c = &g_cells[i];
+	u32 first = g_geo[i].far ? c->far_first : c->near_first;
+	u32 count = g_geo[i].far ? c->far_count : c->near_count;
+
+	for (u32 k = 0; k < count; ++k) {
+		const struct pack_batch *b = &g_batches[first + k];
+		int blend = (b->flags & B_BLEND) != 0;
+		int cut = (b->flags & B_ATEST) != 0;
+
+		if (blend != (part == CELL_BLENDED) ||
+		    (part == CELL_SOLID && cut) || (part == CELL_CUT && !cut))
+			continue;
+		draw_batch(b, cell_base(i), view, tris);
+		++*batches;
+	}
+}
+
 static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 		   const C3D_Mtx *pview, u32 *cells, u32 *batches, u32 *tris)
 {
@@ -7004,6 +7030,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 	perf_viewport(target);
 	g_comb = -1;
 	sky(target);
+	perf_split();
 	C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, g_u_proj, &proj);
 	C3D_CullFace(GPU_CULL_NONE);
 	g_lit = g_zone.vana_ms && light_now(&g_light);
@@ -7015,6 +7042,8 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 	*cells = 0;
 	*batches = 0;
 	*tris = 0;
+	zone_sky(&view);
+	perf_split();
 	for (int pass = 0; pass < 2; ++pass) {
 		set_pass(pass);
 		tint(g_light.world);
@@ -7026,14 +7055,13 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			struct cell_geo *g = &g_geo[i];
 			float d = g->d;
 			int was = g->used + 1 >= g_frame;
-			u32 first, count;
 
+			if (!pass)
+				g->shown = 0;
 			if (!pass && d > lod * CELL_KEEP)
 				g->far = 1;
 			else if (!pass && d < lod)
 				g->far = 0;
-			first = g->far ? c->far_first : c->near_first;
-			count = g->far ? c->far_count : c->near_count;
 			if (d > (was ? keep : draw) || state_of(g) != GEO_IN ||
 			    !visible(&vp, c)) {
 				if (!pass && was && d < NEAR_GONE)
@@ -7041,17 +7069,16 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 				continue;
 			}
 			*cells += !pass;
-			g_geo[i].used = g_frame;
-			for (u32 k = 0; k < count; ++k) {
-				const struct pack_batch *b =
-					&g_batches[first + k];
-
-				if (!(b->flags & B_BLEND) != !pass)
-					continue;
-				draw_batch(b, cell_base(i), &view, tris);
-				++*batches;
-			}
+			g->used = g_frame;
+			g->shown = 1;
+			draw_cell(i, pass ? CELL_BLENDED : CELL_SOLID, &view,
+				  batches, tris);
 		}
+		/* after the rest, so that few draws change the alpha test */
+		for (u32 i = 0; !pass && !town_hidden() && i < g_head->ncell;
+		     ++i)
+			if (g_geo[i].shown)
+				draw_cell(i, CELL_CUT, &view, batches, tris);
 		g_anchor = NULL;
 		if (!g_zone.in_mog_house)
 			draw_doors(&view, pass, tris);
@@ -7071,6 +7098,7 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			draw_scene_fx(&view, tris, 0);
 			draw_scene_fx(&view, tris, 1);
 			draw_rfx(&view, tris);
+			perf_split();
 			if (perf_test() != PERF_NO_WEATHER)
 				wx_draw(&g_weather, &view, tris);
 			draw_glows(&view, tris);
@@ -7103,7 +7131,6 @@ static void render(C3D_RenderTarget *target, const C3D_Mtx *pproj,
 			standins(&view);
 			g_comb = -1;
 		}
-		zone_sky(&view);
 	}
 	tint(NO_TINT);
 	fog(0);

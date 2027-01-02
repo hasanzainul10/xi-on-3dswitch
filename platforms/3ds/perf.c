@@ -30,6 +30,8 @@ static const char *const g_names[PERF_TESTS] = {
 
 /* the GPU late by default: GPU early is suspected of freezing the system */
 static enum perf_test g_test = PERF_AS_IS;
+/* the most commands a frame queued: citro3d has room for 32 */
+static u32 g_queued;
 static u64 g_part[PERF_PARTS];
 static u32 g_batches;
 /* when the GPU was first given this frame's work, and the frame ended */
@@ -98,6 +100,8 @@ void perf_end(void)
 	u64 t = svcGetSystemTick();
 
 	C3D_FrameEnd(0);
+	if (__C3D_Context.numEntries > g_queued)
+		g_queued = __C3D_Context.numEntries;
 	g_ended = svcGetSystemTick();
 	if (!g_start)
 		g_start = g_ended;
@@ -183,7 +187,8 @@ void perf_log(u32 frames)
 		 p[PERF_END] * ms);
 	log_line("GPU %.1f from its start, %.1f past the end ms, ", g_span * ms,
 		 g_after * ms);
-	log_line("%lu batches\n", (unsigned long)(g_batches / frames));
+	log_line("%lu batches, %lu queued at most\n",
+		 (unsigned long)(g_batches / frames), (unsigned long)g_queued);
 	memset(g_part, 0, sizeof(g_part));
 	g_span = 0;
 	g_after = 0;

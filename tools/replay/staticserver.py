@@ -152,6 +152,7 @@ DEFAULT_CHAR = {
     # in a Mog House from the first zone-in: its room's model, as !mog
     # takes it, and the town whose areas its door offers (0 none)
     'mog': 0,
+    'weather': 0,  # the zone's weather at sign-in, as !weather takes it
     'mog_exit': 0,
     'mog_2f': False,  # the 2F open (0x067's MogExpansionFlag)
     # visiting another's Mog House: the host's id (0x067's +0x20, 0
@@ -2294,6 +2295,7 @@ class ZoneSession:
         struct.pack_into('<HH9H', b, 0x3C, 0, self.zone, *self.looks())
         music = self.srv.zones.music.get(self.zone, (0, 0, 0, 0))
         struct.pack_into('<5H', b, 0x52, *music, 0xD4)
+        struct.pack_into('<H', b, 0x64, c['weather'])
         # login state: 1 in the Mog House, 2 in the game
         struct.pack_into('<I', b, 0x7C, 1 if self.mog else 2)
         b[0x80:0x90] = cstr(c['name'], 16)

@@ -2,7 +2,7 @@
  * The zone's own sky (tools/skydome3ds.py's <zone>.dome): its stars,
  * clouds, sun and moon, as the game's generators place and colour them.
  * It works out what to draw and where (skydome.c); zone_main.c draws it,
- * where the zone left the screen bare (zone_sky).
+ * before the zone (zone_sky).
  */
 #ifndef SKYDOME_H
 #define SKYDOME_H

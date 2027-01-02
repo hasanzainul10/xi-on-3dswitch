@@ -29,6 +29,10 @@
 /* a piece's corner, from its middle, in its greatest half side */
 #define CORNER 1.74f
 
+/* the orders of the game's cloud layers, the higher one farther */
+#define CLOUDS_FROM 30000.0f
+#define CLOUDS_TO 45000.0f
+
 enum { ON_CAMERA, ON_SUN, ON_MOON };
 /* along the axes it hangs in, facing the camera, or its x axis at it */
 enum { AXES, FACES, AIMS };
@@ -44,7 +48,9 @@ struct gen {
 	char folder[4];
 	u16 piece, npieces;
 	u8 hangs, faces, blend, phased, weekdays, phases, flare, none;
-	u8 curve[CURVES], pad[3];
+	u8 curve[CURVES];
+	u8 spare; /* set here: a cloud layer with a nearer one */
+	u8 pad[2];
 	float order, at[3], turn[3], rate[3], size[3], scroll[2];
 	u8 colour[4];
 	u16 frames, cols;
@@ -81,6 +87,26 @@ static void sort_gens(void)
 		for (; k > 0 && g_gens[k - 1].order < g.order; --k)
 			g_gens[k] = g_gens[k - 1];
 		g_gens[k] = g;
+	}
+}
+
+static int is_cloud(const struct gen *g)
+{
+	return g->hangs == ON_CAMERA && !g->flare && g->order >= CLOUDS_FROM &&
+	       g->order < CLOUDS_TO;
+}
+
+static void mark_spares(void)
+{
+	for (u32 i = 0; i < g_ngens; ++i) {
+		struct gen *g = &g_gens[i];
+
+		g->spare = 0;
+		for (u32 k = 0; k < g_ngens && is_cloud(g); ++k)
+			if (is_cloud(&g_gens[k]) &&
+			    g_gens[k].order < g->order &&
+			    !memcmp(g_gens[k].folder, g->folder, 4))
+				g->spare = 1;
 	}
 }
 
@@ -198,6 +224,7 @@ static int read_dome(FILE *f, u32 size)
 	    !generators_hold())
 		return 0;
 	sort_gens();
+	mark_spares();
 	return 1;
 }
 
@@ -423,7 +450,7 @@ u32 dome_draws(const struct dome_view *v, struct dome_draw out[DOME_DRAWS])
 		struct dome_draw *d = &out[n];
 		float share = share_of(g->folder);
 
-		if (share <= 0.0f || g->flare)
+		if (share <= 0.0f || g->flare || (g->spare && v->one_cloud))
 			continue;
 		colour_of(g, v, share, d->rgba);
 		if (!d->rgba[3] || (g->blend == ADDED && !d->rgba[0] &&

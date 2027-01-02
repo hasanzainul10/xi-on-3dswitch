@@ -4976,15 +4976,17 @@ static int eyes(C3D_Mtx *left, C3D_Mtx *right)
  * The GPU draws about 6000 of the zone's triangles a millisecond. Past
  * TRI_BUDGET a frame, or when a frame needs more than FRAME_LATE ms
  * and so would miss 30 a second, the far models' distance and the draw
- * distance shrink by g_scale. For a late GPU (perf_gpu_need_ms()) they
- * shrink more slowly, as its time comes a few frames after, and not
- * past GPU_SCALE_MIN: what fills the screen near us costs as much
- * however short the distance. The characters'
- * distance (g_char_far) shrinks with it, to CHAR_SCALE_MIN, and never
- * below GEAR_ALWAYS. All grow back slowly, once every frame for
- * SCALE_CALM_MS has had room: growing as soon as there was room made the
- * edge of the world come and go every few frames. The cells are still
- * read out to the full distance.
+ * distance shrink by g_scale. A late frame counts once LATE_RUN more
+ * have been late than in time, so that a hitch, as a file being read,
+ * changes nothing. For a late GPU (perf_gpu_need_ms()) they shrink more
+ * slowly, as its time comes a few frames after, and not past
+ * GPU_SCALE_MIN, up to which they grow whatever its time: what fills the
+ * screen near us costs as much however short the distance. The characters'
+ * distance (g_char_far) shrinks with it, to CHAR_SCALE_MIN, and never below
+ * GEAR_ALWAYS. All grow back slowly, once every frame for SCALE_CALM_MS has
+ * had room: growing as soon as there was room made the edge of the world
+ * come and go every few frames. The cells are still read out to the full
+ * distance.
  */
 #define TRI_BUDGET 110000
 #define FRAME_LATE 32.0f
@@ -4993,25 +4995,32 @@ static int eyes(C3D_Mtx *left, C3D_Mtx *right)
 #define GPU_SCALE_MIN 0.6f
 #define CHAR_SCALE_MIN 0.6f
 #define SCALE_CALM_MS 2000
+#define LATE_RUN 4
 static float g_scale = 1.0f;
 
 static void fit_budget(u32 tris, float need, float gpu)
 {
 	static u64 calm_from;
+	static int late;
 	u64 now = osGetTime();
+	float most = gpu < FRAME_ROOM ? 1.0f : GPU_SCALE_MIN;
+	int hitch = need > FRAME_LATE;
 
-	if (tris > TRI_BUDGET || need > FRAME_LATE) {
+	if (hitch && late < LATE_RUN)
+		++late;
+	else if (!hitch && late > 0)
+		--late;
+	if (tris > TRI_BUDGET || late == LATE_RUN) {
 		g_scale = fmaxf(SCALE_MIN, g_scale * 0.93f);
 		calm_from = now;
-	} else if (gpu > FRAME_LATE) {
-		if (g_scale > GPU_SCALE_MIN)
-			g_scale = fmaxf(GPU_SCALE_MIN, g_scale * 0.98f);
+	} else if (gpu > FRAME_LATE && g_scale > GPU_SCALE_MIN) {
+		g_scale = fmaxf(GPU_SCALE_MIN, g_scale * 0.98f);
 		calm_from = now;
-	} else if (tris >= TRI_BUDGET * 4 / 5 || need >= FRAME_ROOM ||
-		   gpu >= FRAME_ROOM) {
+	} else if (tris >= TRI_BUDGET * 4 / 5 || g_scale >= most ||
+		   (need >= FRAME_ROOM && !hitch)) {
 		calm_from = now;
-	} else if (now - calm_from >= SCALE_CALM_MS) {
-		g_scale = fminf(1.0f, g_scale * 1.01f);
+	} else if (!hitch && now - calm_from >= SCALE_CALM_MS) {
+		g_scale = fminf(most, g_scale * 1.01f);
 	}
 	gear_reach(fmaxf(CHAR_SCALE_MIN, g_scale), g_char_far,
 		   tanf(g_fov * (float)M_PI / 360.0f) /
@@ -6439,6 +6448,9 @@ static void wx_make(struct wx_set *w, u32 k, float ticks, float share)
 	}
 }
 
+/* of the weather's drops, made with 3D on: each is drawn twice */
+#define WX_3D_SHARE 0.5f
+
 /* the set's generators make their drops; all drops move */
 static void wx_step(struct wx_set *w, float dt)
 {
@@ -6459,6 +6471,8 @@ static void wx_step(struct wx_set *w, float dt)
 		}
 		share = alive > 0.0f ? fminf(1.0f, w->most / alive) * g_scale :
 				       0.0f;
+		if (g_3d_on)
+			share *= WX_3D_SHARE;
 	}
 	for (u32 k = 0; k < w->nspots; ++k)
 		if (w->spot[k].making)
@@ -6768,6 +6782,7 @@ static int sky_dome(const C3D_Mtx *view)
 		.day = vana_now() / VANA_DAY_SECONDS,
 		.seconds = osGetTime() / 1000.0,
 		.dt = g_dt,
+		.one_cloud = g_3d_on,
 	};
 	u32 n, tris = 0;
 

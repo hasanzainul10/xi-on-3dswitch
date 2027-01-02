@@ -1216,7 +1216,7 @@ dust and sand storms, wind, mist, ripples, lightning and auroras, as
 quads facing the camera or as meshes, each faded, coloured and blended
 as its generator says. Curves bound with 0x60-0x63 follow the time of
 day. They share a pool of 320 particles, thinned while the frame is
-short of time. The zones' own cloud domes and sky walls (generators
+short of time, and halved with 3D on. The zones' own cloud domes and sky walls (generators
 that live as long as the weather) are left to the sky.
 
 Those generators are the sky: stars, clouds, the sun's glow, the moon
@@ -1232,6 +1232,8 @@ zone.
 - Each piece is drawn nearer and smaller by the same amount, so that it
   fits in the draw distance. That changes it on no pixel.
 - A new weather's sky fades in over 2 seconds.
+- With 3D on, a weather with two cloud layers shows only the nearer one.
+  Each fills much of the screen, twice.
 - A file takes 0.1 to 1.3 MB of linear memory. A zone without one, or
   without the room, gets the older sky: two flat cloud layers, a sun and
   a moon, no stars.

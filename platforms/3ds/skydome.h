@@ -29,6 +29,7 @@ struct dome_view {
 	double day; /* Vana'diel's, from its epoch, with fractions */
 	double seconds; /* a clock for what drifts */
 	float dt; /* since the last frame, 0 for the second eye */
+	int one_cloud; /* leave out cloud layers with a nearer one */
 };
 
 /* one of the sky's things, drawn with a matrix of its own */

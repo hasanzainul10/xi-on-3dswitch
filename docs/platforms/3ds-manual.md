@@ -423,6 +423,9 @@ The sky is the game's own: stars at night, drifting clouds, and a moon that
 shows its phase and the colour of the day. Press **R3** for first person and
 push the C-Stick up to look at it.
 
+With 3D on, there are fewer clouds, raindrops and dust, to keep the game
+smooth.
+
 It needs files that the builder makes from your game. If you updated from
 the app and see no stars on a clear night, [run the builder
 again](#from-the-pc).
